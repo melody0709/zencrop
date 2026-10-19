@@ -46,6 +46,13 @@ struct DirectPeerCredential {
     std::string secret;
 };
 
+struct SelectionQueryResult {
+    SelectionWireStatus status = SelectionWireStatus::Unavailable;
+    std::wstring text;
+    std::vector<RECT> lineRectangles;
+    std::optional<ExpectedDocumentTarget> document;
+};
+
 // Name, owner-only DACL and readiness event of the native-messaging pipe. Derived
 // from the current user SID and logon session, so only a same-user, same-session
 // process can connect and remote clients are rejected by the pipe itself.
@@ -72,6 +79,13 @@ public:
     // leaves both the file and the in-memory credentials untouched. The error is a
     // named code, never a decrypted payload.
     std::expected<void, std::wstring> RevokePairings();
+
+    std::expected<SelectionQueryResult, std::string> QuerySelection(
+        HWND window, std::span<const RECT> viewports, ULONGLONG deadlineTick,
+        const std::string &session, const std::string &request, std::stop_token stop,
+        const std::optional<ExpectedDocumentTarget> &expected = std::nullopt);
+    void CancelSelection();
+    void CancelSelection(std::string_view connectionId, std::string_view sessionId, std::string_view requestId);
 
 private:
     Bridge();

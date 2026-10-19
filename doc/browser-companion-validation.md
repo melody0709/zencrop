@@ -1,6 +1,6 @@
 # Browser companion implementation and validation
 
-Date: 2026-10-14. Product version: **3.3.0, unreleased**.
+Date: 2026-10-19. Product version: **3.3.1**.
 
 The desktop, extension, Native Messaging/IPC bridge, browser detection split, registration assets and MSI authoring are implemented. Development geometry/lifecycle checks pass in the environments below. **Physical hardware acceptance, persistent browser performance acceptance and release acceptance are still open.** This report does not sign off the full implementation-plan matrix.
 
@@ -40,9 +40,35 @@ The extension minimum is Chromium 140: the [139 implementation](https://chromium
 
 `scripts/test_browser_companion.cjs` now drives the current worker's pairing bootstrap, authenticated WebSocket connection, session and renewal timer. It uses isolated browser state and test host registration, with the same test data directory inherited by the native host and the desktop probe. A live ZenCrop listener must be stopped before using this fixed-port fixture. The migrated full browser matrix still requires a fresh run; syntax checks and offline contracts do not establish live acceptance. Tabs already open when the extension was installed or reloaded must be refreshed before they can answer content-script queries.
 
+## DOM selection text acquisition & UIA elimination (v3.3.1 / extension 2.1.0)
+
+Chromium accessibility mode (`platform_ax_mode_`) activation induces permanent Speedometer 3.0 performance degradation. To completely eliminate accessibility overhead during selection translation (划词翻译), recognized browser windows now bypass Windows UI Automation (`AcquireByUiAutomation`) and MSAA (`WM_GETOBJECT`) entirely. DOM selection text and line geometry are instead acquired directly through the authenticated WebSocket 2.0 companion connection via the `selection_text_v1` capability.
+
+What the automated suite proves offline, in `test_screenshot_editor_state_contract` and `tests/browser-companion/worker_contract.cjs`:
+
+| Case | Coverage | Result |
+| --- | --- | --- |
+| Capability negotiation | `selection_text_v1` capability advertised in extension `hello`; recorded by desktop peer loop | PASS (`test_screenshot_editor_state_contract`) |
+| Wire serialization & contracts | `read_selection`, `selection_result`, and `cancel_selection` JSON framing, closed field sets, type safety, directed document reverification, and coordinate mapping | PASS (`test_screenshot_editor_state_contract`) |
+| DOM selection extraction | bounded range preflight followed by browser-visible Selection text; preserves paragraph breaks and excludes hidden text; geometry retains <=64 rects | PASS (`worker_contract.cjs`; rendered browser/clipboard comparison still requires live acceptance) |
+| Input / textarea slicing | focused `<input>` (text, search, url, tel, email) and `<textarea>` elements read `selectionStart`/`selectionEnd` slices accurately | PASS (`worker_contract.cjs`) |
+| Security protection | password input fields (`type="password"`) are protected and return `secure_field` | PASS (`worker_contract.cjs`) |
+| Restricted pages | internal browser pages (`chrome://`, `edge://`) reject selection queries with `restricted_page` | PASS (`worker_contract.cjs`) |
+| Target & window validation | queries on changed tabs or mismatched windows return `target_changed` | PASS (`worker_contract.cjs`) |
+| Payload limits | text payloads exceeding 65,536 bytes UTF-8 return `payload_too_large` before IPC transmission | PASS (`worker_contract.cjs`) |
+| Unfocused document | initial top-document loss of focus returns `unavailable` for browser-chrome clipboard fallback; a child losing focus or focus changing before final content read returns `target_changed` without reading stale text | PASS (`worker_contract.cjs`) |
+| Unmatched iframe | when focused iframe cannot be uniquely resolved (e.g. cross-origin), returns `unavailable` to allow synthetic clipboard fallback | PASS (`worker_contract.cjs`) |
+| Request cancellation | inflight queries cancelled via `cancel_selection` resolve safely without leaking pending request slots or delivering late results | PASS (`worker_contract.cjs`) |
+| Desktop UIA avoidance | browser routing bypasses UIA; native focus lookup uses the captured target subtree and bounded point lookup never uses global UIA focus/point APIs | Static guard (`worker_contract.cjs`); native acquisition integration and real WPF acceptance are separate checks |
+| Clipboard fallback | when companion is disconnected or fails on restricted pages, desktop falls back to synthetic clipboard copy without touching UIA | Structural routing (acquirer routing verified by code inspection) |
+
+**Not covered offline, and therefore not claimed:** physical Speedometer 3.0 benchmark proving 0% degradation across repeated selection translation runs, multi-monitor mixed-DPI selection bounding box placement on live Chrome/Edge, and live synthetic clipboard fallback on actual browser chrome/PDF viewer tabs.
+
 ## Delivered behavior
 
 - Recognized browsers bypass accessibility in hover, parent/child navigation and accessible-root acquisition. Browser-only MSAA/UIA warmup and overlay punching were removed. Native applications retain the existing accessibility implementation.
+- Recognized browsers also bypass Windows UI Automation (`AcquireByUiAutomation`) and MSAA during selection translation (划词翻译). DOM selection text and line geometry are acquired via the companion WebSocket direct bridge using the `selection_text_v1` capability. If the companion is unavailable or restricted (including when the document is unfocused, such as text selected in the browser address bar), selection translation falls back to synthetic clipboard copy with cursor anchoring, never invoking UIA. Native desktop applications retain target-bounded UIA acquisition (including WPF controls without discrete HWNDs via process- and root-anchored element resolution).
+- The companion content script reads active DOM range text and `<input>`/`<textarea>` selection slices, enforces password protection (`secure_field`), bounds tree walking to 4096 inspected nodes / 100,000 units with single-container fast path, limits geometry to 64 rectangles, and errors on payloads exceeding 64 KiB UTF-8. The service worker enforces active context, cancellation, and deadline validation across every asynchronous stage to prevent unnecessary page dispatch.
 - Chrome/Edge MV3 content scripts provide DOM geometry, composed ancestor candidates, authorized iframe and open Shadow DOM traversal. The service worker routes only the target chain, authenticates frame/document identities with extension APIs, and does not accept webpage geometry messages.
 - The GUI EXE enters restricted host mode before single-instance/desktop initialization. Native stdio uses binary `ReadFile`/`WriteFile`; local IPC uses current-user/session ACLs, remote-client rejection and process/ancestry checks. A named readiness event wakes a waiting host when the desktop bridge appears.
 - Native messages are bounded to 64 KiB, 32 nesting levels and 64 candidates. Session/request/connection/window/tab/document identities, viewport candidates and safe coordinate conversion are checked before use. Hover queries are coalesced and wheel steps remain ordered.
@@ -56,8 +82,9 @@ The extension minimum is Chromium 140: the [139 implementation](https://chromium
 | --- | --- | --- |
 | Product incremental build, runtime install and layout | PASS | `build/logs`, `build/run/x64-release/runtime-manifest.json` |
 | Architecture guard, no raised baseline | PASS | `build/artifacts/diagnostics/architecture-guard.json` |
-| Existing screenshot editor state contract plus protocol/geometry/session cases | PASS | `build/artifacts/tests/test_screenshot_editor_state_contract.xml` |
+| Existing screenshot editor state contract plus protocol/geometry/session/selection cases | PASS | `build/artifacts/tests/test_screenshot_editor_state_contract.xml` |
 | Real worker deferred invalidation cleanup + browser entry/root guard checks | PASS | `build/artifacts/tests/test_browser_companion_worker_contract.xml` |
+| Selection translation worker contract (DOM/input text, geometry, secure field, payload limit, cancellation) | PASS | `tests/browser-companion/worker_contract.cjs` |
 | Independent `smoke_zencrop_platform` link | PASS | Existing smoke target built through test wrapper |
 | Development register/re-register/unregister; unknown default value rejected and preserved | PASS | Performed against the feature's exact keys, then restored runtime registration |
 | JavaScript syntax; PowerShell ASCII and syntax; existing WebView assets keep LF | PASS | Checked during implementation |
@@ -149,6 +176,8 @@ The focused Chrome and Edge runtime probes passed parent retention, wheel-down a
 - Identical-title/URL windows, multiple profiles, overlapping browser windows, Chrome+Edge together, denied sites/frames, internal/PDF pages and longer rapid-hover/wheel/close stress.
 - Native application text/list/toolbar manual comparison and full keyboard/mouse OverlayWindow presentation checks.
 - Persistent performance matrix described above, including actual production host/worker idle cost and screenshot presentation latency.
+- Physical Speedometer 3.0 benchmark comparison across repeated selection translation runs confirming 0% performance degradation and zero `platform_ax_mode_` activation on live Chrome and Edge.
+- Physical selection translation popup anchor placement, synthetic clipboard fallback on internal/restricted pages (`chrome://version`), and multi-monitor mixed-DPI checks.
 - Signed release/store identities/publication and isolated-VM MSI N-1/oldest-supported/nondefault-root upgrade matrix. No MSI was installed/upgraded/uninstalled during this task.
 
 ## Reproduction

@@ -2677,6 +2677,9 @@ int TestResultWindowLayoutContract() {
             shownWindowRect.bottom - shownWindowRect.top >
                 hiddenWindowRect.bottom - hiddenWindowRect.top +
                     scaleForInitialDpi(120)) {
+            std::cerr << "source visibility layout: hidden=" << hiddenWindowRect.bottom - hiddenWindowRect.top
+                      << " shown=" << shownWindowRect.bottom - shownWindowRect.top
+                      << " allowed-growth=" << scaleForInitialDpi(120) << "\n";
             return 184;
         }
     }
@@ -3229,9 +3232,14 @@ int TestResultWindowLayoutContract() {
         }
         anchoredWindow.SetSourceText(anchoredSource);
         anchoredWindow.SetTranslationText(L"Anchored translation.");
-        PumpMessagesFor(400);
         RECT anchoredAfter = {};
-        if (!GetWindowRect(anchoredWindow.WindowHandle(), &anchoredAfter)) return 592;
+        for (int step = 0; step < 25; ++step) {
+            PumpMessagesFor(100);
+            if (GetWindowRect(anchoredWindow.WindowHandle(), &anchoredAfter) &&
+                anchoredAfter.bottom - anchoredAfter.top > anchoredBefore.bottom - anchoredBefore.top) {
+                break;
+            }
+        }
         if (anchoredAfter.bottom - anchoredAfter.top <=
             anchoredBefore.bottom - anchoredBefore.top) {
             std::cerr << "anchored height did not grow: before=" << anchoredBefore.bottom - anchoredBefore.top
@@ -3258,9 +3266,17 @@ int TestResultWindowLayoutContract() {
             // shorter again.
             anchoredWindow.SetSourceText(L"short anchored source");
             anchoredWindow.SetTranslationText(L"Anchored translation.");
-            PumpMessagesFor(400);
             RECT anchoredShrunk = {};
-            if (!GetWindowRect(anchoredWindow.WindowHandle(), &anchoredShrunk)) return 596;
+            for (int step = 0; step < 25; ++step) {
+                PumpMessagesFor(100);
+                if (GetWindowRect(anchoredWindow.WindowHandle(), &anchoredShrunk) &&
+                    anchoredShrunk.bottom - anchoredShrunk.top < anchoredAfter.bottom - anchoredAfter.top) {
+                    break;
+                }
+            }
+            if (!anchoredShrunk.bottom && !anchoredShrunk.top) {
+                if (!GetWindowRect(anchoredWindow.WindowHandle(), &anchoredShrunk)) return 596;
+            }
             if (facingDistance(anchoredShrunk) < sourceGap - sourceGapTolerance ||
                 facingDistance(anchoredShrunk) > sourceGap + sourceGapTolerance) {
                 return 597;

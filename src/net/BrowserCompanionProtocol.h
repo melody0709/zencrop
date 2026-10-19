@@ -3,16 +3,86 @@
 #include <windows.h>
 #include <nlohmann/json.hpp>
 #include <expected>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
 #include <stop_token>
+#include <vector>
 
 namespace browser_companion {
 using Json = nlohmann::json;
 inline constexpr size_t kMaxMessageBytes = 65536;
 inline constexpr size_t kMaxCandidates = 64;
 inline constexpr int kProtocolVersion = 1;
+
+// Capability advertisement in hello
+inline constexpr std::string_view kSelectionTextCapability = "selection_text_v1";
+
+// Selection message types
+inline constexpr std::string_view kReadSelectionType = "read_selection";
+inline constexpr std::string_view kSelectionResultType = "selection_result";
+inline constexpr std::string_view kCancelSelectionType = "cancel_selection";
+
+enum class SelectionWireStatus {
+    Success,
+    NoSelection,
+    SecureField,
+    TextTooLong,
+    PayloadTooLarge,
+    RestrictedPage,
+    NotAuthorized,
+    UnsupportedControl,
+    UnsupportedRange,
+    TargetChanged,
+    Unavailable,
+    Timeout,
+    Cancelled,
+};
+
+std::optional<SelectionWireStatus> SelectionWireStatusFromString(std::string_view str);
+
+struct ExpectedDocumentTarget {
+    int tabId = -1;
+    std::string topDocumentId;
+    int frameId = -1;
+    std::string documentId;
+};
+
+struct ReadSelectionRequest {
+    std::string connectionId;
+    std::string sessionId;
+    std::string requestId;
+    int windowId = -1;
+    std::vector<RECT> viewports;
+    int budgetMs = 200;
+    std::optional<ExpectedDocumentTarget> expected;
+};
+
+struct SelectionGeometryRect {
+    double left = 0;
+    double top = 0;
+    double right = 0;
+    double bottom = 0;
+};
+
+struct SelectionGeometryPayload {
+    int geometryVersion = 1;
+    RECT viewport = {};
+    double scale = 1.0;
+    std::vector<SelectionGeometryRect> rectangles;
+};
+
+struct SelectionResultPayload {
+    std::string connectionId;
+    std::string sessionId;
+    std::string requestId;
+    int windowId = -1;
+    SelectionWireStatus status = SelectionWireStatus::Unavailable;
+    std::optional<ExpectedDocumentTarget> document;
+    std::wstring text;
+    std::optional<SelectionGeometryPayload> geometry;
+};
 
 // Transport control plane. Pairing bootstrap and the authenticated direct
 // connection carry their own version so the v1 selection parser keeps rejecting
@@ -96,6 +166,12 @@ std::string BuildChallenge(std::string_view instance, std::string_view nonce);
 std::string BuildAuthStart(std::string_view profile, std::string_view nonce);
 std::string BuildAuthProof(std::string_view type, std::string_view proof);
 std::string BuildControlAck(std::string_view type);
+
+std::string BuildReadSelection(const ReadSelectionRequest &request);
+std::string BuildCancelSelection(std::string_view connectionId, std::string_view sessionId, std::string_view requestId);
+std::expected<SelectionResultPayload, std::string> ParseSelectionResult(std::string_view bytes);
+std::vector<RECT> MapSelectionRectangles(const std::vector<SelectionGeometryRect> &cssRectangles,
+                                         const RECT &viewport, double scale);
 
 enum class PipeIo { Synchronous, Overlapped };
 // Framing only: a 4-byte little-endian length plus that many UTF-8 JSON bytes,

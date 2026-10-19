@@ -21,6 +21,7 @@ enum class SelectionAcquisitionError {
     TargetChanged,
     TriggerKeysHeld,
     UiaSelectionUnavailable,
+    BrowserSelectionUnavailable,
     CopyShortcutConflict,
     ClipboardBusy,
     CopyTimedOut,
@@ -33,6 +34,7 @@ enum class SelectionAcquisitionError {
 enum class SelectionAcquisitionSource {
     None,
     UiAutomation,
+    BrowserCompanion,
     ClipboardCopy,
 };
 

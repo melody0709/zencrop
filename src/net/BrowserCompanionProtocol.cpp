@@ -663,4 +663,281 @@ std::expected<RECT, std::string> MapCandidate(const Json &rect, const RECT &view
         return std::unexpected("invalid_geometry");
     return clipped;
 }
+
+std::optional<SelectionWireStatus> SelectionWireStatusFromString(std::string_view str) {
+    if (str == "success") return SelectionWireStatus::Success;
+    if (str == "no_selection") return SelectionWireStatus::NoSelection;
+    if (str == "secure_field") return SelectionWireStatus::SecureField;
+    if (str == "text_too_long") return SelectionWireStatus::TextTooLong;
+    if (str == "payload_too_large") return SelectionWireStatus::PayloadTooLarge;
+    if (str == "restricted_page") return SelectionWireStatus::RestrictedPage;
+    if (str == "not_authorized") return SelectionWireStatus::NotAuthorized;
+    if (str == "unsupported_control") return SelectionWireStatus::UnsupportedControl;
+    if (str == "unsupported_range") return SelectionWireStatus::UnsupportedRange;
+    if (str == "target_changed") return SelectionWireStatus::TargetChanged;
+    if (str == "unavailable") return SelectionWireStatus::Unavailable;
+    if (str == "timeout") return SelectionWireStatus::Timeout;
+    if (str == "cancelled") return SelectionWireStatus::Cancelled;
+    return std::nullopt;
+}
+
+namespace {
+bool IsValidSelectionUtf16Units(std::wstring_view text) {
+    for (size_t index = 0; index < text.size(); ++index) {
+        const wchar_t value = text[index];
+        if (value >= 0xD800 && value <= 0xDBFF) {
+            if (index + 1 >= text.size()) return false;
+            const wchar_t next = text[++index];
+            if (next < 0xDC00 || next > 0xDFFF) return false;
+        } else if (value >= 0xDC00 && value <= 0xDFFF) {
+            return false;
+        }
+    }
+    return true;
+}
+
+std::optional<std::wstring> ConvertAndValidateUtf8Text(std::string_view utf8) {
+    if (utf8.empty()) return std::nullopt;
+    const int len = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                                        static_cast<int>(utf8.size()), nullptr, 0);
+    if (len <= 0 || len > 100000) return std::nullopt;
+    std::wstring result(len, L'\0');
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8.data(),
+                            static_cast<int>(utf8.size()), result.data(), len) <= 0) {
+        return std::nullopt;
+    }
+    if (result.find(L'\0') != std::wstring::npos || !IsValidSelectionUtf16Units(result)) {
+        return std::nullopt;
+    }
+    return result;
+}
+} // namespace
+
+std::string BuildReadSelection(const ReadSelectionRequest &request) {
+    Json json{
+        {"version", 1},
+        {"type", "read_selection"},
+        {"connectionId", request.connectionId},
+        {"sessionId", request.sessionId},
+        {"requestId", request.requestId},
+        {"windowId", request.windowId},
+        {"budgetMs", request.budgetMs}
+    };
+    json["viewports"] = Json::array();
+    for (const auto &v : request.viewports) {
+        json["viewports"].push_back({v.left, v.top, v.right, v.bottom});
+    }
+    if (request.expected) {
+        json["expected"] = {
+            {"tabId", request.expected->tabId},
+            {"topDocumentId", request.expected->topDocumentId},
+            {"frameId", request.expected->frameId},
+            {"documentId", request.expected->documentId}
+        };
+    }
+    return json.dump();
+}
+
+std::string BuildCancelSelection(std::string_view connectionId, std::string_view sessionId, std::string_view requestId) {
+    Json json{
+        {"version", 1},
+        {"type", "cancel_selection"},
+        {"connectionId", std::string(connectionId)},
+        {"sessionId", std::string(sessionId)},
+        {"requestId", std::string(requestId)}
+    };
+    return json.dump();
+}
+
+std::expected<SelectionResultPayload, std::string> ParseSelectionResult(std::string_view bytes) {
+    auto envelope = ParseVersionEnvelope(bytes);
+    if (!envelope) return std::unexpected(envelope.error());
+    const auto &json = *envelope;
+
+    if (!json.contains("version") || !json["version"].is_number_integer() || json["version"] != 1) {
+        return std::unexpected("version_incompatible");
+    }
+    if (!json.contains("type") || !json["type"].is_string() || json["type"] != "selection_result") {
+        return std::unexpected("invalid_type");
+    }
+
+    const auto stringField = [&](const char *key, size_t limit) -> std::optional<std::string> {
+        if (!json.contains(key) || !json[key].is_string()) return std::nullopt;
+        const auto &s = json[key].get_ref<const std::string &>();
+        if (s.empty() || s.size() > limit) return std::nullopt;
+        return s;
+    };
+    const auto idField = [&](const char *key) -> std::optional<int> {
+        if (!json.contains(key) || !json[key].is_number_integer()) return std::nullopt;
+        const double v = json[key].get<double>();
+        if (v < 0 || v > 2147483647.0) return std::nullopt;
+        return static_cast<int>(v);
+    };
+
+    const auto connectionId = stringField("connectionId", 64);
+    const auto sessionId = stringField("sessionId", 64);
+    const auto requestId = stringField("requestId", 64);
+    const auto windowId = idField("windowId");
+    if (!connectionId || !sessionId || !requestId || !windowId) {
+        return std::unexpected("invalid_identity");
+    }
+
+    if (!json.contains("status") || !json["status"].is_string()) {
+        return std::unexpected("invalid_status");
+    }
+    const auto statusOpt = SelectionWireStatusFromString(json["status"].get<std::string>());
+    if (!statusOpt) {
+        return std::unexpected("invalid_status");
+    }
+    const SelectionWireStatus status = *statusOpt;
+
+    SelectionResultPayload payload;
+    payload.connectionId = *connectionId;
+    payload.sessionId = *sessionId;
+    payload.requestId = *requestId;
+    payload.windowId = *windowId;
+    payload.status = status;
+
+    if (status == SelectionWireStatus::Success) {
+        // Success branch requires exactly 13 closed keys
+        if (json.size() != 13) return std::unexpected("unexpected_field");
+        const auto tabId = idField("tabId");
+        const auto topDocId = stringField("topDocumentId", 128);
+        const auto frameId = idField("frameId");
+        const auto docId = stringField("documentId", 128);
+        if (!tabId || !topDocId || !frameId || !docId) {
+            return std::unexpected("invalid_document_identity");
+        }
+        payload.document = ExpectedDocumentTarget{*tabId, *topDocId, *frameId, *docId};
+
+        if (!json.contains("text") || !json["text"].is_string()) {
+            return std::unexpected("missing_text");
+        }
+        const auto textWide = ConvertAndValidateUtf8Text(json["text"].get_ref<const std::string &>());
+        if (!textWide) {
+            return std::unexpected("invalid_text");
+        }
+        payload.text = *textWide;
+
+        if (!json.contains("geometry")) {
+            return std::unexpected("missing_geometry");
+        }
+        if (!json["geometry"].is_null()) {
+            const auto &geom = json["geometry"];
+            if (!geom.is_object() || geom.size() != 4) return std::unexpected("invalid_geometry");
+            if (!geom.contains("geometryVersion") || !geom["geometryVersion"].is_number_integer() ||
+                geom["geometryVersion"] != 1) {
+                return std::unexpected("invalid_geometry_version");
+            }
+            if (!geom.contains("viewport") || !geom["viewport"].is_array() || geom["viewport"].size() != 4) {
+                return std::unexpected("invalid_viewport");
+            }
+            std::array<double, 4> vpValues{};
+            for (size_t i = 0; i < 4; ++i) {
+                if (!geom["viewport"][i].is_number() || !std::isfinite(geom["viewport"][i].get<double>()) ||
+                    std::abs(geom["viewport"][i].get<double>()) > 10000000) {
+                    return std::unexpected("invalid_viewport");
+                }
+                vpValues[i] = geom["viewport"][i].get<double>();
+            }
+            if (vpValues[2] <= vpValues[0] || vpValues[3] <= vpValues[1]) {
+                return std::unexpected("invalid_viewport");
+            }
+            if (!geom.contains("scale") || !geom["scale"].is_number() ||
+                !std::isfinite(geom["scale"].get<double>()) ||
+                geom["scale"].get<double>() < 0.25 || geom["scale"].get<double>() > 16.0) {
+                return std::unexpected("invalid_scale");
+            }
+            if (!geom.contains("rectangles") || !geom["rectangles"].is_array() ||
+                geom["rectangles"].empty() || geom["rectangles"].size() > 64) {
+                return std::unexpected("invalid_rectangles");
+            }
+
+            SelectionGeometryPayload gp;
+            gp.geometryVersion = 1;
+            gp.viewport = RECT{static_cast<LONG>(vpValues[0]), static_cast<LONG>(vpValues[1]),
+                               static_cast<LONG>(vpValues[2]), static_cast<LONG>(vpValues[3])};
+            gp.scale = geom["scale"].get<double>();
+            for (const auto &rItem : geom["rectangles"]) {
+                if (!rItem.is_array() || rItem.size() != 4) return std::unexpected("invalid_rectangle");
+                SelectionGeometryRect gr;
+                for (size_t i = 0; i < 4; ++i) {
+                    if (!rItem[i].is_number() || !std::isfinite(rItem[i].get<double>()) ||
+                        std::abs(rItem[i].get<double>()) > 1000000.0) {
+                        return std::unexpected("invalid_rectangle");
+                    }
+                }
+                gr.left = rItem[0].get<double>();
+                gr.top = rItem[1].get<double>();
+                gr.right = rItem[2].get<double>();
+                gr.bottom = rItem[3].get<double>();
+                if (gr.right <= gr.left || gr.bottom <= gr.top) {
+                    return std::unexpected("invalid_rectangle");
+                }
+                gp.rectangles.push_back(gr);
+            }
+            payload.geometry = gp;
+        }
+    } else {
+        // Non-success branch must NOT contain text or geometry
+        if (json.contains("text") || json.contains("geometry")) {
+            return std::unexpected("unexpected_content_on_failure");
+        }
+        // Allowed keys: 7 mandatory, or 11 with complete document identity
+        if (json.size() != 7 && json.size() != 11) {
+            return std::unexpected("unexpected_field");
+        }
+        if (json.size() == 11) {
+            const auto tabId = idField("tabId");
+            const auto topDocId = stringField("topDocumentId", 128);
+            const auto frameId = idField("frameId");
+            const auto docId = stringField("documentId", 128);
+            if (!tabId || !topDocId || !frameId || !docId) {
+                return std::unexpected("invalid_document_identity");
+            }
+            payload.document = ExpectedDocumentTarget{*tabId, *topDocId, *frameId, *docId};
+        }
+    }
+    return payload;
+}
+
+std::vector<RECT> MapSelectionRectangles(const std::vector<SelectionGeometryRect> &cssRectangles,
+                                         const RECT &viewport, double scale) {
+    if (!std::isfinite(scale) || scale < 0.25 || scale > 16.0 ||
+        viewport.right <= viewport.left || viewport.bottom <= viewport.top) {
+        return {};
+    }
+    std::vector<RECT> result;
+    result.reserve((std::min)(cssRectangles.size(), size_t{64}));
+    for (const auto &r : cssRectangles) {
+        if (!std::isfinite(r.left) || !std::isfinite(r.top) ||
+            !std::isfinite(r.right) || !std::isfinite(r.bottom) ||
+            r.right <= r.left || r.bottom <= r.top ||
+            std::abs(r.left) > 1000000.0 || std::abs(r.top) > 1000000.0 ||
+            std::abs(r.right) > 1000000.0 || std::abs(r.bottom) > 1000000.0) {
+            continue;
+        }
+        const double screenLeftVal = viewport.left + r.left * scale;
+        const double screenTopVal = viewport.top + r.top * scale;
+        const double screenRightVal = viewport.left + r.right * scale;
+        const double screenBottomVal = viewport.top + r.bottom * scale;
+        if (std::abs(screenLeftVal) > 10000000.0 || std::abs(screenTopVal) > 10000000.0 ||
+            std::abs(screenRightVal) > 10000000.0 || std::abs(screenBottomVal) > 10000000.0) {
+            continue;
+        }
+        RECT rect{
+            static_cast<LONG>(std::floor(screenLeftVal)),
+            static_cast<LONG>(std::floor(screenTopVal)),
+            static_cast<LONG>(std::ceil(screenRightVal)),
+            static_cast<LONG>(std::ceil(screenBottomVal))
+        };
+        RECT clipped = {};
+        if (IntersectRect(&clipped, &rect, &viewport) &&
+            clipped.right > clipped.left && clipped.bottom > clipped.top) {
+            result.push_back(clipped);
+            if (result.size() >= 64) break;
+        }
+    }
+    return result;
+}
 }

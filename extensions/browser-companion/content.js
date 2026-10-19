@@ -169,8 +169,190 @@
       offsetY: visualViewport?.offsetTop || 0};
   }
 
+  function getFocusedFrame() {
+    let activeEl = null;
+    try {
+      activeEl = document.activeElement;
+      while (activeEl && activeEl.shadowRoot && activeEl.shadowRoot.activeElement) {
+        activeEl = activeEl.shadowRoot.activeElement;
+      }
+    } catch {}
+    const hasFocus = typeof document.hasFocus === "function" ? document.hasFocus() : true;
+    if (activeEl instanceof HTMLIFrameElement || activeEl instanceof HTMLFrameElement) {
+      let index = -1;
+      for (let i = 0; i < window.length; ++i) {
+        if (window[i] === activeEl.contentWindow) { index = i; break; }
+      }
+      let matrix = null;
+      try {
+        matrix = frameMatrix(activeEl);
+      } catch {}
+      return {hasFocus, isIframe: true, index, matrix};
+    }
+    return {hasFocus, isIframe: false};
+  }
+
+  function readSelection() {
+    if (!document.hasFocus()) return {status: "target_changed"};
+    let activeEl = null;
+    try {
+      activeEl = document.activeElement;
+      while (activeEl && activeEl.shadowRoot && activeEl.shadowRoot.activeElement) {
+        activeEl = activeEl.shadowRoot.activeElement;
+      }
+    } catch {}
+
+    if (activeEl instanceof HTMLIFrameElement || activeEl instanceof HTMLFrameElement) {
+      return {status: "target_changed"};
+    }
+
+    const isInput = activeEl instanceof HTMLInputElement || activeEl?.tagName?.toLowerCase() === "input";
+    if (isInput) {
+      const type = (activeEl.type || "").toLowerCase();
+      if (type === "password" || activeEl.hasAttribute("data-private") ||
+          /password/i.test(activeEl.autocomplete || "")) {
+        return {status: "secure_field"};
+      }
+    }
+
+    const isTextInput = isInput && /^(?:text|search|url|tel|email)$/i.test(activeEl.type || "text");
+    const isTextArea = activeEl instanceof HTMLTextAreaElement || activeEl?.tagName?.toLowerCase() === "textarea";
+    if (isTextInput || isTextArea) {
+      let start = undefined, end = undefined;
+      try {
+        start = activeEl.selectionStart;
+        end = activeEl.selectionEnd;
+      } catch {}
+      if (typeof start !== "number" || typeof end !== "number") {
+        return {status: "unsupported_control"};
+      }
+      if (start === end) {
+        return {status: "no_selection"};
+      }
+      if (end - start > 100000) {
+        return {status: "text_too_long"};
+      }
+      const val = activeEl.value || "";
+      const text = val.slice(start, end);
+      if (!text || !/\S/.test(text)) {
+        return {status: "no_selection"};
+      }
+      if (text.length > 100000) {
+        return {status: "text_too_long"};
+      }
+      return {status: "success", text, rectangles: null};
+    }
+
+    const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
+    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+      return {status: "no_selection"};
+    }
+    if (sel.rangeCount > 1) {
+      return {status: "unsupported_range"};
+    }
+    let range;
+    try {
+      range = sel.getRangeAt(0);
+    } catch {
+      return {status: "no_selection"};
+    }
+    if (!range || range.collapsed) {
+      return {status: "no_selection"};
+    }
+
+    let nodeCount = 0;
+    let estimatedLength = 0;
+    if (!range.startContainer || !range.endContainer || !range.commonAncestorContainer) {
+      return {status: "unsupported_range"};
+    }
+    if (range.startContainer.nodeType === 3 && range.startContainer === range.endContainer) {
+      nodeCount = 1;
+      estimatedLength = Math.max(0, range.endOffset - range.startOffset);
+      if (estimatedLength > 100000) {
+        return {status: "text_too_long"};
+      }
+    } else if (typeof document.createTreeWalker === "function" && range.commonAncestorContainer) {
+      try {
+        let filterCount = 0;
+        const walker = document.createTreeWalker(
+          range.commonAncestorContainer,
+          NodeFilter.SHOW_ALL,
+          {
+            acceptNode(node) {
+              filterCount++;
+              if (filterCount > 4096) {
+                const limitErr = new Error("NODE_FILTER_LIMIT_EXCEEDED");
+                limitErr.code = "NODE_FILTER_LIMIT_EXCEEDED";
+                throw limitErr;
+              }
+              try {
+                if (range.intersectsNode && !range.intersectsNode(node)) return NodeFilter.FILTER_REJECT;
+              } catch {}
+              return NodeFilter.FILTER_ACCEPT;
+            }
+          }
+        );
+        let curr = walker.currentNode;
+        while (curr) {
+          nodeCount++;
+          if (nodeCount > 4096) {
+            return {status: "unsupported_range"};
+          }
+          if (curr.nodeType === 3 /* Node.TEXT_NODE */) {
+            let nodeLength = curr.nodeValue ? curr.nodeValue.length : 0;
+            if (curr === range.startContainer) {
+              nodeLength = Math.max(0, nodeLength - range.startOffset);
+            } else if (curr === range.endContainer) {
+              nodeLength = Math.min(nodeLength, range.endOffset);
+            }
+            estimatedLength += nodeLength;
+            if (estimatedLength > 100000) {
+              return {status: "unsupported_range"};
+            }
+          }
+          curr = walker.nextNode();
+        }
+      } catch {
+        return {status: "unsupported_range"};
+      }
+    } else {
+      return {status: "unsupported_range"};
+    }
+
+    // Selection serializes visible text (including paragraph breaks); Range includes hidden nodes.
+    const text = sel.toString();
+    if (!text || !/\S/.test(text)) {
+      return {status: "no_selection"};
+    }
+    if (text.length > 100000) {
+      return {status: "text_too_long"};
+    }
+
+    let rects = null;
+    if (text.length <= 4096 && nodeCount <= 128 && typeof range.getClientRects === "function") {
+      try {
+        const clientRects = Array.from(range.getClientRects());
+        const valid = clientRects.filter(r =>
+          Number.isFinite(r.left) && Number.isFinite(r.top) &&
+          Number.isFinite(r.right) && Number.isFinite(r.bottom) &&
+          r.right > r.left && r.bottom > r.top
+        );
+        if (valid.length > 0) {
+          rects = valid.slice(0, 64).map(r => [r.left, r.top, r.right, r.bottom]);
+        }
+      } catch {}
+    }
+    return {status: "success", text, rectangles: rects};
+  }
+
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
-    if (sender.id !== chrome.runtime.id || !["begin", "inspect", "end", "metrics", "route"].includes(message?.type)) return;
+    if (sender.id !== chrome.runtime.id || !["begin", "inspect", "end", "metrics", "route", "get_focused_frame", "read_selection"].includes(message?.type)) return;
+    if (message.type === "get_focused_frame") {
+      reply(getFocusedFrame()); return;
+    }
+    if (message.type === "read_selection") {
+      reply(readSelection()); return;
+    }
     if (message.type === "end") {
       if (active?.sessionId === message.sessionId) end();
       reply({ended: true}); return;

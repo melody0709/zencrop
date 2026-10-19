@@ -61,7 +61,8 @@ function newConnection(socket) {
     credential: null,
     key: null,
     transcript: "",
-    failure: ""
+    failure: "",
+    textRequest: null
   };
 }
 
@@ -162,7 +163,7 @@ async function hello(context) {
     return result;
   }));
   if (revision === helloRevision && live(context))
-    post(context, {type: "hello", windows});
+    post(context, {type: "hello", windows, capabilities: ["selection_text_v1"]});
 }
 
 // The session belongs to the connection that created it. Ending one only ever touches
@@ -514,9 +515,364 @@ async function handleFrame(context, event) {
   }
   if (message.version !== 1 || typeof message.sessionId !== "string" || typeof message.requestId !== "string")
     return;
+  if (message.type === "cancel_selection") {
+    handleCancelSelection(context, message);
+    return;
+  }
+  if (message.type === "read_selection") {
+    void handleReadSelection(context, message);
+    return;
+  }
   // Serial per connection: the desktop relies on one query in flight at a time, and a
   // superseded connection's chain can only ever touch its own context.
   context.sequence = context.sequence.then(() => query(context, message)).catch(() => {});
+}
+
+function handleCancelSelection(context, message) {
+  if (message.connectionId !== context.id)
+    return;
+  if (context.textRequest &&
+      context.textRequest.sessionId === message.sessionId &&
+      context.textRequest.requestId === message.requestId) {
+    context.textRequest.cancelled = true;
+    context.textRequest = null;
+  }
+}
+
+async function handleReadSelection(context, message) {
+  if (message.version !== 1 || typeof message.sessionId !== "string" || typeof message.requestId !== "string")
+    return;
+  if (typeof message.windowId !== "number" || !Number.isInteger(message.windowId) || message.windowId < 0)
+    return;
+  if (message.connectionId !== context.id)
+    return;
+
+  const budgetMs = (typeof message.budgetMs === "number" && message.budgetMs > 0) ? message.budgetMs : 200;
+  const deadline = Date.now() + budgetMs;
+
+  const textReq = {
+    sessionId: message.sessionId,
+    requestId: message.requestId,
+    cancelled: false,
+    deadline
+  };
+  context.textRequest = textReq;
+
+  function isTextReqActive() {
+    if (!live(context) || context.textRequest !== textReq || textReq.cancelled)
+      return false;
+    if (Date.now() >= textReq.deadline) {
+      sendResult("timeout");
+      return false;
+    }
+    return true;
+  }
+
+  function sendResult(status, details = {}) {
+    if (!live(context) || context.textRequest !== textReq || textReq.cancelled)
+      return;
+    const payload = {
+      version: 1,
+      type: "selection_result",
+      connectionId: context.id,
+      sessionId: message.sessionId,
+      requestId: message.requestId,
+      windowId: message.windowId,
+      status,
+      ...details
+    };
+    try {
+      const jsonStr = JSON.stringify(payload);
+      const bytes = new TextEncoder().encode(jsonStr).byteLength;
+      if (bytes > MAX_MESSAGE_BYTES) {
+        const tooLarge = {
+          version: 1,
+          type: "selection_result",
+          connectionId: context.id,
+          sessionId: message.sessionId,
+          requestId: message.requestId,
+          windowId: message.windowId,
+          status: "payload_too_large"
+        };
+        if (details.tabId !== undefined) {
+          tooLarge.tabId = details.tabId;
+          tooLarge.topDocumentId = details.topDocumentId;
+          tooLarge.frameId = details.frameId;
+          tooLarge.documentId = details.documentId;
+        }
+        context.socket.send(JSON.stringify(tooLarge));
+        context.textRequest = null;
+        return;
+      }
+      context.socket.send(jsonStr);
+    } catch {}
+    context.textRequest = null;
+  }
+
+  if (!isTextReqActive()) return;
+
+  let windowObj;
+  try {
+    windowObj = await chrome.windows.get(message.windowId, {populate: true});
+  } catch {
+    if (!isTextReqActive()) return;
+    sendResult("unavailable");
+    return;
+  }
+  if (!isTextReqActive()) return;
+
+  const tab = windowObj?.tabs?.find(t => t.active);
+  if (!tab || !/^https?:\/\//.test(tab.url || "")) {
+    sendResult("restricted_page");
+    return;
+  }
+  if (message.expected && message.expected.tabId !== tab.id) {
+    sendResult("target_changed");
+    return;
+  }
+
+  if (!isTextReqActive()) return;
+
+  let topFrame;
+  try {
+    topFrame = await chrome.webNavigation.getFrame({tabId: tab.id, frameId: 0});
+  } catch {
+    if (!isTextReqActive()) return;
+    sendResult("unavailable");
+    return;
+  }
+  if (!isTextReqActive()) return;
+  if (!topFrame?.documentId) {
+    sendResult("unavailable");
+    return;
+  }
+  if (message.expected && message.expected.topDocumentId !== topFrame.documentId) {
+    sendResult("target_changed");
+    return;
+  }
+
+  let currentFrameId = 0;
+  let currentDocumentId = topFrame.documentId;
+  const frameChain = [];
+  let depth = 0;
+  let reachedLeaf = false;
+
+  while (depth < 16) {
+    if (!isTextReqActive()) return;
+    let focusInfo;
+    try {
+      focusInfo = await chrome.tabs.sendMessage(tab.id, {type: "get_focused_frame"},
+        {frameId: currentFrameId, documentId: currentDocumentId});
+    } catch {
+      if (!isTextReqActive()) return;
+      sendResult("unavailable", {
+        tabId: tab.id,
+        topDocumentId: topFrame.documentId,
+        frameId: currentFrameId,
+        documentId: currentDocumentId
+      });
+      return;
+    }
+    if (!isTextReqActive()) return;
+    if (!focusInfo || focusInfo.hasFocus !== true) {
+      sendResult(depth === 0 ? "unavailable" : "target_changed", {
+        tabId: tab.id,
+        topDocumentId: topFrame.documentId,
+        frameId: currentFrameId,
+        documentId: currentDocumentId
+      });
+      return;
+    }
+    if (!focusInfo.isIframe) {
+      reachedLeaf = true;
+      break;
+    }
+    if (typeof focusInfo.index !== "number" || focusInfo.index < 0) {
+      sendResult("unavailable", {
+        tabId: tab.id,
+        topDocumentId: topFrame.documentId,
+        frameId: currentFrameId,
+        documentId: currentDocumentId
+      });
+      return;
+    }
+    if (!isTextReqActive()) return;
+    let allFrames;
+    try {
+      allFrames = await chrome.webNavigation.getAllFrames({tabId: tab.id});
+    } catch {
+      if (!isTextReqActive()) return;
+      sendResult("unavailable", {
+        tabId: tab.id,
+        topDocumentId: topFrame.documentId,
+        frameId: currentFrameId,
+        documentId: currentDocumentId
+      });
+      return;
+    }
+    if (!isTextReqActive()) return;
+    if (allFrames.length > 512) {
+      sendResult("unavailable");
+      return;
+    }
+    const children = allFrames.filter(f => f.parentFrameId === currentFrameId);
+    if (children.length > 64) {
+      sendResult("unavailable", {
+        tabId: tab.id,
+        topDocumentId: topFrame.documentId,
+        frameId: currentFrameId,
+        documentId: currentDocumentId
+      });
+      return;
+    }
+    const matches = [];
+    for (let i = 0; i < children.length; i += 8) {
+      if (!isTextReqActive()) return;
+      const batch = children.slice(i, i + 8);
+      const res = await Promise.all(batch.map(async f => {
+        try {
+          if (!isTextReqActive()) return null;
+          const route = await chrome.tabs.sendMessage(tab.id, {type: "route"}, {frameId: f.frameId, documentId: f.documentId});
+          return route.index === focusInfo.index ? f : null;
+        } catch {
+          return null;
+        }
+      }));
+      if (!isTextReqActive()) return;
+      for (const m of res) {
+        if (m) matches.push(m);
+      }
+    }
+    if (matches.length !== 1) {
+      sendResult("unavailable", {
+        tabId: tab.id,
+        topDocumentId: topFrame.documentId,
+        frameId: currentFrameId,
+        documentId: currentDocumentId
+      });
+      return;
+    }
+    frameChain.push({
+      matrix: focusInfo.matrix,
+      frameId: currentFrameId,
+      documentId: currentDocumentId
+    });
+    currentFrameId = matches[0].frameId;
+    currentDocumentId = matches[0].documentId;
+    depth++;
+  }
+
+  if (!isTextReqActive()) return;
+  if (!reachedLeaf) {
+    sendResult("unavailable", {
+      tabId: tab.id,
+      topDocumentId: topFrame.documentId,
+      frameId: currentFrameId,
+      documentId: currentDocumentId
+    });
+    return;
+  }
+
+  if (message.expected) {
+    if (message.expected.frameId !== currentFrameId || message.expected.documentId !== currentDocumentId) {
+      sendResult("target_changed");
+      return;
+    }
+  }
+
+  if (!isTextReqActive()) return;
+
+  let readReply;
+  try {
+    readReply = await chrome.tabs.sendMessage(tab.id, {type: "read_selection"},
+      {frameId: currentFrameId, documentId: currentDocumentId});
+  } catch {
+    if (!isTextReqActive()) return;
+    sendResult("unavailable", {
+      tabId: tab.id,
+      topDocumentId: topFrame.documentId,
+      frameId: currentFrameId,
+      documentId: currentDocumentId
+    });
+    return;
+  }
+
+  if (!isTextReqActive()) return;
+  if (!readReply || typeof readReply.status !== "string") {
+    sendResult("unavailable", {
+      tabId: tab.id,
+      topDocumentId: topFrame.documentId,
+      frameId: currentFrameId,
+      documentId: currentDocumentId
+    });
+    return;
+  }
+  if (readReply.status !== "success") {
+    sendResult(readReply.status, {
+      tabId: tab.id,
+      topDocumentId: topFrame.documentId,
+      frameId: currentFrameId,
+      documentId: currentDocumentId
+    });
+    return;
+  }
+
+  if (!isTextReqActive()) return;
+
+  let metrics;
+  try {
+    metrics = await chrome.tabs.sendMessage(tab.id, {type: "metrics"},
+      {frameId: 0, documentId: topFrame.documentId});
+  } catch {}
+
+  if (!isTextReqActive()) return;
+
+  let geometry = null;
+  if (Array.isArray(readReply.rectangles) && readReply.rectangles.length > 0 && metrics) {
+    const scale = metrics.dpr * metrics.visualScale;
+    const tolerance = Math.max(4, metrics.dpr);
+    const viewports = Array.isArray(message.viewports) ? message.viewports : [];
+    const matchedVps = viewports.filter(v =>
+      Array.isArray(v) && v.length === 4 && v.every(Number.isFinite) &&
+      Math.abs(metrics.width * metrics.dpr - (v[2] - v[0])) <= tolerance &&
+      Math.abs(metrics.height * metrics.dpr - (v[3] - v[1])) <= tolerance
+    );
+    if (matchedVps.length === 1 && scale >= 0.25 && scale <= 16) {
+      let mapped = readReply.rectangles;
+      let transformOk = true;
+      for (let i = frameChain.length - 1; i >= 0; --i) {
+        const m = frameChain[i].matrix;
+        if (!Array.isArray(m) || m.length !== 6 || !m.every(Number.isFinite)) {
+          transformOk = false;
+          break;
+        }
+        mapped = mapped.map(r => mapRect(r, m));
+      }
+      if (transformOk) {
+        const cssRects = mapped.map(r => [
+          r[0] - metrics.offsetX,
+          r[1] - metrics.offsetY,
+          r[2] - metrics.offsetX,
+          r[3] - metrics.offsetY
+        ]);
+        geometry = {
+          geometryVersion: 1,
+          viewport: matchedVps[0],
+          scale,
+          rectangles: cssRects
+        };
+      }
+    }
+  }
+
+  sendResult("success", {
+    tabId: tab.id,
+    topDocumentId: topFrame.documentId,
+    frameId: currentFrameId,
+    documentId: currentDocumentId,
+    text: readReply.text,
+    geometry
+  });
 }
 
 function connectWebSocket(credential) {

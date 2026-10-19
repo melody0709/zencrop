@@ -1811,6 +1811,103 @@ int RunBrowserCompanionContracts() {
     expect(!IsBrowserProcessName(L"renamed-browser.exe"), "unknown browser identity not guessed");
 
     {
+        // Selection text protocol serialization / deserialization contracts
+        ReadSelectionRequest req;
+        req.connectionId = "test-conn";
+        req.sessionId = "test-sess";
+        req.requestId = "test-req";
+        req.windowId = 123;
+        req.viewports = { RECT{ 0, 0, 1920, 1080 } };
+        req.budgetMs = 150;
+        const std::string wireRead = BuildReadSelection(req);
+        const auto parsedRead = Json::parse(wireRead);
+        expect(parsedRead == Json{{"version", 1}, {"type", "read_selection"},
+                                  {"connectionId", "test-conn"}, {"sessionId", "test-sess"},
+                                  {"requestId", "test-req"}, {"windowId", 123}, {"budgetMs", 150},
+                                  {"viewports", Json::array({Json::array({0, 0, 1920, 1080})})}},
+               "BuildReadSelection emits the worker request schema");
+
+        // Directed reverification round-trip with expected document
+        ReadSelectionRequest verifyReq = req;
+        verifyReq.expected = ExpectedDocumentTarget{
+            .tabId = 10,
+            .topDocumentId = "top-doc-1",
+            .frameId = 2,
+            .documentId = "leaf-doc-2"
+        };
+        const std::string wireVerify = BuildReadSelection(verifyReq);
+        auto expectedVerify = parsedRead;
+        expectedVerify["expected"] = {{"tabId", 10}, {"topDocumentId", "top-doc-1"},
+                                      {"frameId", 2}, {"documentId", "leaf-doc-2"}};
+        expect(Json::parse(wireVerify) == expectedVerify, "Directed reverification binds the original document");
+
+        // Cancel selection round-trip
+        const std::string wireCancel = BuildCancelSelection("test-conn", "test-sess", "test-req");
+        expect(Json::parse(wireCancel) == Json{{"version", 1}, {"type", "cancel_selection"},
+                                              {"connectionId", "test-conn"}, {"sessionId", "test-sess"},
+                                              {"requestId", "test-req"}},
+               "CancelSelection emits only the cancelled request identity");
+
+        // Selection result parsing
+        Json resultJson = {
+            {"version", 1},
+            {"type", "selection_result"},
+            {"connectionId", "test-conn"},
+            {"sessionId", "test-sess"},
+            {"requestId", "test-req"},
+            {"windowId", 123},
+            {"status", "success"},
+            {"tabId", 10},
+            {"topDocumentId", "top-doc-1"},
+            {"frameId", 2},
+            {"documentId", "leaf-doc-2"},
+            {"text", "Selected text for translation"},
+            {"geometry", {
+                {"geometryVersion", 1},
+                {"viewport", {0, 0, 1920, 1080}},
+                {"scale", 1.25},
+                {"rectangles", Json::array({
+                    Json::array({10.0, 20.0, 110.0, 40.0})
+                })}
+            }}
+        };
+        const auto parsedResult = ParseSelectionResult(resultJson.dump());
+        expect(parsedResult.has_value(), "Valid selection_result parsed");
+        expect(parsedResult && parsedResult->status == SelectionWireStatus::Success &&
+               parsedResult->text == L"Selected text for translation" &&
+               parsedResult->document.has_value() && parsedResult->document->tabId == 10 &&
+               parsedResult->geometry.has_value() && parsedResult->geometry->rectangles.size() == 1,
+               "SelectionResult fields mapped accurately");
+
+        // Geometry mapping
+        if (parsedResult && parsedResult->geometry) {
+            const auto rects = MapSelectionRectangles(
+                parsedResult->geometry->rectangles,
+                parsedResult->geometry->viewport,
+                parsedResult->geometry->scale);
+            expect(rects.size() == 1, "Mapped selection rectangles size preserved");
+            // 10 * 1.25 = 12.5 -> floor = 12, 20 * 1.25 = 25 -> floor = 25
+            // 110 * 1.25 = 137.5 -> ceil = 138, 40 * 1.25 = 50 -> ceil = 50
+            expect(rects[0].left == 12 && rects[0].top == 25 &&
+                   rects[0].right == 138 && rects[0].bottom == 50,
+                   "MapSelectionRectangles floor/ceil coordinate conversion correct");
+        }
+
+        // Malformed status / envelope rejections
+        Json badJson = resultJson;
+        badJson["status"] = "unknown_status";
+        expect(!ParseSelectionResult(badJson.dump()).has_value(), "Unknown status rejected");
+
+        badJson = resultJson;
+        badJson["type"] = "result";
+        expect(!ParseSelectionResult(badJson.dump()).has_value(), "Wrong type rejected");
+
+        badJson = resultJson;
+        badJson["unexpectedExtraKey"] = 123;
+        expect(!ParseSelectionResult(badJson.dump()).has_value(), "Unknown key rejected (closed schema)");
+    }
+
+    {
         // Offscreen Win32 geometry only; no browser is opened or user window touched.
         const auto oldDpi = SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         const HINSTANCE instance = GetModuleHandleW(nullptr);

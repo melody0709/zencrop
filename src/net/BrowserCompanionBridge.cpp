@@ -342,6 +342,16 @@ struct Bridge::State {
         bool valid = false;
         bool invalidated = false;
         bool alive = true;
+        struct TextSelectionSlot {
+            std::string sessionId;
+            std::string requestId;
+            int windowId = -1;
+            bool active = false;
+            std::optional<SelectionResultPayload> reply;
+        };
+        TextSelectionSlot textSlot;
+        std::condition_variable_any textCv;
+        bool supportsSelectionText = false;
         std::jthread thread;
         ~Peer() {
             if (pipe != INVALID_HANDLE_VALUE)
@@ -570,6 +580,21 @@ void Bridge::State::PeerLoop(State &self, const std::shared_ptr<Peer> &peer, std
             }
             break;
         }
+        const auto envelopeType = (*envelope)["type"].get<std::string>();
+        if (envelopeType == kSelectionResultType) {
+            auto selRes = ParseSelectionResult(frame);
+            if (!selRes)
+                break;
+            std::lock_guard lock(peer->mutex);
+            if (peer->textSlot.active &&
+                peer->textSlot.sessionId == selRes->sessionId &&
+                peer->textSlot.requestId == selRes->requestId &&
+                peer->textSlot.windowId == selRes->windowId) {
+                peer->textSlot.reply = std::move(*selRes);
+            }
+            peer->textCv.notify_all();
+            continue;
+        }
         const auto message = ParseMessage(frame);
         if (!message)
             break;
@@ -581,6 +606,15 @@ void Bridge::State::PeerLoop(State &self, const std::shared_ptr<Peer> &peer, std
                 !message->contains("windows") || !(*message)["windows"].is_array() ||
                 (*message)["windows"].size() > 128)
                 break;
+            peer->supportsSelectionText = false;
+            if (message->contains("capabilities") && (*message)["capabilities"].is_array()) {
+                for (const auto &cap : (*message)["capabilities"]) {
+                    if (cap.is_string() && cap.get_ref<const std::string &>() == kSelectionTextCapability) {
+                        peer->supportsSelectionText = true;
+                        break;
+                    }
+                }
+            }
             peer->hello = std::move(*message);
         } else if (type == "invalidated") {
             if (message->value("sessionId", "") == peer->session) {
@@ -598,7 +632,9 @@ void Bridge::State::PeerLoop(State &self, const std::shared_ptr<Peer> &peer, std
     std::lock_guard lock(peer->mutex);
     peer->alive = false;
     peer->valid = false;
+    peer->textSlot.active = false;
     peer->cv.notify_all();
+    peer->textCv.notify_all();
 }
 
 void Bridge::State::AnswerPairing(State &self, HANDLE pipe, const PairRequest &request, DWORD browserPid) {
@@ -1004,6 +1040,209 @@ bool Bridge::IsValid(const std::string &session, const std::string &document) co
             return true;
     }
     return false;
+}
+
+std::expected<SelectionQueryResult, std::string> Bridge::QuerySelection(
+    HWND window, std::span<const RECT> viewports, ULONGLONG deadlineTick,
+    const std::string &session, const std::string &request, std::stop_token stop,
+    const std::optional<ExpectedDocumentTarget> &expected) {
+    const auto startTick = GetTickCount64();
+    if (startTick >= deadlineTick)
+        return std::unexpected("timeout");
+
+    DWORD pid = 0;
+    GetWindowThreadProcessId(window, &pid);
+    struct Binding {
+        std::shared_ptr<State::Peer> peer;
+        int windowId = -1;
+        std::string connection;
+        bool lastFocused = false;
+    };
+    std::vector<Binding> matches;
+    {
+        std::lock_guard lock(m_state->mutex);
+        for (auto &peer : m_state->peers) {
+            std::lock_guard peerLock(peer->mutex);
+            if (!peer->alive || !peer->hello.contains("windows"))
+                continue;
+            if (peer->channel && !m_state->DirectReady(*peer))
+                continue;
+            if (peer->browserPid != pid)
+                continue;
+            for (const auto &candidate : peer->hello["windows"]) {
+                if (!MatchBounds(window, candidate))
+                    continue;
+                const int id = candidate["id"].get<int>();
+                matches.push_back({peer, id, peer->hello["connectionId"].get<std::string>(),
+                                   candidate.contains("lastFocused") && candidate["lastFocused"].is_boolean() &&
+                                       candidate["lastFocused"].get<bool>()});
+            }
+        }
+    }
+    if (matches.empty())
+        return std::unexpected("not_connected");
+
+    auto chosen = matches.end();
+    if (matches.size() == 1) {
+        chosen = matches.begin();
+    } else {
+        const auto focused = [](const Binding &b) { return b.lastFocused; };
+        if (std::ranges::count_if(matches, focused) == 1) {
+            chosen = std::ranges::find_if(matches, focused);
+        }
+    }
+    if (chosen == matches.end())
+        return std::unexpected("target_unavailable");
+
+    auto target = chosen->peer;
+    const int windowId = chosen->windowId;
+    const std::string connection = chosen->connection;
+
+    {
+        std::lock_guard lock(target->mutex);
+        if (!target->supportsSelectionText)
+            return std::unexpected("unsupported_capability");
+    }
+
+    const auto now = GetTickCount64();
+    if (now >= deadlineTick)
+        return std::unexpected("timeout");
+    const auto remaining = deadlineTick - now;
+    const int budgetMs = std::clamp(static_cast<int>(std::min<ULONGLONG>(remaining, 200)), 1, 200);
+
+    ReadSelectionRequest req;
+    req.connectionId = connection;
+    req.sessionId = session;
+    req.requestId = request;
+    req.windowId = windowId;
+    req.budgetMs = budgetMs;
+    for (const auto &rect : viewports)
+        req.viewports.push_back(rect);
+    req.expected = expected;
+
+    const std::string serialized = BuildReadSelection(req);
+
+    {
+        std::lock_guard lock(target->mutex);
+        target->textSlot.active = true;
+        target->textSlot.sessionId = session;
+        target->textSlot.requestId = request;
+        target->textSlot.windowId = windowId;
+        target->textSlot.reply.reset();
+    }
+
+    bool sent = false;
+    {
+        std::lock_guard lock(target->writeMutex);
+        sent = target->channel ? target->channel->Send(serialized)
+                               : WriteFrameBytes(target->pipe, serialized, kPeerWriteMs, stop, PipeIo::Overlapped);
+    }
+    if (!sent) {
+        std::lock_guard lock(target->mutex);
+        target->textSlot.active = false;
+        target->textSlot.reply.reset();
+        return std::unexpected("disconnected");
+    }
+
+    std::unique_lock lock(target->mutex);
+    const auto waitStart = GetTickCount64();
+    const auto waitBudget = std::min<ULONGLONG>(deadlineTick > waitStart ? deadlineTick - waitStart : 0,
+                                                static_cast<ULONGLONG>(budgetMs + 20));
+    const bool received =
+        target->textCv.wait_for(lock, stop, std::chrono::milliseconds(waitBudget), [&] {
+            return !target->alive ||
+                   (target->textSlot.active &&
+                    target->textSlot.sessionId == session &&
+                    target->textSlot.requestId == request &&
+                    target->textSlot.reply.has_value());
+        });
+
+    if (stop.stop_requested()) {
+        target->textSlot.active = false;
+        target->textSlot.reply.reset();
+        lock.unlock();
+        CancelSelection(connection, session, request);
+        return std::unexpected("cancelled");
+    }
+
+    if (!received || !target->alive || !target->textSlot.reply.has_value()) {
+        target->textSlot.active = false;
+        target->textSlot.reply.reset();
+        lock.unlock();
+        CancelSelection(connection, session, request);
+        return std::unexpected("timeout");
+    }
+
+    auto replyPayload = std::move(*target->textSlot.reply);
+    target->textSlot.active = false;
+    target->textSlot.reply.reset();
+
+    // Re-verify credential if direct WS peer
+    if (target->channel && !m_state->DirectReady(*target))
+        return std::unexpected("disconnected");
+
+    SelectionQueryResult result;
+    result.status = replyPayload.status;
+    result.text = std::move(replyPayload.text);
+    result.document = std::move(replyPayload.document);
+    if (replyPayload.geometry) {
+        result.lineRectangles = MapSelectionRectangles(
+            replyPayload.geometry->rectangles,
+            replyPayload.geometry->viewport,
+            replyPayload.geometry->scale);
+    }
+    return result;
+}
+
+void Bridge::CancelSelection() {
+    std::vector<std::tuple<std::shared_ptr<State::Peer>, std::string, std::string, std::string>> toCancel;
+    {
+        std::lock_guard lock(m_state->mutex);
+        for (auto &peer : m_state->peers) {
+            std::lock_guard peerLock(peer->mutex);
+            if (peer->textSlot.active) {
+                const std::string conn = peer->hello.value("connectionId", "");
+                const std::string sess = peer->textSlot.sessionId;
+                const std::string req = peer->textSlot.requestId;
+                peer->textSlot.active = false;
+                peer->textSlot.reply.reset();
+                peer->textCv.notify_all();
+                toCancel.emplace_back(peer, conn, sess, req);
+            }
+        }
+    }
+    for (const auto &[peer, conn, sess, req] : toCancel) {
+        const std::string frame = BuildCancelSelection(conn, sess, req);
+        std::lock_guard writeLock(peer->writeMutex);
+        if (peer->channel) {
+            peer->channel->Send(frame);
+        } else if (peer->pipe != INVALID_HANDLE_VALUE) {
+            WriteFrameBytes(peer->pipe, frame, kPeerWriteMs, {}, PipeIo::Overlapped);
+        }
+    }
+}
+
+void Bridge::CancelSelection(std::string_view connectionId, std::string_view sessionId, std::string_view requestId) {
+    std::shared_ptr<State::Peer> target;
+    {
+        std::lock_guard lock(m_state->mutex);
+        for (auto &peer : m_state->peers) {
+            std::lock_guard peerLock(peer->mutex);
+            if (peer->hello.value("connectionId", "") == connectionId) {
+                target = peer;
+                break;
+            }
+        }
+    }
+    if (!target)
+        return;
+    const std::string frame = BuildCancelSelection(connectionId, sessionId, requestId);
+    std::lock_guard writeLock(target->writeMutex);
+    if (target->channel) {
+        target->channel->Send(frame);
+    } else if (target->pipe != INVALID_HANDLE_VALUE) {
+        WriteFrameBytes(target->pipe, frame, kPeerWriteMs, {}, PipeIo::Overlapped);
+    }
 }
 
 bool IsNativeInvocation(std::span<const std::wstring> args) {

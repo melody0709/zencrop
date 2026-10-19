@@ -171,6 +171,10 @@ function createSocketFixture(options = {}) {
       }
       if (message.type === "route")
         return {index: 0};
+      if (message.type === "get_focused_frame")
+        return options.selectionReplies?.getFocusedFrame ? options.selectionReplies.getFocusedFrame(opts) : {hasFocus: true, isIframe: false};
+      if (message.type === "read_selection")
+        return options.selectionReplies?.readSelection ? options.selectionReplies.readSelection(opts) : {status: "success", text: "Selected text from DOM", rectangles: [[50, 50, 200, 70]]};
       if (message.type === "begin")
         return state.leaseReply ? state.leaseReply(opts) : {renewed: true};
       if (message.type === "end")
@@ -865,7 +869,518 @@ async function checkPairingContracts() {
   }
 }
 
+async function checkSelectionTextContracts() {
+  // 1. Hello advertises capability
+  {
+    const harness = await create();
+    const hello = harness.lastPost("hello");
+    assert(hello && Array.isArray(hello.capabilities) && hello.capabilities.includes("selection_text_v1"),
+      "hello must advertise selection_text_v1 capability");
+  }
+
+  // 2. read_selection success with geometry
+  {
+    const harness = await create();
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-1",
+      requestId: "sel-req-1",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    const findReply1 = () => socket.sent.slice(before).find(f => f.type === "selection_result" && f.requestId === "sel-req-1");
+    const answered1 = await harness.waitFor(() => findReply1());
+    assert(answered1, "read_selection was answered with selection_result");
+    const reply = findReply1();
+    assert.equal(reply.status, "success", "selection_result status is success");
+    assert.equal(reply.text, "Selected text from DOM", "selection_result text matches DOM content");
+    assert.equal(reply.tabId, 1, "selection_result has tabId");
+    assert.equal(reply.topDocumentId, "root", "selection_result has topDocumentId");
+    assert(reply.geometry, "selection_result has geometry");
+    assert.deepEqual(reply.geometry.viewport, [0, 0, 1000, 800], "geometry viewport matches");
+    assert.equal(reply.geometry.scale, 1, "geometry scale is 1");
+    assert.deepEqual(reply.geometry.rectangles, [[50, 50, 200, 70]], "geometry rectangles match CSS");
+  }
+
+  // 3. Restricted page URL
+  {
+    const harness = await create();
+    harness.window.tabs[0].url = "chrome://extensions";
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-2",
+      requestId: "sel-req-2",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    const findReply2 = () => socket.sent.slice(before).find(f => f.type === "selection_result" && f.requestId === "sel-req-2");
+    assert(await harness.waitFor(() => findReply2()), "restricted_page answered");
+    const reply = findReply2();
+    assert.equal(reply.status, "restricted_page", "chrome:// URL rejected with restricted_page");
+    harness.window.tabs[0].url = "https://example.test";
+  }
+
+  // 4. Expected target document mismatch
+  {
+    const harness = await create();
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-3",
+      requestId: "sel-req-3",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]],
+      expected: {tabId: 999, topDocumentId: "root", frameId: 0, documentId: "root"}
+    });
+    const findReply3 = () => socket.sent.slice(before).find(f => f.type === "selection_result" && f.requestId === "sel-req-3");
+    assert(await harness.waitFor(() => findReply3()), "target_changed answered");
+    const reply = findReply3();
+    assert.equal(reply.status, "target_changed", "tabId mismatch rejected with target_changed");
+  }
+
+  // 5. Payload too large (>65536 bytes)
+  {
+    const hugeText = "X".repeat(66000);
+    const harness = await create({
+      selectionReplies: {
+        readSelection: () => ({status: "success", text: hugeText, rectangles: null})
+      }
+    });
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-4",
+      requestId: "sel-req-4",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    const findReply4 = () => socket.sent.slice(before).find(f => f.type === "selection_result" && f.requestId === "sel-req-4");
+    assert(await harness.waitFor(() => findReply4()), "payload_too_large answered");
+    const reply = findReply4();
+    assert.equal(reply.status, "payload_too_large", "payload > 65536 bytes yields payload_too_large");
+    assert(!("text" in reply), "payload_too_large carries no text");
+    assert(!("geometry" in reply), "payload_too_large carries no geometry");
+  }
+
+  // 6. Browser chrome focus allows clipboard fallback without reading stale page text.
+  {
+    const harness = await create({
+      selectionReplies: {
+        getFocusedFrame: () => ({hasFocus: false, isIframe: false})
+      }
+    });
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-unfocused",
+      requestId: "sel-req-unfocused",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    const findReply = () => socket.sent.slice(before).find(f => f.type === "selection_result" && f.requestId === "sel-req-unfocused");
+    assert(await harness.waitFor(() => findReply()), "unfocused document answered");
+    const reply = findReply();
+    assert.equal(reply.status, "unavailable", "Unfocused document must return unavailable to allow clipboard fallback");
+  }
+
+  // 7. Unmatched / cross-origin iframe returns unavailable rather than falling back to parent
+  {
+    const harness = await create({
+      selectionReplies: {
+        getFocusedFrame: () => ({hasFocus: true, isIframe: true, index: 99, matrix: [1, 0, 0, 1, 0, 0]})
+      }
+    });
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-iframe",
+      requestId: "sel-req-iframe",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    const findReply = () => socket.sent.slice(before).find(f => f.type === "selection_result" && f.requestId === "sel-req-iframe");
+    assert(await harness.waitFor(() => findReply()), "unmatched iframe answered");
+    const reply = findReply();
+    assert.equal(reply.status, "unavailable", "Unmatched iframe must report unavailable");
+  }
+
+  // A child frame that lost focus must not contribute its retained selection.
+  {
+    let textReads = 0;
+    const harness = await create({selectionReplies: {
+      getFocusedFrame: options => options.frameId === 0
+        ? {hasFocus: true, isIframe: true, index: 0, matrix: [1, 0, 0, 1, 0, 0]}
+        : {hasFocus: false, isIframe: false},
+      readSelection: () => { textReads++; return {status: "success", text: "stale"}; }
+    }});
+    harness.deliver({version: 1, type: "read_selection", connectionId: harness.contextId(),
+      sessionId: "child-focus", requestId: "child-focus", windowId: 1, budgetMs: 200, viewports: []});
+    assert(await harness.waitFor(() => harness.lastPost("selection_result")));
+    assert.equal(harness.lastPost("selection_result").status, "target_changed");
+    assert.equal(textReads, 0, "An unfocused child frame is rejected before reading its selection");
+  }
+
+  // 8. Inflight cancellation suppresses selection_result
+  {
+    let finishRead;
+    const harness = await create({
+      selectionReplies: {
+        readSelection: () => new Promise(resolve => { finishRead = resolve; })
+      }
+    });
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-cancel",
+      requestId: "sel-req-cancel",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    harness.deliver({
+      version: 1,
+      type: "cancel_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-cancel",
+      requestId: "sel-req-cancel"
+    });
+    if (finishRead)
+      finishRead({status: "success", text: "late", rectangles: null});
+    await new Promise(r => setTimeout(r, 60));
+    const replies = socket.sent.slice(before).filter(f => f.type === "selection_result" && f.requestId === "sel-req-cancel");
+    assert.equal(replies.length, 0, "Cancelled request must never deliver selection_result");
+  }
+
+  // 8b. Inflight cancellation during getFocusedFrame halts before read_selection
+  {
+    let finishGetFocused;
+    let readSelectionCalled = 0;
+    const harness = await create({
+      selectionReplies: {
+        getFocusedFrame: () => new Promise(resolve => { finishGetFocused = resolve; }),
+        readSelection: () => { readSelectionCalled++; return {status: "success", text: "should not be called"}; }
+      }
+    });
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-cancel-frame",
+      requestId: "sel-req-cancel-frame",
+      windowId: 1,
+      budgetMs: 150,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    await harness.flush(10);
+    harness.deliver({
+      version: 1,
+      type: "cancel_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-cancel-frame",
+      requestId: "sel-req-cancel-frame"
+    });
+    finishGetFocused?.({hasFocus: true, isIframe: false});
+    await harness.flush(30);
+    assert.equal(readSelectionCalled, 0, "read_selection must NEVER be invoked after cancellation during frame check");
+    const replies = socket.sent.slice(before).filter(f => f.type === "selection_result" && f.requestId === "sel-req-cancel-frame");
+    assert.equal(replies.length, 0, "Cancelled request must never deliver selection_result");
+  }
+
+  // 8c. Expired budgetMs during getFocusedFrame halts before read_selection and delivers timeout
+  {
+    let finishGetFocused;
+    let readSelectionCalled = 0;
+    const harness = await create({
+      selectionReplies: {
+        getFocusedFrame: () => new Promise(resolve => { finishGetFocused = resolve; }),
+        readSelection: () => { readSelectionCalled++; return {status: "success", text: "should not be called"}; }
+      }
+    });
+    const socket = harness.lastSocket();
+    const before = socket.sent.length;
+    harness.deliver({
+      version: 1,
+      type: "read_selection",
+      connectionId: harness.contextId(),
+      sessionId: "sel-sess-timeout",
+      requestId: "sel-req-timeout",
+      windowId: 1,
+      budgetMs: 20,
+      viewports: [[0, 0, 1000, 800]]
+    });
+    await new Promise(r => setTimeout(r, 40));
+    finishGetFocused?.({hasFocus: true, isIframe: false});
+    await harness.flush(30);
+    assert.equal(readSelectionCalled, 0, "read_selection must NEVER be invoked when budgetMs has expired");
+    const replies = socket.sent.slice(before).filter(f => f.type === "selection_result" && f.requestId === "sel-req-timeout");
+    assert.equal(replies.length, 1, "Timed out request delivers timeout selection_result");
+    assert.equal(replies[0].status, "timeout", "Reply status must be timeout");
+  }
+
+  // 9. Content script unit checks for controls and password
+  {
+    let contentHandler;
+    const document = {
+      activeElement: null,
+      hasFocus: () => true,
+      createTreeWalker: () => ({currentNode: null, nextNode: () => null})
+    };
+    const contentContext = vm.createContext({
+      document,
+      window: {getSelection: () => null, length: 0},
+      innerWidth: 1000,
+      innerHeight: 800,
+      devicePixelRatio: 1,
+      visualViewport: null,
+      chrome: {
+        runtime: {
+          id: "fixture",
+          onMessage: {addListener: listener => { contentHandler = listener; }},
+          sendMessage: async () => {}
+        }
+      },
+      MutationObserver: class {observe() {} disconnect() {}},
+      HTMLInputElement: class {constructor() { this.type = "text"; this.value = ""; }},
+      HTMLTextAreaElement: class {constructor() { this.value = ""; }},
+      HTMLIFrameElement: class {},
+      HTMLFrameElement: class {},
+      NodeFilter: {SHOW_ALL: 1, FILTER_ACCEPT: 1, FILTER_REJECT: 2},
+      addEventListener() {},
+      removeEventListener() {},
+      setTimeout: () => 1,
+      clearTimeout() {}
+    });
+    vm.runInContext(fs.readFileSync(CONTENT, "utf8"), contentContext);
+
+    const callContent = msg => new Promise(resolve => contentHandler(msg, {id: "fixture"}, resolve));
+    const setRangeSelection = (range, text) => {
+      contentContext.window.getSelection = () => ({rangeCount: 1, isCollapsed: false,
+        getRangeAt: () => range, toString: () => text});
+    };
+
+    // Password input
+    const pwdInput = vm.runInContext("new HTMLInputElement()", contentContext);
+    pwdInput.type = "password";
+    pwdInput.hasAttribute = () => false;
+    document.activeElement = pwdInput;
+    const pwdRes = await callContent({type: "read_selection"});
+    assert.equal(pwdRes.status, "secure_field", "Password input yields secure_field");
+
+    // Text input with selection
+    const textInput = vm.runInContext("new HTMLInputElement()", contentContext);
+    textInput.type = "text";
+    textInput.value = "Hello ZenCrop Selection";
+    textInput.selectionStart = 6;
+    textInput.selectionEnd = 13;
+    textInput.hasAttribute = () => false;
+    document.activeElement = textInput;
+    const textRes = await callContent({type: "read_selection"});
+    assert.equal(textRes.status, "success", "Input selection yields success");
+    assert.equal(textRes.text, "ZenCrop", "Selected text sliced correctly");
+    assert.equal(textRes.rectangles, null, "Input geometry is null");
+
+    // Email input with selection
+    const emailInput = vm.runInContext("new HTMLInputElement()", contentContext);
+    emailInput.type = "email";
+    emailInput.value = "user@example.com";
+    emailInput.selectionStart = 0;
+    emailInput.selectionEnd = 4;
+    emailInput.hasAttribute = () => false;
+    document.activeElement = emailInput;
+    const emailRes = await callContent({type: "read_selection"});
+    assert.equal(emailRes.status, "success", "Email input selection yields success");
+    assert.equal(emailRes.text, "user", "Selected email text sliced correctly");
+
+    // Collapsed input selection
+    document.activeElement = textInput;
+    textInput.selectionStart = 5;
+    textInput.selectionEnd = 5;
+    const collRes = await callContent({type: "read_selection"});
+    assert.equal(collRes.status, "no_selection", "Collapsed input yields no_selection");
+
+    const oversizedInput = vm.runInContext("new HTMLTextAreaElement()", contentContext);
+    oversizedInput.selectionStart = 0;
+    oversizedInput.selectionEnd = 100001;
+    Object.defineProperty(oversizedInput, "value", {get() { throw new Error("Reject before materializing the input value"); }});
+    document.activeElement = oversizedInput;
+    assert.equal((await callContent({type: "read_selection"})).status, "text_too_long");
+
+    // Non-text input (e.g. button or checkbox) must fall through to window.getSelection()
+    const buttonInput = vm.runInContext("new HTMLInputElement()", contentContext);
+    buttonInput.type = "button";
+    buttonInput.hasAttribute = () => false;
+    document.activeElement = buttonInput;
+    const documentText = {nodeType: 3, nodeValue: "Hello from document selection"};
+    contentContext.window.getSelection = () => ({
+      rangeCount: 1,
+      isCollapsed: false,
+      toString() { return documentText.nodeValue; },
+      getRangeAt() {
+        return {
+          collapsed: false,
+          commonAncestorContainer: documentText,
+          startContainer: documentText,
+          endContainer: documentText,
+          startOffset: 0,
+          endOffset: documentText.nodeValue.length
+        };
+      }
+    });
+    const buttonRes = await callContent({type: "read_selection"});
+    assert.equal(buttonRes.status, "success", "Button focus falls through to window.getSelection");
+    assert.equal(buttonRes.text, "Hello from document selection", "Text from window.getSelection retained");
+
+    // Selection slice inside a large text node (> 100000 chars)
+    const largeTextNode = {
+      nodeType: 3,
+      nodeValue: "A".repeat(150000)
+    };
+    contentContext.window.getSelection = () => ({
+      rangeCount: 1,
+      isCollapsed: false,
+      toString() { return "A".repeat(15); },
+      getRangeAt() {
+        return {
+          collapsed: false,
+          commonAncestorContainer: largeTextNode,
+          startContainer: largeTextNode,
+          endContainer: largeTextNode,
+          startOffset: 10,
+          endOffset: 25,
+          toString() { return "A".repeat(15); },
+          getClientRects() { return [{left: 10, top: 10, right: 100, bottom: 30}]; }
+        };
+      }
+    });
+    document.activeElement = document.body;
+    const sliceRes = await callContent({type: "read_selection"});
+    assert.equal(sliceRes.status, "success", "15-char slice of 150000-char text node must not report text_too_long");
+    assert.equal(sliceRes.text.length, 15, "Sliced text length matches selection range");
+
+    // 5000 rejected sibling nodes under commonAncestorContainer must be bounded by the 4096 visit limit
+    const container = {
+      nodeType: 1,
+      childNodes: []
+    };
+    for (let i = 0; i < 5000; i++) {
+      container.childNodes.push({nodeType: 1, childNodes: []});
+    }
+    const nodeA = {nodeType: 3, nodeValue: "Start text"};
+    const nodeB = {nodeType: 3, nodeValue: "End text"};
+    let inspectedFilterNodes = 0;
+    contentContext.document.createTreeWalker = (root, whatToShow, filter) => {
+      let index = 0;
+      return {
+        currentNode: root,
+        nextNode() {
+          while (index < 5000) {
+            const candidate = container.childNodes[index++];
+            inspectedFilterNodes++;
+            const accepted = filter.acceptNode(candidate);
+            if (accepted === contentContext.NodeFilter.FILTER_ACCEPT) {
+              return candidate;
+            }
+          }
+          return null;
+        }
+      };
+    };
+    contentContext.window.getSelection = () => ({
+      rangeCount: 1,
+      isCollapsed: false,
+      getRangeAt() {
+        return {
+          collapsed: false,
+          commonAncestorContainer: container,
+          startContainer: nodeA,
+          endContainer: nodeB,
+          startOffset: 0,
+          endOffset: 5,
+          intersectsNode() { return false; },
+          toString() { return "Start"; }
+        };
+      }
+    });
+    document.activeElement = document.body;
+    const treeLimitRes = await callContent({type: "read_selection"});
+    assert.equal(treeLimitRes.status, "unsupported_range", "Scanning >4096 rejected siblings must abort with unsupported_range");
+    assert(inspectedFilterNodes <= 4097, "Filter visit count must halt immediately at boundary and not scan all 5000 nodes");
+
+    let textConversions = 0;
+    let geometryReads = 0;
+    const elementRange = {collapsed: false, commonAncestorContainer: container,
+      startContainer: container, endContainer: container, startOffset: 0, endOffset: 5000,
+      intersectsNode: () => true,
+      getClientRects() { geometryReads++; return []; }};
+    setRangeSelection(elementRange, "short");
+    const selectedElement = contentContext.window.getSelection();
+    selectedElement.toString = () => { textConversions++; return "short"; };
+    contentContext.window.getSelection = () => selectedElement;
+    inspectedFilterNodes = 0;
+    const elementLimit = await callContent({type: "read_selection"});
+    assert.equal(elementLimit.status, "unsupported_range", "Same element boundaries still require bounded traversal");
+    assert.equal(textConversions, 0, "Oversized element selection is rejected before text conversion");
+    assert.equal(geometryReads, 0, "Oversized element selection never triggers layout for geometry");
+
+    // Raw range text includes hidden nodes and lacks rendered paragraph/BR separators.
+    const rawNode = {nodeType: 3, nodeValue: "AsecretB"};
+    const visibleRange = {collapsed: false, commonAncestorContainer: container,
+      startContainer: rawNode, endContainer: rawNode, startOffset: 0, endOffset: 8,
+      toString() { throw new Error("Raw Range text must never be used"); },
+      getClientRects: () => []};
+    setRangeSelection(visibleRange, "A\n\nB");
+    const visibleText = await callContent({type: "read_selection"});
+    assert.equal(visibleText.status, "success");
+    assert.equal(visibleText.text, "A\n\nB", "Keep visible paragraph breaks and exclude hidden content");
+
+    document.hasFocus = () => false;
+    contentContext.window.getSelection = () => { throw new Error("Do not read an unfocused document"); };
+    assert.equal((await callContent({type: "read_selection"})).status, "target_changed",
+      "Content script rechecks focus after the worker's frame lookup");
+    document.hasFocus = () => true;
+    document.activeElement = vm.runInContext("new HTMLIFrameElement()", contentContext);
+    assert.equal((await callContent({type: "read_selection"})).status, "target_changed",
+      "Focus entering a child after routing cannot expose the parent's old selection");
+  }
+}
+
 async function main() {
+  const acquirer = fs.readFileSync(path.join(__dirname, "../../src/selection/SelectionTextAcquirer.cpp"), "utf8");
+  assert(!/->(?:GetFocusedElement|ElementFromPoint)\s*\(/.test(acquirer),
+    "Selection UIA never queries a global focus or screen point that can switch to a browser mid-call");
+  assert(/trustedTargetRoot->FindFirst\(TreeScope_Subtree/.test(acquirer) &&
+    acquirer.includes("UIA_HasKeyboardFocusPropertyId"), "Native virtual focus is found inside the captured target subtree");
   // The desktop-side browser guard must still short-circuit before accessibility.
   const detector = fs.readFileSync(DETECTOR, "utf8");
   assert(!/WarmBrowserMsaa|TouchUiaPointThroughOverlay|WM_GETOBJECT|uiautomation\.h/.test(detector),
@@ -887,8 +1402,9 @@ async function main() {
   await checkReconnectIsolation();
   await checkTransportContracts();
   await checkPairingContracts();
+  await checkSelectionTextContracts();
   console.log("PASS: page candidates, mutation geometry, session ownership, coordinate mapping,");
-  console.log("      window identity, reconnect isolation, transport and pairing contracts");
+  console.log("      window identity, reconnect isolation, transport, pairing and selection text contracts");
 }
 
 main().catch(error => {

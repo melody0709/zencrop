@@ -3,9 +3,12 @@
 #include "ClipboardCopyPolicy.h"
 #include "ClipboardCopyTransaction.h"
 #include "AppMessages.h"
+#include "detect/BrowserDomDetector.h"
+#include "net/BrowserCompanionBridge.h"
 
 #include <uiautomation.h>
 #include <wrl/client.h>
+#include <stop_token>
 
 #include <algorithm>
 #include <atomic>
@@ -404,6 +407,29 @@ CandidateResult ReadElementSelection(
     return last;
 }
 
+ComPtr<IUIAutomationElement> FindScopedElementAtPoint(
+    IUIAutomation* automation, IUIAutomationElement* root, POINT point) {
+    ComPtr<IUIAutomationTreeWalker> walker;
+    if (!root || FAILED(automation->get_ControlViewWalker(&walker)) || !walker) return {};
+    ComPtr<IUIAutomationElement> current = root;
+    // Stay inside the captured HWND subtree even if another app covers the point mid-call.
+    for (int visited = 0, depth = 0; visited < 256 && depth < kMaximumIdentityParentDepth; ++depth) {
+        ComPtr<IUIAutomationElement> child;
+        if (FAILED(walker->GetFirstChildElement(current.Get(), &child))) return {};
+        while (child) {
+            if (++visited > 256) return {};
+            RECT bounds = {};
+            if (SUCCEEDED(child->get_CurrentBoundingRectangle(&bounds)) && PtInRect(&bounds, point)) break;
+            ComPtr<IUIAutomationElement> next;
+            if (FAILED(walker->GetNextSiblingElement(child.Get(), &next))) return {};
+            child = std::move(next);
+        }
+        if (!child) return current;
+        current = std::move(child);
+    }
+    return {};
+}
+
 CandidateResult AcquireByUiAutomation(
     IUIAutomation* automation,
     const SelectionTargetSnapshot& snapshot) {
@@ -414,6 +440,15 @@ CandidateResult AcquireByUiAutomation(
     }
     if (!CapturedTargetIdentityStillValid(snapshot)) {
         focusedResult.diagnosticCode = L"UIA_TARGET_SNAPSHOT_CHANGED";
+        return focusedResult;
+    }
+    const HWND foreground = GetForegroundWindow();
+    if (!foreground || TopLevelWindow(foreground) != snapshot.topLevelWindow) {
+        focusedResult.diagnosticCode = L"UIA_TARGET_FOREGROUND_CHANGED";
+        return focusedResult;
+    }
+    if (browser_companion::IsBrowserWindow(foreground, L"")) {
+        focusedResult.diagnosticCode = L"UIA_FOREGROUND_IS_BROWSER";
         return focusedResult;
     }
     if (IsNativePasswordEdit(snapshot.focusWindow)) {
@@ -427,11 +462,22 @@ CandidateResult AcquireByUiAutomation(
         snapshot.topLevelWindow, &trustedTargetRoot);
 
     ComPtr<IUIAutomationElement> focused;
-    HRESULT focusResult = automation->GetFocusedElement(&focused);
-    if (focusResult == UIA_E_ELEMENTNOTAVAILABLE) {
-        focusResult = automation->GetFocusedElement(&focused);
+    VARIANT hasFocus = {};
+    hasFocus.vt = VT_BOOL;
+    hasFocus.boolVal = VARIANT_TRUE;
+    ComPtr<IUIAutomationCondition> focusedCondition;
+    if (trustedTargetRoot && SUCCEEDED(automation->CreatePropertyCondition(
+            UIA_HasKeyboardFocusPropertyId, hasFocus, &focusedCondition))) {
+        trustedTargetRoot->FindFirst(TreeScope_Subtree, focusedCondition.Get(), &focused);
     }
-    if (SUCCEEDED(focusResult) && focused) {
+    if (!focused && snapshot.focusWindow && IsWindow(snapshot.focusWindow) &&
+        TopLevelWindow(snapshot.focusWindow) == snapshot.topLevelWindow) {
+        automation->ElementFromHandle(snapshot.focusWindow, &focused);
+    }
+    if (!focused && trustedTargetRoot) {
+        focused = trustedTargetRoot;
+    }
+    if (focused) {
         focusedResult = ReadElementSelection(
             automation, focused.Get(), trustedTargetRoot.Get(), snapshot);
         if (focusedResult.status == CandidateStatus::Success ||
@@ -449,9 +495,21 @@ CandidateResult AcquireByUiAutomation(
         !PtInRect(&targetRect, snapshot.cursor)) {
         return focusedResult;
     }
+    const HWND pointWindow = WindowFromPoint(snapshot.cursor);
+    if (!pointWindow || TopLevelWindow(pointWindow) != snapshot.topLevelWindow ||
+        browser_companion::IsBrowserWindow(pointWindow, L"")) {
+        return focusedResult;
+    }
     ComPtr<IUIAutomationElement> pointed;
-    if (FAILED(automation->ElementFromPoint(snapshot.cursor, &pointed)) ||
-        !pointed) {
+    ComPtr<IUIAutomationElement> pointRoot;
+    automation->ElementFromHandle(pointWindow, &pointRoot);
+    pointed = FindScopedElementAtPoint(automation, pointRoot.Get(), snapshot.cursor);
+    if (!pointed) {
+        return focusedResult;
+    }
+    int pointedPid = 0;
+    if (SUCCEEDED(pointed->get_CurrentProcessId(&pointedPid)) && pointedPid != 0 &&
+        static_cast<DWORD>(pointedPid) != snapshot.processId) {
         return focusedResult;
     }
     if (focused) {
@@ -625,6 +683,22 @@ void DisposeUiaWorker(
     }
 }
 
+std::wstring NormalizeNewlines(std::wstring_view input) {
+    std::wstring out;
+    out.reserve(input.size());
+    for (size_t i = 0; i < input.size(); ++i) {
+        if (input[i] == L'\r') {
+            if (i + 1 < input.size() && input[i + 1] == L'\n') {
+                continue;
+            }
+            out.push_back(L'\n');
+        } else {
+            out.push_back(input[i]);
+        }
+    }
+    return out;
+}
+
 bool PostResult(
     HWND deliveryWindow, SelectionAcquisitionResult result,
     const std::shared_ptr<std::mutex>& deliveryMutex,
@@ -666,6 +740,7 @@ struct SelectionTextAcquirer::State {
     std::optional<SelectionTargetSnapshot> pending;
     std::atomic<uint64_t> latestGeneration{0};
     bool stopping = false;
+    std::stop_source currentAcquisitionStopSource;
     std::shared_ptr<std::mutex> deliveryMutex;
     std::shared_ptr<std::atomic<bool>> deliveryClosed;
     std::shared_ptr<ClipboardCopyTransaction> clipboard;
@@ -681,6 +756,7 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
 
         for (;;) {
             SelectionTargetSnapshot snapshot;
+            std::stop_token acquisitionStopToken;
             {
                 std::unique_lock<std::mutex> lock(state->mutex);
                 state->condition.wait(lock, [&] {
@@ -689,6 +765,211 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                 if ((stopToken.stop_requested() || state->stopping) && !state->pending) break;
                 snapshot = *state->pending;
                 state->pending.reset();
+                acquisitionStopToken = state->currentAcquisitionStopSource.get_token();
+            }
+
+            std::wstring processName;
+            bool openProcessFailed = false;
+            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, snapshot.processId);
+            if (process) {
+                wchar_t imagePath[MAX_PATH] = {};
+                DWORD pathLength = MAX_PATH;
+                if (QueryFullProcessImageNameW(process, 0, imagePath, &pathLength)) {
+                    const wchar_t* leaf = wcsrchr(imagePath, L'\\');
+                    processName = leaf ? leaf + 1 : imagePath;
+                } else {
+                    openProcessFailed = true;
+                }
+                CloseHandle(process);
+            } else {
+                openProcessFailed = true;
+            }
+
+            const bool isBrowser = openProcessFailed ||
+                browser_companion::IsBrowserWindow(snapshot.topLevelWindow, processName);
+
+            if (isBrowser) {
+                SelectionAcquisitionResult result = BaseResult(snapshot);
+                if (acquisitionStopToken.stop_requested() ||
+                    state->latestGeneration.load(std::memory_order_acquire) != snapshot.generation) {
+                    result.error = SelectionAcquisitionError::Cancelled;
+                    result.diagnosticCode = L"ACQUISITION_SUPERSEDED";
+                    if (state->latestGeneration.load(std::memory_order_acquire) == snapshot.generation) {
+                        PostResult(state->deliveryWindow, std::move(result),
+                                   state->deliveryMutex, state->deliveryClosed);
+                    }
+                    continue;
+                }
+
+                const std::vector<RECT> viewports = browser_companion::FindBrowserViewports(snapshot.topLevelWindow);
+                const std::string session = "sel_" + std::to_string(snapshot.generation);
+                const std::string request = "req_" + std::to_string(snapshot.generation);
+
+                auto domResult = browser_companion::Bridge::Instance().QuerySelection(
+                    snapshot.topLevelWindow, viewports, snapshot.deadlineTick,
+                    session, request, acquisitionStopToken, std::nullopt);
+
+                if (acquisitionStopToken.stop_requested() ||
+                    state->latestGeneration.load(std::memory_order_acquire) != snapshot.generation) {
+                    result.error = SelectionAcquisitionError::Cancelled;
+                    result.diagnosticCode = L"ACQUISITION_SUPERSEDED";
+                } else if (!domResult) {
+                    const std::string& err = domResult.error();
+                    if (err == "cancelled") {
+                        result.error = SelectionAcquisitionError::Cancelled;
+                        result.diagnosticCode = L"BROWSER_DOM_CANCELLED";
+                    } else if (snapshot.copyFallbackEnabled && !ShouldSuppressSyntheticCopyForTarget(snapshot.topLevelWindow)) {
+                        SelectionAcquisitionResult copied = state->clipboard->Acquire(snapshot);
+                        result = std::move(copied);
+                        result.anchorRect = CursorAnchorRect(snapshot.cursor);
+                        if (result.diagnosticCode.empty()) {
+                            result.diagnosticCode = L"BROWSER_DOM_" + std::wstring(err.begin(), err.end());
+                        } else {
+                            result.diagnosticCode = L"BROWSER_DOM_" + std::wstring(err.begin(), err.end()) + L";" + result.diagnosticCode;
+                        }
+                    } else if (ShouldSuppressSyntheticCopyForTarget(snapshot.topLevelWindow)) {
+                        result.error = SelectionAcquisitionError::SyntheticCopySuppressed;
+                        result.diagnosticCode = L"COPY_FALLBACK_SUPPRESSED_CONSOLE_TARGET";
+                    } else {
+                        result.error = SelectionAcquisitionError::BrowserSelectionUnavailable;
+                        result.diagnosticCode = L"BROWSER_DOM_" + std::wstring(err.begin(), err.end());
+                    }
+                } else {
+                    switch (domResult->status) {
+                    case browser_companion::SelectionWireStatus::Success: {
+                        if (!snapshot.copyFallbackEnabled || ShouldSuppressSyntheticCopyForTarget(snapshot.topLevelWindow)) {
+                            result.error = SelectionAcquisitionError::None;
+                            result.source = SelectionAcquisitionSource::BrowserCompanion;
+                            result.content.plainText = std::move(domResult->text);
+                            result.content.kind = SelectionContentKind::Plain;
+                            result.content.fidelity = SelectionFidelity::Plain;
+                            result.anchorRect = domResult->lineRectangles.empty()
+                                ? CursorAnchorRect(snapshot.cursor)
+                                : ChooseSelectionAnchor(domResult->lineRectangles, snapshot.cursor);
+                            result.diagnosticCode = L"BROWSER_DOM_SUCCESS";
+                        } else {
+                            const HWND currentForeground = GetForegroundWindow();
+                            if (!currentForeground || TopLevelWindow(currentForeground) != snapshot.topLevelWindow) {
+                                result.error = SelectionAcquisitionError::TargetChanged;
+                                result.diagnosticCode = L"BROWSER_FOREGROUND_CHANGED_BEFORE_COPY";
+                                break;
+                            }
+                            bool verified = false;
+                            const ULONGLONG now = GetTickCount64();
+                            if (now < snapshot.deadlineTick && (snapshot.deadlineTick - now) > 40 && domResult->document) {
+                                auto verifyResult = browser_companion::Bridge::Instance().QuerySelection(
+                                    snapshot.topLevelWindow, viewports, snapshot.deadlineTick,
+                                    session, "verify_" + std::to_string(snapshot.generation),
+                                    acquisitionStopToken, domResult->document);
+                                if (!verifyResult || verifyResult->status != browser_companion::SelectionWireStatus::Success ||
+                                    NormalizeNewlines(verifyResult->text) != NormalizeNewlines(domResult->text)) {
+                                    result.error = SelectionAcquisitionError::TargetChanged;
+                                    result.diagnosticCode = L"BROWSER_DOM_VERIFY_TARGET_CHANGED";
+                                    break;
+                                }
+                                verified = true;
+                            }
+
+                            if (!verified) {
+                                // Plan §7.2: 若采集 deadline 已过则按超时进手动输入；若尚未超时但预算不足或无法复核，跳过盲目复制并在前台顶层窗口未变前提下交付初次已成功读取的 DOM 纯文本。
+                                if (now >= snapshot.deadlineTick) {
+                                    result.error = SelectionAcquisitionError::BrowserSelectionUnavailable;
+                                    result.diagnosticCode = L"BROWSER_DOM_VERIFY_TIMEOUT";
+                                    break;
+                                }
+                                result.error = SelectionAcquisitionError::None;
+                                result.source = SelectionAcquisitionSource::BrowserCompanion;
+                                result.content.plainText = std::move(domResult->text);
+                                result.content.kind = SelectionContentKind::Plain;
+                                result.content.fidelity = SelectionFidelity::Plain;
+                                result.anchorRect = domResult->lineRectangles.empty()
+                                    ? CursorAnchorRect(snapshot.cursor)
+                                    : ChooseSelectionAnchor(domResult->lineRectangles, snapshot.cursor);
+                                result.diagnosticCode = L"BROWSER_DOM_SUCCESS_UNVERIFIED_COPY_SKIPPED";
+                                break;
+                            }
+
+                            SelectionAcquisitionResult copied = state->clipboard->Acquire(snapshot);
+                            if (IsSelectionResultSuccess(copied)) {
+                                if (NormalizeNewlines(copied.content.plainText) == NormalizeNewlines(domResult->text)) {
+                                    result = std::move(copied);
+                                    result.anchorRect = domResult->lineRectangles.empty()
+                                        ? CursorAnchorRect(snapshot.cursor)
+                                        : ChooseSelectionAnchor(domResult->lineRectangles, snapshot.cursor);
+                                    result.diagnosticCode = L"BROWSER_DOM_COPY_SUCCESS;" + result.diagnosticCode;
+                                } else {
+                                    result.error = SelectionAcquisitionError::TargetChanged;
+                                    result.clipboardDisposition = copied.clipboardDisposition;
+                                    result.diagnosticCode = L"BROWSER_DOM_COPY_TEXT_MISMATCH;" + copied.diagnosticCode;
+                                }
+                            } else if (copied.error == SelectionAcquisitionError::Cancelled ||
+                                       copied.error == SelectionAcquisitionError::TargetChanged ||
+                                       copied.error == SelectionAcquisitionError::SecureField ||
+                                       copied.error == SelectionAcquisitionError::TextTooLong ||
+                                       copied.error == SelectionAcquisitionError::TriggerKeysHeld ||
+                                       copied.error == SelectionAcquisitionError::CopyShortcutConflict) {
+                                result = std::move(copied);
+                            } else {
+                                result.error = SelectionAcquisitionError::None;
+                                result.source = SelectionAcquisitionSource::BrowserCompanion;
+                                result.clipboardDisposition = copied.clipboardDisposition;
+                                result.content.plainText = std::move(domResult->text);
+                                result.content.kind = SelectionContentKind::Plain;
+                                result.content.fidelity = SelectionFidelity::Plain;
+                                result.anchorRect = domResult->lineRectangles.empty()
+                                    ? CursorAnchorRect(snapshot.cursor)
+                                    : ChooseSelectionAnchor(domResult->lineRectangles, snapshot.cursor);
+                                result.diagnosticCode = L"BROWSER_DOM_PLAIN_AFTER_" + copied.diagnosticCode;
+                            }
+                        }
+                        break;
+                    }
+                    case browser_companion::SelectionWireStatus::NoSelection:
+                        result.error = SelectionAcquisitionError::NoSelection;
+                        result.diagnosticCode = L"BROWSER_DOM_NO_SELECTION";
+                        break;
+                    case browser_companion::SelectionWireStatus::SecureField:
+                        result.error = SelectionAcquisitionError::SecureField;
+                        result.diagnosticCode = L"BROWSER_DOM_SECURE_FIELD";
+                        break;
+                    case browser_companion::SelectionWireStatus::TextTooLong:
+                        result.error = SelectionAcquisitionError::TextTooLong;
+                        result.diagnosticCode = L"BROWSER_DOM_TEXT_TOO_LONG";
+                        break;
+                    case browser_companion::SelectionWireStatus::TargetChanged:
+                        result.error = SelectionAcquisitionError::TargetChanged;
+                        result.diagnosticCode = L"BROWSER_DOM_TARGET_CHANGED";
+                        break;
+                    case browser_companion::SelectionWireStatus::Cancelled:
+                        result.error = SelectionAcquisitionError::Cancelled;
+                        result.diagnosticCode = L"BROWSER_DOM_CANCELLED";
+                        break;
+                    default:
+                        if (snapshot.copyFallbackEnabled && !ShouldSuppressSyntheticCopyForTarget(snapshot.topLevelWindow)) {
+                            SelectionAcquisitionResult copied = state->clipboard->Acquire(snapshot);
+                            result = std::move(copied);
+                            result.anchorRect = CursorAnchorRect(snapshot.cursor);
+                            if (result.diagnosticCode.empty()) {
+                                result.diagnosticCode = L"BROWSER_DOM_FALLBACK";
+                            } else {
+                                result.diagnosticCode = L"BROWSER_DOM_FALLBACK;" + result.diagnosticCode;
+                            }
+                        } else if (ShouldSuppressSyntheticCopyForTarget(snapshot.topLevelWindow)) {
+                            result.error = SelectionAcquisitionError::SyntheticCopySuppressed;
+                            result.diagnosticCode = L"COPY_FALLBACK_SUPPRESSED_CONSOLE_TARGET";
+                        } else {
+                            result.error = SelectionAcquisitionError::BrowserSelectionUnavailable;
+                            result.diagnosticCode = L"BROWSER_SELECTION_UNAVAILABLE";
+                        }
+                        break;
+                    }
+                }
+
+                if (state->latestGeneration.load(std::memory_order_acquire) == snapshot.generation) {
+                    PostResult(state->deliveryWindow, std::move(result),
+                               state->deliveryMutex, state->deliveryClosed);
+                }
+                continue;
             }
 
             if (quarantinedUia &&
@@ -756,7 +1037,7 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                             std::lock_guard<std::mutex> lock(state->mutex);
                             stopping = state->stopping;
                         }
-                        if (stopping) {
+                        if (stopping || acquisitionStopToken.stop_requested()) {
                             waitStatus = UiaWaitStatus::Stopping;
                             break;
                         }
@@ -838,7 +1119,7 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                             std::lock_guard<std::mutex> lock(state->mutex);
                             stopping = state->stopping;
                         }
-                        if (stopping ||
+                        if (stopping || acquisitionStopToken.stop_requested() ||
                             state->latestGeneration.load(
                                 std::memory_order_acquire) !=
                             snapshot.generation) {
@@ -969,6 +1250,8 @@ bool SelectionTextAcquirer::Start(
     {
         std::lock_guard<std::mutex> lock(state->mutex);
         if (state->stopping) return false;
+        state->currentAcquisitionStopSource.request_stop();
+        state->currentAcquisitionStopSource = std::stop_source();
         state->latestGeneration.store(snapshot.generation,
             std::memory_order_release);
         state->pending = snapshot;
@@ -984,7 +1267,9 @@ void SelectionTextAcquirer::Cancel() {
         std::lock_guard<std::mutex> lock(state->mutex);
         state->pending.reset();
         state->latestGeneration.fetch_add(1, std::memory_order_acq_rel);
+        state->currentAcquisitionStopSource.request_stop();
     }
+    browser_companion::Bridge::Instance().CancelSelection();
     state->clipboard->Cancel();
     state->condition.notify_one();
 }
@@ -1002,7 +1287,9 @@ void SelectionTextAcquirer::Shutdown() {
         state->stopping = true;
         state->pending.reset();
         state->latestGeneration.fetch_add(1, std::memory_order_acq_rel);
+        state->currentAcquisitionStopSource.request_stop();
     }
+    browser_companion::Bridge::Instance().CancelSelection();
     state->condition.notify_all();
     state->clipboard->Shutdown();
     worker_.request_stop();

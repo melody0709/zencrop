@@ -71,6 +71,7 @@ SelectionAcquisitionDisposition ClassifySelectionAcquisition(
         return SelectionAcquisitionDisposition::Cancelled;
     case SelectionAcquisitionError::NoSelection:
     case SelectionAcquisitionError::UiaSelectionUnavailable:
+    case SelectionAcquisitionError::BrowserSelectionUnavailable:
     case SelectionAcquisitionError::CopyTimedOut:
     case SelectionAcquisitionError::CopyNotPermittedOrUnsupported:
     case SelectionAcquisitionError::SyntheticCopySuppressed:

@@ -218,6 +218,7 @@ void SelectionTranslationController::OpenManualEntry(
     case SelectionAcquisitionError::CopyTimedOut:
     case SelectionAcquisitionError::CopyNotPermittedOrUnsupported:
     case SelectionAcquisitionError::UiaSelectionUnavailable:
+    case SelectionAcquisitionError::BrowserSelectionUnavailable:
         reason = translation::ManualEntryReason::CopyUnavailable;
         break;
     case SelectionAcquisitionError::SyntheticCopySuppressed:
@@ -322,6 +323,11 @@ void SelectionTranslationController::ShowAcquisitionError(
         message = StageText(
             L"当前应用未通过 UI Automation 提供选区。可在 Translate 设置中启用模拟复制兜底。",
             L"This app does not expose its selection through UI Automation. Enable copy fallback in Translate settings.");
+        break;
+    case SelectionAcquisitionError::BrowserSelectionUnavailable:
+        message = StageText(
+            L"浏览器未提供选区。请检查配套扩展是否已启用，或在设置中开启模拟复制兜底。",
+            L"The browser did not provide a selection. Check that the companion extension is enabled or turn on copy fallback in settings.");
         break;
     case SelectionAcquisitionError::CopyShortcutConflict:
         message = StageText(
