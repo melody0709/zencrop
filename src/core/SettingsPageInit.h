@@ -12,10 +12,15 @@
 // ARC-RATCHET ceiling. Every page already includes what it needs.
 struct OcrSettings;
 struct SettingsHotkeyDraft;
+struct TranslationSettings;
 
 struct SettingsPageInit {
     // Live cross-page hotkey draft shared by every page of one settings window.
     SettingsHotkeyDraft* hotkeyDraft = nullptr;
     // OCR page only: the window's pending OCR settings, edited in place.
     OcrSettings* ocrPending = nullptr;
+    // Translate page only: the window's pending translation settings. Pages are
+    // recreated on a language change, and re-seeding from disk here would silently
+    // revert edits the user has not applied yet.
+    TranslationSettings* translationPending = nullptr;
 };

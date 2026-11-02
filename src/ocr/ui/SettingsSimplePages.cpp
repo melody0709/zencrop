@@ -2,6 +2,7 @@
 #include "SettingsPageLayout.h"
 #include "StartupRegistration.h"
 #include "core/BrowserCompanionRegistration.h"
+#include "core/LanguageBroadcast.h"
 #include "net/BrowserCompanionBridge.h"
 #include "JsonUtils.h"
 #include "core/WideFormatNumbers.h"
@@ -515,14 +516,16 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
     case WM_INITDIALOG: {
         SettingsHotkeyDraft* hotkeyDraft = AttachHotkeyDraft(hPage, lParam);
         const HotkeySettings& hotkeys = DraftHotkeysOrShared(hotkeyDraft);
-        SetDlgItemTextW(hPage, IDC_SS_FORMAT_LABEL, L"Format:");
-        SetDlgItemTextW(hPage, IDC_SS_QUALITY_LABEL, L"Save Quality:");
-        SetDlgItemTextW(hPage, IDC_SS_QUICK_SAVE_LABEL, L"Quick Save:");
-        SetDlgItemTextW(hPage, IDC_SS_HOTKEY_LABEL, L"Screenshot:");
-        SetDlgItemTextW(hPage, IDC_SS_INCLUDE_CURSOR, L"Include cursor");
-        SetDlgItemTextW(hPage, IDC_SS_ENABLE_COLOR_PICKER, L"Enable color picker");
-        SetDlgItemTextW(hPage, IDC_SS_LONGSHOT_INIT_LABEL, L"LongShot start:");
-        SetDlgItemTextW(hPage, IDC_SS_LONGSHOT_AUTOCROP, L"Auto crop on reverse scroll");
+        const bool zh = S::IsChinese();
+        SetDlgItemTextW(hPage, IDC_SS_FORMAT_LABEL, zh ? L"\u683C\u5F0F\uFF1A" : L"Format:");
+        SetDlgItemTextW(hPage, IDC_SS_QUALITY_LABEL, zh ? L"\u4FDD\u5B58\u8D28\u91CF\uFF1A" : L"Save Quality:");
+        SetDlgItemTextW(hPage, IDC_SS_QUICK_SAVE_LABEL, zh ? L"\u5FEB\u901F\u4FDD\u5B58\uFF1A" : L"Quick Save:");
+        SetDlgItemTextW(hPage, IDC_SS_HOTKEY_LABEL, zh ? L"\u622A\u56FE\uFF1A" : L"Screenshot:");
+        SetDlgItemTextW(hPage, IDC_SS_INCLUDE_CURSOR, zh ? L"\u5305\u542B\u5149\u6807" : L"Include cursor");
+        SetDlgItemTextW(hPage, IDC_SS_ENABLE_COLOR_PICKER, zh ? L"\u542F\u7528\u53D6\u8272\u5668" : L"Enable color picker");
+        SetDlgItemTextW(hPage, IDC_SS_LONGSHOT_INIT_LABEL, zh ? L"\u957F\u622A\u56FE\u542F\u52A8\uFF1A" : L"LongShot start:");
+        SetDlgItemTextW(hPage, IDC_SS_LONGSHOT_AUTOCROP, zh ? L"\u53CD\u5411\u6EDA\u52A8\u65F6\u81EA\u52A8\u88C1\u526A"
+            : L"Auto crop on reverse scroll");
 
         HWND hFormat = GetDlgItem(hPage, IDC_SS_FORMAT);
         SendMessageW(hFormat, CB_ADDSTRING, 0, (LPARAM)L"PNG");
@@ -530,31 +533,37 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
         SendMessageW(hFormat, CB_ADDSTRING, 0, (LPARAM)L"BMP");
         SendMessageW(hFormat, CB_ADDSTRING, 0, (LPARAM)L"WebP");
         SendMessageW(hFormat, CB_ADDSTRING, 0, (LPARAM)L"AVIF");
+        // I18N：页面重建时必须读草稿，而不是磁盘上的已应用值；否则切换语言会把
+        // 用户刚改、尚未 Apply 的选择重置回旧值，并在下次 Apply 时写回旧值。
+        SettingsState* pageState = SettingsStateForPage(hPage);
+        const ScreenshotSettings& ss = pageState
+            ? pageState->draft.pending.screenshot
+            : GetSharedSettings().screenshot;
         int formatSel = 0;
-        if (GetSharedSettings().screenshot.format == ScreenshotFormat::Jpeg) formatSel = 1;
-        else if (GetSharedSettings().screenshot.format == ScreenshotFormat::Bmp) formatSel = 2;
-        else if (GetSharedSettings().screenshot.format == ScreenshotFormat::WebP) formatSel = 3;
-        else if (GetSharedSettings().screenshot.format == ScreenshotFormat::Avif) formatSel = 4;
+        if (ss.format == ScreenshotFormat::Jpeg) formatSel = 1;
+        else if (ss.format == ScreenshotFormat::Bmp) formatSel = 2;
+        else if (ss.format == ScreenshotFormat::WebP) formatSel = 3;
+        else if (ss.format == ScreenshotFormat::Avif) formatSel = 4;
         SendMessageW(hFormat, CB_SETCURSEL, formatSel, 0);
 
         SendDlgItemMessageW(hPage, IDC_SS_QUALITY, TBM_SETRANGE, TRUE, MAKELPARAM(1, 100));
-        SendDlgItemMessageW(hPage, IDC_SS_QUALITY, TBM_SETPOS, TRUE, GetSharedSettings().screenshot.jpegQuality);
-        SetDlgItemTextW(hPage, IDC_SS_QUICK_SAVE_DIR, GetSharedSettings().screenshot.quickSaveDir.c_str());
+        SendDlgItemMessageW(hPage, IDC_SS_QUALITY, TBM_SETPOS, TRUE, ss.jpegQuality);
+        SetDlgItemTextW(hPage, IDC_SS_QUICK_SAVE_DIR, ss.quickSaveDir.c_str());
         CheckDlgButton(hPage, IDC_SS_INCLUDE_CURSOR,
-            GetSharedSettings().screenshot.includeCursor ? BST_CHECKED : BST_UNCHECKED);
+            ss.includeCursor ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hPage, IDC_SS_ENABLE_COLOR_PICKER,
-            GetSharedSettings().screenshot.hoverMagnifierEnabled ? BST_CHECKED : BST_UNCHECKED);
+            ss.hoverMagnifierEnabled ? BST_CHECKED : BST_UNCHECKED);
 
         HWND hLsInit = GetDlgItem(hPage, IDC_SS_LONGSHOT_INIT);
-        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)L"Wait for Start");
-        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)L"Vertical auto-start");
-        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)L"Horizontal auto-start");
-        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)L"Show Start/Stop only");
-        int lsInit = GetSharedSettings().screenshot.longShotAfterInitAction;
+        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u7B49\u5F85\u5F00\u59CB" : L"Wait for Start"));
+        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u5782\u76F4\u81EA\u52A8\u5F00\u59CB" : L"Vertical auto-start"));
+        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u6C34\u5E73\u81EA\u52A8\u5F00\u59CB" : L"Horizontal auto-start"));
+        SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u4EC5\u663E\u793A\u5F00\u59CB/\u505C\u6B62" : L"Show Start/Stop only"));
+        int lsInit = ss.longShotAfterInitAction;
         if (lsInit < 0 || lsInit > 3) lsInit = 0;
         SendMessageW(hLsInit, CB_SETCURSEL, lsInit, 0);
         CheckDlgButton(hPage, IDC_SS_LONGSHOT_AUTOCROP,
-            GetSharedSettings().screenshot.longShotAutoCrop ? BST_CHECKED : BST_UNCHECKED);
+            ss.longShotAutoCrop ? BST_CHECKED : BST_UNCHECKED);
 
         CreateHotkeyEdit(hPage, IDC_HK_SCREENSHOT_EDIT, hotkeys.screenshot);
         UpdateScreenshotControls(hPage);
@@ -591,7 +600,9 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
             wchar_t current[MAX_PATH] = {};
             GetDlgItemTextW(hPage, IDC_SS_QUICK_SAVE_DIR, current, MAX_PATH);
             std::wstring picked;
-            if (BrowseFolderForSettings(hPage, current, L"Select Quick Save Folder", picked)) {
+            if (BrowseFolderForSettings(hPage, current,
+                S::IsChinese() ? L"\u9009\u62E9\u5FEB\u901F\u4FDD\u5B58\u6587\u4EF6\u5939" : L"Select Quick Save Folder",
+                picked)) {
                 SetDlgItemTextW(hPage, IDC_SS_QUICK_SAVE_DIR, picked.c_str());
                 PropSheet_Changed(GetParent(hPage), hPage);
             }
@@ -700,7 +711,10 @@ INT_PTR CALLBACK GeneralPageProc(HWND hPage, UINT uMsg, WPARAM wParam, LPARAM lP
                 state->draft.pending.general.language.value = newLang;
             }
 
-            S::SetLanguage(PreviewChineseForLanguage(newLang));
+            const bool chinesePreview = PreviewChineseForLanguage(newLang);
+            const bool languageChanged = S::IsChinese() != chinesePreview;
+            S::SetLanguage(chinesePreview);
+            if (languageChanged) app::BroadcastLanguageChanged();
 
             if (state) {
                 UpdateSettingsDialogStrings(state);

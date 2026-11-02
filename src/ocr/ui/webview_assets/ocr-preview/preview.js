@@ -1,6 +1,20 @@
 (function () {
   "use strict";
 
+  // I18N: 宿主通过 setLanguage 下发 UI 语言；固定文案走本字典，
+  // Markdown 命令名/分组名与技术错误保持英文（方案 §10.6）。
+  var uiLanguage = "en";
+  function t(en, zh) {
+    return uiLanguage === "zh" ? zh : en;
+  }
+  // 记录最近一次错误文案，语言切换时只重设固定提示，不动已渲染正文。
+  // previewState 由本脚本维护（unselected/empty/content/error），不能用 DOM 里的 class 判断：
+  // 正文允许原始 HTML，用户内容里的同名 class 会被误判成提示节点。
+  var previewState = "unselected";
+  var lastErrorText = "";
+  var toolbarCopyButton = null;
+  var toolbarEditButton = null;
+
   var preview = document.getElementById("preview");
   var previewShell = document.getElementById("preview-shell");
   var currentRecordId = -1;
@@ -366,22 +380,27 @@
     new ResizeObserver(scheduleContentMetrics).observe(preview);
   }
 
-  function setEmpty(text) {
+  function setEmpty(state) {
+    previewState = state || "unselected";
     preview.className = "markdown-body empty";
     preview.innerHTML = "";
     var div = document.createElement("div");
     div.className = "empty-state";
-    div.textContent = text || "No OCR record selected.";
+    div.textContent = previewState === "empty"
+      ? t("This OCR record is empty.", "此 OCR 记录为空。")
+      : t("No OCR record selected.", "未选择 OCR 记录。");
     preview.appendChild(div);
     scheduleContentMetrics();
   }
 
   function setError(text) {
+    previewState = "error";
+    lastErrorText = text || "";
     preview.className = "markdown-body";
     preview.innerHTML = "";
     var div = document.createElement("div");
     div.className = "error-state";
-    div.textContent = text || "Failed to render Markdown.";
+    div.textContent = text || t("Failed to render Markdown.", "\u6E32\u67D3 Markdown \u5931\u8D25\u3002");
     preview.appendChild(div);
     scheduleContentMetrics();
   }
@@ -651,18 +670,31 @@
     return kind === "text" || kind === "heading" || kind === "formula" || kind === "table" || kind === "image";
   }
 
+  function applyFloatingToolbarLanguage() {
+    if (!floatingToolbar) return;
+    floatingToolbar.setAttribute("aria-label", t("Preview block tools", "预览块工具"));
+    if (toolbarCopyButton) {
+      toolbarCopyButton.textContent = t("Copy", "复制");
+      toolbarCopyButton.title = t("Copy block content", "复制块内容");
+    }
+    if (toolbarEditButton) {
+      toolbarEditButton.textContent = t("Edit", "编辑");
+      toolbarEditButton.title = t("Edit block", "编辑块");
+    }
+  }
+
   function ensureFloatingToolbar() {
     if (floatingToolbar) return floatingToolbar;
     var toolbar = document.createElement("div");
     toolbar.className = "ocr-preview-floating-toolbar";
     toolbar.setAttribute("role", "toolbar");
-    toolbar.setAttribute("aria-label", "Preview block tools");
+    toolbar.setAttribute("aria-label", t("Preview block tools", "预览块工具"));
 
     var copyButton = document.createElement("button");
     copyButton.type = "button";
     copyButton.className = "ocr-preview-tool-button";
-    copyButton.textContent = "Copy";
-    copyButton.title = "Copy block content";
+    copyButton.textContent = t("Copy", "复制");
+    copyButton.title = t("Copy block content", "复制块内容");
     copyButton.addEventListener("click", function (event) {
       event.preventDefault();
       event.stopPropagation();
@@ -674,14 +706,16 @@
     var editButton = document.createElement("button");
     editButton.type = "button";
     editButton.className = "ocr-preview-tool-button is-primary";
-    editButton.textContent = "Edit";
-    editButton.title = "Edit block";
+    editButton.textContent = t("Edit", "编辑");
+    editButton.title = t("Edit block", "编辑块");
     editButton.addEventListener("click", function (event) {
       event.preventDefault();
       event.stopPropagation();
       requestPreviewEdit(toolbarBlockId);
     });
 
+    toolbarCopyButton = copyButton;
+    toolbarEditButton = editButton;
     toolbar.appendChild(copyButton);
     toolbar.appendChild(editButton);
     toolbar.addEventListener("mouseenter", function () {
@@ -2083,6 +2117,7 @@
 
   function render(payload) {
     if (!payload || payload.type !== "render") return;
+    previewState = "content";
     transientRenderActive = false;
     var generation = ++renderGeneration;
     reportPreviewSelectionState(true);
@@ -2100,7 +2135,7 @@
     toolbarHovering = false;
 
     if (typeof payload.markdown !== "string") {
-      setEmpty("No OCR record selected.");
+      setEmpty();
       return;
     }
     if (payload.markdown.length > 2 * 1024 * 1024) {
@@ -2123,7 +2158,7 @@
     hoveredBlockId = String(payload.hoveredBlockId || "");
     selectedBlockId = String(payload.selectedBlockId || "");
     if (!payload.markdown.trim()) {
-      setEmpty("This OCR record is empty.");
+      setEmpty("empty");
       return;
     }
 
@@ -2159,6 +2194,7 @@
     if (!payload || payload.type !== "renderTransient" ||
         String(payload.renderToken || "") !== currentRenderToken || activeEditorState) return;
     if (typeof payload.markdown !== "string") return;
+    previewState = "content";
     if (payload.markdown.length > 2 * 1024 * 1024) {
       postMessage({ type: "renderError", recordId: currentRecordId,
         renderToken: currentRenderToken,
@@ -2180,7 +2216,7 @@
 
     try {
       if (!payload.markdown.trim()) {
-        setEmpty("This OCR record is empty.");
+        setEmpty("empty");
       } else {
         preview.className = "markdown-body" + (payload.compactLayout ? " compact-preview" : "");
         markdownRenderer.renderInto(preview, payload.markdown, generation);
@@ -2202,6 +2238,20 @@
 
   function handleHostMessage(data) {
     if (!data || typeof data.type !== "string") return;
+    if (data.type === "setLanguage") {
+      uiLanguage = data.language === "zh" ? "zh" : "en";
+      document.documentElement.lang = uiLanguage === "zh" ? "zh-CN" : "en";
+      // 只重设本脚本自己生成的提示节点；已渲染的正文/块内容一律保持原样。
+      // 既不能用 recordId/blocks 推断，也不能用 querySelector 找 class：
+      // 正文允许原始 HTML，用户内容里的 ".empty-state" 会把整段正文清掉。
+      if (previewState === "empty" || previewState === "unselected") {
+        setEmpty(previewState);
+      } else if (previewState === "error") {
+        setError(lastErrorText);
+      }
+      applyFloatingToolbarLanguage();
+      return;
+    }
     if (data.type === "prepareStructuredSelection") {
       var structured = window.ZenCropStructuredSelection;
       try {

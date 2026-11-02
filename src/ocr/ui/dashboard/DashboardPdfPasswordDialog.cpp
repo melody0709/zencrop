@@ -1,4 +1,5 @@
 #include "ocr/ui/dashboard/DashboardPdfPasswordDialog.h"
+#include "core/Language.h"
 #include "ocr/ui/dashboard/DashboardDialogLayout.h"
 #include "ocr/ui/DashboardModels.h"
 
@@ -135,13 +136,13 @@ LRESULT CALLBACK PdfPasswordDialogWndProc(HWND hwnd, UINT msg, WPARAM wParam, LP
             GetModuleHandleW(nullptr), nullptr);
 
         state->okBtn = CreateWindowExW(
-            0, L"BUTTON", L"OK",
+            0, L"BUTTON", S::IsChinese() ? L"确定" : L"OK",
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
             0, 0, 0, 0,
             hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kPdfPasswordOkId)),
             GetModuleHandleW(nullptr), nullptr);
         state->cancelBtn = CreateWindowExW(
-            0, L"BUTTON", L"Cancel",
+            0, L"BUTTON", S::IsChinese() ? L"取消" : L"Cancel",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             0, 0, 0, 0,
             hwnd, reinterpret_cast<HMENU>(static_cast<UINT_PTR>(kPdfPasswordCancelId)),
@@ -257,7 +258,9 @@ bool DashboardPromptForPdfPassword(
 
     if (!RegisterPdfPasswordDialogClass()) {
         MessageBoxW(owner,
-            L"This PDF requires a password, but the password dialog could not be opened.",
+            S::IsChinese()
+                ? L"此 PDF 需要密码，但密码对话框无法打开。"
+                : L"This PDF requires a password, but the password dialog could not be opened.",
             L"ZenCrop",
             MB_OK | MB_ICONWARNING);
         return false;
@@ -268,11 +271,30 @@ bool DashboardPromptForPdfPassword(
     state.font = font ? font : DashboardCreateDialogFont(20, state.dpi);
     state.ownsFont = state.font && state.font != font;
     state.hasPreviousError = !previousError.empty();
-    state.prompt = DashboardFormatPdfPasswordPrompt(
-        pdfName,
-        attemptNumber,
-        maxAttempts,
-        previousError);
+    // I18N: 中文提示在此组装；英文继续复用被契约测试钉住的纯函数。
+    if (S::IsChinese()) {
+        int attempts = maxAttempts <= 0 ? 1 : maxAttempts;
+        int attempt = attemptNumber <= 0 ? 1 : attemptNumber;
+        if (attempt > attempts) attempt = attempts;
+        std::wstring prompt = L"此 PDF 需要密码。";
+        if (!pdfName.empty()) {
+            prompt += L"\n";
+            prompt += pdfName;
+        }
+        prompt += L"\n第 " + WideFormatIntLabel(attempt) + L" 次，共 " +
+            WideFormatIntLabel(attempts) + L" 次。密码仅用于本次导入，不会被保存。";
+        if (!previousError.empty()) {
+            prompt += L"\n上次错误：";
+            prompt += previousError;
+        }
+        state.prompt = std::move(prompt);
+    } else {
+        state.prompt = DashboardFormatPdfPasswordPrompt(
+            pdfName,
+            attemptNumber,
+            maxAttempts,
+            previousError);
+    }
 
     SIZE dialogSize = GetPdfPasswordDialogWindowSize(state.hasPreviousError, state.dpi);
     dialogSize = DashboardClampDialogSizeToWorkArea(dialogSize, owner, state.dpi);
@@ -283,7 +305,7 @@ bool DashboardPromptForPdfPassword(
     HWND dialog = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         kPdfPasswordDialogClass,
-        L"PDF password",
+        S::IsChinese() ? L"PDF 密码" : L"PDF password",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         CW_USEDEFAULT, CW_USEDEFAULT, dialogSize.cx, dialogSize.cy,
         owner, nullptr, GetModuleHandleW(nullptr), &state);

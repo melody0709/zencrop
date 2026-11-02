@@ -771,7 +771,7 @@ std::wstring OcrEnginePaddleDoc::SplitParagraphs(const std::wstring& text) {
     if (text.empty()) return text;
 
     auto isCJKNumeral = [](const std::wstring& s, size_t pos) -> bool {
-        static const wchar_t cnNums[] = L"\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341";
+        static const wchar_t cnNums[] = L"\u4e00\u4e8c\u4e09\u56db\u4e94\u516d\u4e03\u516b\u4e5d\u5341";  // i18n-ignore: CJK numeral data
         if (pos >= s.size()) return false;
         for (wchar_t n : cnNums) {
             if (s[pos] == n) {

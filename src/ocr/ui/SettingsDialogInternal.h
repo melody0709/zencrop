@@ -27,6 +27,8 @@ struct SettingsState {
     zencrop::ScopedHFONT hPageFont;
     bool isDirty = false;
     int curTab = 0;
+    // 语言通知落在不安全时机（下拉展开、模态框禁用）时置位，稍后补一次刷新。
+    bool languageRefreshPending = false;
 };
 
 SettingsState* SettingsStateForPage(HWND page);

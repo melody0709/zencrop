@@ -1,4 +1,5 @@
 #include "ScreenshotSession.h"
+#include "core/Language.h"
 #include "OcrEngine.h"
 #include "ScreenshotUtils.h"
 #include "ocr/LocalRaster.h"
@@ -121,7 +122,9 @@ bool ScreenshotSession::OnOverlayCommand(
     case ScreenshotToolbarCommand::Confirm:
     case ScreenshotToolbarCommand::Copy:
         if (!Screenshot::CopyBitmapToClipboard(owner, hBitmap, alphaPremultiplied)) {
-            MessageBoxW(owner, L"Failed to copy image.", L"Screenshot", MB_OK | MB_ICONERROR);
+            MessageBoxW(owner,
+        S::IsChinese() ? L"复制图像失败。" : L"Failed to copy image.",
+        S::IsChinese() ? L"截图" : L"Screenshot", MB_OK | MB_ICONERROR);
         }
         return true;
     case ScreenshotToolbarCommand::Save:
@@ -133,7 +136,9 @@ bool ScreenshotSession::OnOverlayCommand(
     case ScreenshotToolbarCommand::Pin: {
         HBITMAP copy = Screenshot::DuplicateBitmap(hBitmap);
         if (!copy) {
-            MessageBoxW(owner, L"Failed to create pinned image.", L"Pin", MB_OK | MB_ICONERROR);
+            MessageBoxW(owner,
+        S::IsChinese() ? L"创建贴图失败。" : L"Failed to create pinned image.",
+        S::IsChinese() ? L"贴图" : L"Pin", MB_OK | MB_ICONERROR);
             return false;
         }
         OnPinRequested(copy, sourceRect);
@@ -191,14 +196,19 @@ void ScreenshotSession::SaveImageAs(HWND owner, HBITMAP hBitmap, bool alphaPremu
     ofn.hwndOwner = owner;
     ofn.lpstrFile = fileName;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter =
-        L"PNG Image (*.png)\0*.png\0"
-        L"JPEG Image (*.jpg)\0*.jpg\0"
-        L"Bitmap Image (*.bmp)\0*.bmp\0"
-        L"WebP Image (*.webp)\0*.webp\0"
-        L"AVIF Image (*.avif)\0*.avif\0";
+    ofn.lpstrFilter = S::IsChinese()
+        ? L"PNG \u56FE\u50CF (*.png)\0*.png\0"
+          L"JPEG \u56FE\u50CF (*.jpg)\0*.jpg\0"
+          L"BMP \u56FE\u50CF (*.bmp)\0*.bmp\0"
+          L"WebP \u56FE\u50CF (*.webp)\0*.webp\0"
+          L"AVIF \u56FE\u50CF (*.avif)\0*.avif\0"
+        : L"PNG Image (*.png)\0*.png\0"
+          L"JPEG Image (*.jpg)\0*.jpg\0"
+          L"Bitmap Image (*.bmp)\0*.bmp\0"
+          L"WebP Image (*.webp)\0*.webp\0"
+          L"AVIF Image (*.avif)\0*.avif\0";
     ofn.nFilterIndex = filterIndex;
-    ofn.lpstrTitle = L"Save Screenshot";
+    ofn.lpstrTitle = S::IsChinese() ? L"\u4FDD\u5B58\u622A\u56FE" : L"Save Screenshot";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
 
     if (!GetSaveFileNameW(&ofn)) return;
@@ -217,8 +227,10 @@ void ScreenshotSession::SaveImageAs(HWND owner, HBITMAP hBitmap, bool alphaPremu
         (selectedFormat == ScreenshotFormat::Jpeg || selectedFormat == ScreenshotFormat::Bmp) &&
         Screenshot::BitmapHasTransparentPixels(hBitmap)) {
         if (MessageBoxW(owner,
-            L"The selected format cannot preserve transparency. Continue saving anyway?",
-            L"Save Screenshot", MB_YESNO | MB_ICONWARNING) != IDYES) {
+            S::IsChinese()
+                ? L"所选格式无法保留透明度，仍要继续保存吗？"
+                : L"The selected format cannot preserve transparency. Continue saving anyway?",
+            S::IsChinese() ? L"保存截图" : L"Save Screenshot", MB_YESNO | MB_ICONWARNING) != IDYES) {
             return;
         }
     }
@@ -236,7 +248,8 @@ void ScreenshotSession::SaveImageAs(HWND owner, HBITMAP hBitmap, bool alphaPremu
             alphaPremultiplied);
     }
     if (!saved) {
-        MessageBoxW(owner, error.c_str(), L"Save Screenshot", MB_OK | MB_ICONERROR);
+        MessageBoxW(owner, error.c_str(), S::IsChinese() ? L"保存截图" : L"Save Screenshot",
+        MB_OK | MB_ICONERROR);
     }
 }
 
@@ -248,8 +261,11 @@ void ScreenshotSession::QuickSaveImage(HWND owner, HBITMAP hBitmap, bool alphaPr
         (settings.format == ScreenshotFormat::Jpeg || settings.format == ScreenshotFormat::Bmp) &&
         Screenshot::BitmapHasTransparentPixels(hBitmap)) {
         if (MessageBoxW(owner,
-            L"The selected format cannot preserve transparency. Continue saving anyway?",
-            L"Quick Save", MB_YESNO | MB_ICONWARNING) != IDYES) {
+            S::IsChinese()
+                ? L"所选格式无法保留透明度，仍要继续保存吗？"
+                : L"The selected format cannot preserve transparency. Continue saving anyway?",
+            S::IsChinese() ? L"快速保存" : L"Quick Save",
+            MB_YESNO | MB_ICONWARNING) != IDYES) {
             return;
         }
     }
@@ -267,10 +283,12 @@ void ScreenshotSession::QuickSaveImage(HWND owner, HBITMAP hBitmap, bool alphaPr
             alphaPremultiplied);
     }
     if (saved) {
-        std::wstring msg = L"Saved to:\n" + path;
-        MessageBoxW(owner, msg.c_str(), L"Quick Save", MB_OK | MB_ICONINFORMATION);
+        std::wstring msg = (S::IsChinese() ? L"已保存到：\n" : L"Saved to:\n") + path;
+        MessageBoxW(owner, msg.c_str(), S::IsChinese() ? L"快速保存" : L"Quick Save",
+            MB_OK | MB_ICONINFORMATION);
     } else {
-        MessageBoxW(owner, error.c_str(), L"Quick Save", MB_OK | MB_ICONERROR);
+        MessageBoxW(owner, error.c_str(), S::IsChinese() ? L"快速保存" : L"Quick Save",
+        MB_OK | MB_ICONERROR);
     }
 }
 
@@ -281,7 +299,9 @@ void ScreenshotSession::StartCopyOcrText(
     const std::wstring& route) {
     HBITMAP copy = Screenshot::DuplicateBitmap(hBitmap);
     if (!copy) {
-        MessageBoxW(owner, L"Failed to prepare image for OCR.", L"Copy OCR Text", MB_OK | MB_ICONERROR);
+        MessageBoxW(owner,
+        S::IsChinese() ? L"无法为 OCR 准备图像。" : L"Failed to prepare image for OCR.",
+        S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text", MB_OK | MB_ICONERROR);
         return;
     }
 
@@ -297,7 +317,9 @@ void ScreenshotSession::StartCopyOcrText(
         (engine->IsAvailable() || selection.displayLabel == L"ppocrv6_onnx");
     if (!resolvedEngineAvailable) {
         DeleteObject(copy);
-        MessageBoxW(owner, L"OCR engine is not available.", L"Copy OCR Text", MB_OK | MB_ICONERROR);
+        MessageBoxW(owner,
+        S::IsChinese() ? L"OCR 引擎不可用。" : L"OCR engine is not available.",
+        S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text", MB_OK | MB_ICONERROR);
         return;
     }
     if (selection.displayLabel != L"paddle_cloud") {
@@ -307,7 +329,8 @@ void ScreenshotSession::StartCopyOcrText(
         std::wstring rasterError;
         if (!CanonicalizeLocalRaster(copy, limits, nullptr, &rasterError)) {
             DeleteObject(copy);
-            MessageBoxW(owner, rasterError.c_str(), L"Copy OCR Text", MB_OK | MB_ICONERROR);
+            MessageBoxW(owner, rasterError.c_str(), S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text",
+        MB_OK | MB_ICONERROR);
             return;
         }
     }

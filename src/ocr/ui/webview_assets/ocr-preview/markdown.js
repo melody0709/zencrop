@@ -479,7 +479,9 @@
     function createDiagramNode(token, generation) {
       var node = document.createElement("div");
       node.className = "diagram-block diagram-pending";
-      node.textContent = "Rendering diagram...";
+      node.textContent = document.documentElement.lang === "zh-CN"
+      ? "\u6B63\u5728\u6E32\u67D3\u56FE\u8868..."
+      : "Rendering diagram...";
       window.requestAnimationFrame(function () {
         if (!isCurrentGeneration(generation)) return;
         if (token.kind === "mermaid") renderMermaidDiagram(node, token, generation);

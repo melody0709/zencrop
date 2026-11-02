@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "screenshot/OverlayWindow.h"
+#include "core/Language.h"
 
 #include "core/WideFormatNumbers.h"
 #include "core/WideFormatLabels.h"
@@ -890,7 +891,7 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
     if (pureSerialType == 1) serialTypeText = L"I.II.III";
     else if (pureSerialType == 2) serialTypeText = L"a.b.c";
     else if (pureSerialType == 3) serialTypeText = L"A.B.C";
-    else if (pureSerialType == 4) serialTypeText = L"\x4e00.\x4e8c.";
+    else if (pureSerialType == 4) serialTypeText = L"\x4e00.\x4e8c.";  // i18n-ignore: CJK numeral marker
     const wchar_t* textFontFamilyText = pureText.fontFamily.empty()
         ? L"Microsoft YaHei"
         : pureText.fontFamily.c_str();
@@ -933,7 +934,8 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::Spacer, L"", 6);
         add(ConfigControlKind::GapLine, L"", 12);
         add(ConfigControlKind::Spacer, L"", 6);
-        add(ConfigControlKind::Toggle, L"\x586b\x5145", 0, ScreenshotEditorIsFillingEnabled(editorState),
+        add(ConfigControlKind::Toggle, S::IsChinese() ? L"\u586B\u5145" : L"Fill", 0,
+            ScreenshotEditorIsFillingEnabled(editorState),
             0, L"", ScreenshotToolbarCommand::ConfigToggleFilling);
         add(ConfigControlKind::Spacer, L"", 8);
         add(ConfigControlKind::LineStyleCombo, L"", 90, false,
@@ -1069,7 +1071,7 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::GapLine, L"", 12);
         add(ConfigControlKind::Combo, serialTypeText, 100, false,
             0, L"", ScreenshotToolbarCommand::ConfigSerialType);
-        add(ConfigControlKind::Label, L"\x5927\x5c0f");
+        add(ConfigControlKind::Label, S::IsChinese() ? L"\u5927\u5C0F" : L"Size");
         add(ConfigControlKind::Size, L"", 0, false, 0,
             serialPenWidthText.c_str(), ScreenshotToolbarCommand::ConfigPenWidth);
         add(ConfigControlKind::GapLine, L"", 12);
@@ -1094,7 +1096,7 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::Size, L"", 0, false, 0xe631,
             eraserPenWidthText.c_str(), ScreenshotToolbarCommand::ConfigPenWidth);
         add(ConfigControlKind::GapLine, L"", 12);
-        add(ConfigControlKind::DangerButton, L"\x5168\x90e8\x6e05\x9664", 132, false,
+        add(ConfigControlKind::DangerButton, S::IsChinese() ? L"\u5168\u90E8\u6E05\u9664" : L"Clear all", 132, false,
             0xe6a0, L"", ScreenshotToolbarCommand::ConfigClearAllMarks);
         break;
     default:
@@ -2011,7 +2013,7 @@ static ScreenshotConfigTertiaryDrawResult ScreenshotDrawToolbarConfigTertiaryMen
             { L"I.II.III", ScreenshotToolbarCommand::ConfigSerialTypeRoman, 1, true, false },
             { L"a.b.c", ScreenshotToolbarCommand::ConfigSerialTypeLower, 2, true, false },
             { L"A.B.C", ScreenshotToolbarCommand::ConfigSerialTypeUpper, 3, true, false },
-            { L"\x4e00.\x4e8c.", ScreenshotToolbarCommand::ConfigSerialTypeChinese, 4, true, false },
+            { L"\x4e00.\x4e8c.", ScreenshotToolbarCommand::ConfigSerialTypeChinese, 4, true, false },  // i18n-ignore: CJK numeral marker
         };
         drawTertiaryMenu(findButton(ScreenshotToolbarCommand::ConfigSerialType), itemsSerial, 132, ScreenshotEditorSerialType(state));
     } else if (ScreenshotEditorIsOpenTertiary(state, ScreenshotToolbarCommand::ConfigPenWidth) /* OWN-83 pure */) {
@@ -2090,7 +2092,8 @@ static void ScreenshotDrawToolbarConfigColorPickerSurface(
     StrokeRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, panel, 0xFF3F3F3F, draw.Scale(1));
 
     RECT titleRc = { panel.left + draw.Scale(36), panel.top + draw.Scale(8), panel.right - draw.Scale(36), panel.top + draw.Scale(32) };
-    draw.DrawTextLeft(titleRc, L"\x9009\x62e9\x989c\x8272", 12, FW_NORMAL, foreground);
+    draw.DrawTextLeft(titleRc, S::IsChinese() ? L"\u9009\u62E9\u989C\u8272" : L"Select Color",
+        12, FW_NORMAL, foreground);
     RECT closeRc = { panel.right - draw.Scale(30), panel.top + draw.Scale(8), panel.right - draw.Scale(8), panel.top + draw.Scale(30) };
     DrawLinePixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight,
         closeRc.left + draw.Scale(5), closeRc.top + draw.Scale(5), closeRc.right - draw.Scale(5), closeRc.bottom - draw.Scale(5), foreground, draw.Scale(1));
@@ -2203,8 +2206,8 @@ static void ScreenshotDrawToolbarConfigColorPickerSurface(
     RECT cancelRc = { panel.right - draw.Scale(110), panel.bottom - draw.Scale(62), panel.right - draw.Scale(16), panel.bottom - draw.Scale(16) };
     FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, okRc, draw.Scale(6), colorMain);
     FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, cancelRc, draw.Scale(6), defaultHover);
-    draw.DrawTextCentered(okRc, L"\x786e\x8ba4", 14, FW_NORMAL, 0xFFFFFFFF);
-    draw.DrawTextCentered(cancelRc, L"\x53d6\x6d88", 14, FW_NORMAL, foreground);
+    draw.DrawTextCentered(okRc, S::IsChinese() ? L"\u786E\u8BA4" : L"OK", 14, FW_NORMAL, 0xFFFFFFFF);
+    draw.DrawTextCentered(cancelRc, S::IsChinese() ? L"\u53D6\u6D88" : L"Cancel", 14, FW_NORMAL, foreground);
     pushHit(okRc, ScreenshotToolbarCommand::ConfigColorPickerConfirm,
         ScreenshotToolbarLiteralTextLocal(L"Confirm"), true);
     pushHit(cancelRc, ScreenshotToolbarCommand::ConfigColorPickerCancel,

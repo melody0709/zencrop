@@ -108,6 +108,75 @@ static bool WaitForScriptInt(
     return false;
 }
 
+static bool RunPreviewLanguageRegressions(OcrMarkdownPreviewHost& host, std::wstring& error) {
+    const auto expect = [&](const std::wstring& script, const wchar_t* message) {
+        if (WaitForScriptInt(host, script, 1)) return true;
+        error = message;
+        return false;
+    };
+    // Both reserved-looking classes are valid document content, including at recordId=-1.
+    for (const wchar_t* cssClass : {L"empty-state", L"error-state"}) {
+        host.RenderMarkdown(-1, L"<div class=\"" + std::wstring(cssClass) +
+            L"\">body keeps</div>\n\ndocument level payload");
+        if (!expect(L"document.querySelectorAll('#preview ." + std::wstring(cssClass) +
+                L"').length===1 && document.querySelector('#preview').textContent.includes('document level payload') ? 1 : 0",
+                L"Language regression did not render its raw HTML class collision.")) return false;
+        host.SetLanguage(true);
+        if (!expect(LR"JS((function(){
+              var text=document.querySelector('#preview').textContent;
+              return document.documentElement.lang==='zh-CN' &&
+                text.includes('body keeps') && text.includes('document level payload') ? 1 : 0;
+            })())JS", L"Language change cleared document-level content.")) return false;
+    }
+
+    // Normal and streaming renders must keep the empty-record meaning across languages.
+    for (bool transient : {false, true}) {
+        if (transient) host.RenderTransientMarkdown(-1, L"");
+        else host.RenderMarkdown(-1, L"");
+        if (!expect(LR"JS(document.documentElement.lang==='en' &&
+                document.querySelector('#preview').textContent==='This OCR record is empty.' ? 1 : 0)JS",
+                L"Empty render did not show the English empty-record hint.")) return false;
+        host.SetLanguage(true);
+        if (!expect(LR"JS(document.documentElement.lang==='zh-CN' &&
+                document.querySelector('#preview').textContent==='\u6b64 OCR \u8bb0\u5f55\u4e3a\u7a7a\u3002' ? 1 : 0)JS",
+                L"Empty-record hint was not translated to Chinese.")) return false;
+        host.SetLanguage(false);
+        if (!expect(LR"JS(document.documentElement.lang==='en' &&
+                document.querySelector('#preview').textContent==='This OCR record is empty.' ? 1 : 0)JS",
+                L"Language change lost the empty-record meaning.")) return false;
+    }
+
+    host.RenderMarkdown(-1, L"Document draft");
+    if (!expect(L"document.querySelector('#preview').textContent.trim()==='Document draft' ? 1 : 0",
+            L"Document did not render before the language draft regression.")) return false;
+    host.StartDocumentEditing();
+    if (!expect(L"document.querySelector('.ocr-preview-document-editor .ocr-preview-rich-editor-body') ? 1 : 0",
+            L"Document editor did not open before switching language.")) return false;
+    std::wstring result;
+    if (!ExecuteScriptSync(host, LR"JS((function(){
+          var body=document.querySelector('.ocr-preview-document-editor .ocr-preview-rich-editor-body');
+          body.innerHTML='<p>unsaved language draft</p>';
+          body.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText'}));
+          return 1;
+        })())JS", result) || _wtoi(result.c_str()) != 1 ||
+        !PumpUntil([&] { return host.HasDirtyEditor(); }, 3000)) {
+        error = L"Document draft did not become dirty before switching language.";
+        return false;
+    }
+    host.SetLanguage(true);
+    if (!expect(LR"JS((function(){
+          var body=document.querySelector('.ocr-preview-document-editor .ocr-preview-rich-editor-body');
+          return document.documentElement.lang==='zh-CN' && body &&
+            body.textContent==='unsaved language draft' ? 1 : 0;
+        })())JS", L"Language change discarded the active document draft.")) return false;
+    host.CancelActiveEditor();
+    if (!expect(L"document.querySelector('.ocr-preview-document-editor') ? 0 : 1",
+            L"Language draft regression did not close its editor.")) return false;
+    host.SetLanguage(false);
+    return expect(L"document.documentElement.lang==='en' ? 1 : 0",
+        L"Language regression did not restore English.");
+}
+
 static bool RunEditorPlacementRegressions(OcrMarkdownPreviewHost& host, std::wstring& error) {
     auto check = [&](const std::wstring& script, const wchar_t* label) {
         std::wstring result;
@@ -698,6 +767,26 @@ int wmain() {
         DestroyWindow(hwnd);
         CoUninitialize();
         std::wcerr << L"Preview host did not become ready: " << unavailableMessage << L"\n";
+        return 1;
+    }
+
+    // The initial HTML is an unselected hint, before any render has supplied a record.
+    host.SetLanguage(true);
+    if (!WaitForScriptInt(host, LR"JS(document.documentElement.lang==='zh-CN' &&
+            document.querySelector('#preview').textContent.trim()==='\u672a\u9009\u62e9 OCR \u8bb0\u5f55\u3002' ? 1 : 0)JS", 1)) {
+        host.Destroy();
+        DestroyWindow(hwnd);
+        CoUninitialize();
+        std::wcerr << L"Initial unselected hint was not translated to Chinese\n";
+        return 1;
+    }
+    host.SetLanguage(false);
+    if (!WaitForScriptInt(host, LR"JS(document.documentElement.lang==='en' &&
+            document.querySelector('#preview').textContent.trim()==='No OCR record selected.' ? 1 : 0)JS", 1)) {
+        host.Destroy();
+        DestroyWindow(hwnd);
+        CoUninitialize();
+        std::wcerr << L"Initial unselected hint lost its meaning when restoring English\n";
         return 1;
     }
 
@@ -1804,6 +1893,16 @@ int wmain() {
         DestroyWindow(hwnd);
         CoUninitialize();
         std::wcerr << placementError << L"\n";
+        return 1;
+    }
+
+    // Keep language regressions in the default gate, after fixed-token metrics checks.
+    std::wstring languageError;
+    if (!RunPreviewLanguageRegressions(host, languageError)) {
+        host.Destroy();
+        DestroyWindow(hwnd);
+        CoUninitialize();
+        std::wcerr << languageError << L"\n";
         return 1;
     }
 

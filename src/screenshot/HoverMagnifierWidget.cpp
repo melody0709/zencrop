@@ -8,6 +8,7 @@
 #include "core/WideFormatPrimitives.h"
 #include "core/WideColorUtils.h"
 #include "core/GdiHandles.h"
+#include "core/Language.h"
 
 namespace {
 const wchar_t* kHoverMagnifierWindowClass = L"ZenCrop.HoverMagnifierWindow";
@@ -552,8 +553,8 @@ void HoverMagnifierWidget::DrawShortcutHints(DWORD* pixels, int width, int heigh
     SetBkMode(textDc, TRANSPARENT);
 
     RECT copyRect = { origin.x, firstY, origin.x + panelW, firstY + lineH };
-    DrawTextW(textDc, L"C: \u590D\u5236\u989C\u8272\u503C", -1, &copyRect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
+    DrawTextW(textDc, S::IsChinese() ? L"C: \u590D\u5236\u989C\u8272\u503C" : L"C: Copy color value",
+        -1, &copyRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
 
     SelectObject(textDc, oldFont);
 }

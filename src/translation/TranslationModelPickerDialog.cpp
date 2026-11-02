@@ -1,6 +1,7 @@
 #include "TranslationModelPickerDialog.h"
 
 #include "core/ResourceIds.h"
+#include "core/Language.h"
 #include "TranslationTextUtils.h"
 
 #include <commctrl.h>
@@ -83,12 +84,15 @@ size_t CheckedCount(const PickerState& state) {
 
 void UpdateHint(HWND dialog, PickerState& state) {
     const size_t checked = CheckedCount(state);
-    std::wstring hint = std::to_wstring(state.rows.size()) + L" model(s)";
+    const bool zhHint = S::IsChinese();
+    std::wstring hint = std::to_wstring(state.rows.size()) +
+        (zhHint ? L" 个模型" : L" model(s)");
     hint += L"  \u2022  ";
-    hint += std::to_wstring(checked) + L" selected";
+    hint += std::to_wstring(checked) + (zhHint ? L" 个已选" : L" selected");
     if (state.request.capacity > 0) {
-        hint += L"  \u2022  limit " + std::to_wstring(state.request.capacity);
-        if (checked > state.request.capacity) hint += L"  (over the limit)";
+        hint += (zhHint ? L"  \u2022  上限 " : L"  \u2022  limit ") +
+            std::to_wstring(state.request.capacity);
+        if (checked > state.request.capacity) hint += zhHint ? L"（超出上限）" : L"  (over the limit)";
     }
     // Which model is in use is the state a user picks against, and nothing else in
     // this dialog showed it: the active id is not necessarily checked (a catalog seed
@@ -105,7 +109,7 @@ void UpdateHint(HWND dialog, PickerState& state) {
         const size_t untruncated = active.size();
         TruncateUtf16Safe(active, 48);
         if (active.size() < untruncated) active += L"\u2026";
-        hint += L"  \u2022  active: " + active;
+        hint += (zhHint ? L"  \u2022  当前：" : L"  \u2022  active: ") + active;
     }
     SetDlgItemTextW(dialog, IDC_MODEL_PICKER_HINT, hint.c_str());
 }
@@ -206,7 +210,7 @@ void RebuildRows(HWND dialog, PickerState& state) {
         PickerRow row;
         row.id = entry.id;
         row.label = entry.label;
-        row.source = L"My list";
+        row.source = S::IsChinese() ? L"我的列表" : L"My list";
         row.checked = true;
         state.rows.push_back(std::move(row));
     }
@@ -215,7 +219,7 @@ void RebuildRows(HWND dialog, PickerState& state) {
         PickerRow row;
         row.id = entry.id;
         row.label = entry.label;
-        row.source = L"Fetched";
+        row.source = S::IsChinese() ? L"已抓取" : L"Fetched";
         // A catalog model the vendor also reported keeps the vendor's display name --
         // it is better than the id -- but it is still not collectable, and the pool
         // writer would drop it again on save. Marking it here rather than in the
@@ -229,7 +233,7 @@ void RebuildRows(HWND dialog, PickerState& state) {
         if (id.empty() || exists(id)) continue;
         PickerRow row;
         row.id = id;
-        row.source = L"Built-in";
+        row.source = S::IsChinese() ? L"内置" : L"Built-in";
         row.listed = true;
         state.rows.push_back(std::move(row));
     }
@@ -239,11 +243,13 @@ void RebuildRows(HWND dialog, PickerState& state) {
 void Accept(HWND dialog, PickerState& state) {
     const size_t checked = CheckedCount(state);
     if (state.request.capacity > 0 && checked > state.request.capacity) {
-        std::wstring message = L"Too many models selected: " +
+        const bool zhAccept = S::IsChinese();
+        std::wstring message = (zhAccept ? L"选中的模型过多：" : L"Too many models selected: ") +
             std::to_wstring(checked) + L" / " +
             std::to_wstring(state.request.capacity) +
-            L". Uncheck a few first: nothing of yours is evicted silently.";
-        MessageBoxW(dialog, message.c_str(), L"Models", MB_OK | MB_ICONWARNING);
+            (zhAccept ? L"。请先取消勾选一些，已有条目不会被静默淘汰。"
+                      : L". Uncheck a few first: nothing of yours is evicted silently.");
+        MessageBoxW(dialog, message.c_str(), zhAccept ? L"模型" : L"Models", MB_OK | MB_ICONWARNING);
         return;
     }
     std::vector<ModelNameEntry> pool;
@@ -274,13 +280,18 @@ void Accept(HWND dialog, PickerState& state) {
         state.request.allowsCustomModel, state.request.listed, poolIds);
     if (activeJoinsPool &&
         !PoolFitsWithinCapacity(pool.size(), 1, state.request.capacity)) {
-        const std::wstring message =
-            L"Your list already holds " + std::to_wstring(pool.size()) +
-            L" models, which is the limit. Setting '" + active + L"' active would add "
-            L"it to the list, and the oldest entry would be dropped.\n\n"
-            L"Uncheck a few first, or set active to a listed model. "
-            L"Nothing of yours is evicted silently.";
-        MessageBoxW(dialog, message.c_str(), L"Models", MB_OK | MB_ICONWARNING);
+        const bool zhCap = S::IsChinese();
+        const std::wstring message = zhCap
+            ? (L"你的列表已有 " + std::to_wstring(pool.size()) +
+               L" 个模型，已达上限。把 '" + active + L"' 设为启用会将它加入列表，"
+               L"并淘汰最早的条目。\n\n请先取消勾选一些，或将已收录模型设为启用。"
+               L"已有条目不会被静默淘汰。")
+            : (L"Your list already holds " + std::to_wstring(pool.size()) +
+               L" models, which is the limit. Setting '" + active + L"' active would add "
+               L"it to the list, and the oldest entry would be dropped.\n\n"
+               L"Uncheck a few first, or set active to a listed model. "
+               L"Nothing of yours is evicted silently.");
+        MessageBoxW(dialog, message.c_str(), zhCap ? L"模型" : L"Models", MB_OK | MB_ICONWARNING);
         return;
     }
     state.result.pool = std::move(pool);
@@ -300,15 +311,26 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
             list, LVS_EX_CHECKBOXES | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES);
         // The widths are FitColumns' business: it measures the list, and it re-measures
         // once the rows have decided whether a vertical scrollbar is needed.
+        // I18N: 标题、标签、按钮与列头。
+        const bool zhPicker = S::IsChinese();
+        SetWindowTextW(dialog, zhPicker ? L"模型" : L"Models");
+        SetDlgItemTextW(dialog, IDC_MODEL_PICKER_SEARCH_LABEL, zhPicker ? L"搜索：" : L"Search:");
+        SetDlgItemTextW(dialog, IDC_MODEL_PICKER_SET_ACTIVE, zhPicker ? L"设为启用" : L"Set active");
+        SetDlgItemTextW(dialog, IDC_MODEL_PICKER_ADD, zhPicker ? L"添加" : L"Add");
+        SetDlgItemTextW(dialog, IDC_MODEL_PICKER_SELECT_ALL, zhPicker ? L"全选" : L"Select all");
+        SetDlgItemTextW(dialog, IDC_MODEL_PICKER_CLEAR_ALL, zhPicker ? L"取消全选" : L"Clear all");
+        SetDlgItemTextW(dialog, IDOK, zhPicker ? L"确定" : L"OK");
+        SetDlgItemTextW(dialog, IDCANCEL, zhPicker ? L"取消" : L"Cancel");
+
         LVCOLUMNW column = {};
         column.mask = LVCF_TEXT | LVCF_WIDTH | LVCF_SUBITEM;
-        column.pszText = const_cast<wchar_t*>(L"Model");
+        column.pszText = const_cast<wchar_t*>(zhPicker ? L"模型" : L"Model");
         column.iSubItem = kColumnModel;
         ListView_InsertColumn(list, kColumnModel, &column);
-        column.pszText = const_cast<wchar_t*>(L"Display name");
+        column.pszText = const_cast<wchar_t*>(zhPicker ? L"显示名" : L"Display name");
         column.iSubItem = kColumnLabel;
         ListView_InsertColumn(list, kColumnLabel, &column);
-        column.pszText = const_cast<wchar_t*>(L"Source");
+        column.pszText = const_cast<wchar_t*>(zhPicker ? L"来源" : L"Source");
         column.iSubItem = kColumnSource;
         ListView_InsertColumn(list, kColumnSource, &column);
         FitColumns(dialog, *state);
@@ -336,8 +358,9 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
             const HWND list = GetDlgItem(dialog, IDC_MODEL_PICKER_LIST);
             const int item = ListView_GetNextItem(list, -1, LVNI_SELECTED);
             if (item < 0 || static_cast<size_t>(item) >= state->visible.size()) {
-                MessageBoxW(dialog, L"Select a model first.",
-                    L"Models", MB_OK | MB_ICONINFORMATION);
+                MessageBoxW(dialog,
+                    S::IsChinese() ? L"请先选择一个模型。" : L"Select a model first.",
+                    S::IsChinese() ? L"模型" : L"Models", MB_OK | MB_ICONINFORMATION);
                 return TRUE;
             }
             state->request.active =
@@ -351,8 +374,9 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
             const bool tooLong = state->request.maxIdLength > 0 &&
                 typed.size() > state->request.maxIdLength;
             if (typed.empty() || tooLong) {
-                MessageBoxW(dialog, L"Enter a valid model id.",
-                    L"Models", MB_OK | MB_ICONINFORMATION);
+                MessageBoxW(dialog,
+                    S::IsChinese() ? L"请输入有效的模型 ID。" : L"Enter a valid model id.",
+                    S::IsChinese() ? L"模型" : L"Models", MB_OK | MB_ICONINFORMATION);
                 return TRUE;
             }
             // Refused here rather than at Apply, and with the actual reason: the url
@@ -360,9 +384,10 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
             // a typed id that fails it can never become a saved model.
             if (!IsStorableModelIdentifier(typed)) {
                 MessageBoxW(dialog,
-                    L"A model id cannot contain '?', '#', or any space or control "
-                    L"character.",
-                    L"Models", MB_OK | MB_ICONINFORMATION);
+                    S::IsChinese()
+                        ? L"模型 ID 不能包含 '?'、'#'，也不能包含空格或控制字符。"
+                        : L"A model id cannot contain '?', '#', or any space or control character.",
+                    S::IsChinese() ? L"模型" : L"Models", MB_OK | MB_ICONINFORMATION);
                 return TRUE;
             }
             // A typed id that happens to be a catalog model must not become
@@ -383,16 +408,17 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
                     });
             if (listedExists) {
                 MessageBoxW(dialog,
-                    L"Built-in catalog models need no collecting: pick them directly "
-                    L"in the Model list.",
-                    L"Models", MB_OK | MB_ICONINFORMATION);
+                    S::IsChinese()
+                        ? L"内置目录中的模型无需收藏：可直接在模型列表中选择。"
+                        : L"Built-in catalog models need no collecting: pick them directly in the Model list.",
+                    S::IsChinese() ? L"模型" : L"Models", MB_OK | MB_ICONINFORMATION);
                 SetDlgItemTextW(dialog, IDC_MODEL_PICKER_NEW, L"");
                 return TRUE;
             }
             if (!exists) {
                 PickerRow row;
                 row.id = typed;
-                row.source = L"Typed";
+                row.source = S::IsChinese() ? L"手动输入" : L"Typed";
                 row.checked = true;
                 state->rows.insert(state->rows.begin(), std::move(row));
             }
@@ -457,9 +483,10 @@ INT_PTR CALLBACK PickerProc(HWND dialog, UINT message, WPARAM wParam, LPARAM lPa
                 GetDlgItem(dialog, IDC_MODEL_PICKER_LIST), item, FALSE);
             state->syncing = false;
             MessageBoxW(dialog,
-                L"Built-in catalog models need no collecting: pick them directly "
-                L"in the Model list.",
-                L"Models", MB_OK | MB_ICONINFORMATION);
+                S::IsChinese()
+                    ? L"内置目录中的模型无需收藏：可直接在模型列表中选择。"
+                    : L"Built-in catalog models need no collecting: pick them directly in the Model list.",
+                S::IsChinese() ? L"模型" : L"Models", MB_OK | MB_ICONINFORMATION);
             return TRUE;
         }
         row.checked = checked;

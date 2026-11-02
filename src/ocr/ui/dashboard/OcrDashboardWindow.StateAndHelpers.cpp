@@ -22,6 +22,7 @@
 #include "core/WideCompareOps.h"
 #include "core/GdiHandles.h"
 #include "AppMessages.h"
+#include "core/LanguageBroadcast.h"
 
 #include <atomic>
 #include <functional>
@@ -667,13 +668,15 @@ std::wstring OcrDashboardWindow::GetDashboardOcrMode() const {
 // P1.5: 运行时中/英切换。复用 S::SetLanguage + GeneralSettings 持久化，
 // 切换后刷新所有命令栏按钮文案与 tooltip，并全窗口重绘以重算 S::IsChinese 分支。
 void OcrDashboardWindow::ToggleLanguage() {
-    bool newChinese = !S::IsChinese();
-    S::SetLanguage(newChinese);
+    const bool newChinese = !S::IsChinese();
     GeneralSettings gs = LoadGeneralSettings();
     gs.language.value = newChinese ? AppLanguage::Chinese : AppLanguage::English;
     GetSharedSettings().general = gs;
     SaveGeneralSettings(gs);
-    RefreshAllTexts();
+    // I18N: 只改状态并广播；自身刷新由 WM_APP_LANGUAGE_CHANGED 处理器统一执行，
+    // 避免“直接刷新 + 自身广播”双刷。
+    S::SetLanguage(newChinese);
+    app::BroadcastLanguageChanged();
 }
 
 void OcrDashboardWindow::RefreshAllTexts() {
@@ -695,6 +698,11 @@ void OcrDashboardWindow::RefreshAllTexts() {
     if (m_textBtn)          SetWindowTextW(m_textBtn,          zh ? L"文本"     : L"Text");
     if (m_jsonBtn)          SetWindowTextW(m_jsonBtn,          zh ? L"JSON"     : L"JSON");
     if (m_translateBtn)     SetWindowTextW(m_translateBtn,     zh ? L"翻译"     : L"Translate");
+    // cue banner 只在创建时写过一次，语言切换后必须重设，否则搜索框仍显示旧语言。
+    if (m_searchEdit) {
+        SendMessageW(m_searchEdit, EM_SETCUEBANNER, TRUE,
+            reinterpret_cast<LPARAM>(zh ? L"搜索来源..." : L"Search sources..."));
+    }
     if (m_translateAgainBtn) SetWindowTextW(
         m_translateAgainBtn, zh ? L"重新翻译" : L"Translate again");
     if (m_prevRecordBtn)    SetWindowTextW(m_prevRecordBtn,    L"<");
@@ -1479,7 +1487,8 @@ void DrawThumbnailPlaceholder(HDC hdc, const RECT& rc, COLORREF borderColor, COL
     SetTextColor(hdc, textColor);
     RECT textRc = rc;
     textRc.top = icon.bottom + 2;
-    DrawTextW(hdc, L"No image", -1, &textRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(hdc, S::IsChinese() ? L"\u65E0\u56FE\u7247" : L"No image",
+        -1, &textRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 }
 
 // D-I-3: PNG encoder / canonicalize / cache path / write-medium free helpers

@@ -1,4 +1,5 @@
 #include "ocr/ui/dashboard/DashboardPdfOptionsDialog.h"
+#include "core/Language.h"
 #include "DashboardFileTypes.h"
 #include "ocr/ui/dashboard/DashboardDialogLayout.h"
 #include "core/WideFormatNumbers.h"
@@ -41,14 +42,14 @@ bool DashboardPreparePdfOptionsPreview(
     previewCaption.clear();
 
     if (preflight.empty() || preflight.front().path.empty() || preflight.front().pageCount <= 0) {
-        previewCaption = L"Preview unavailable";
+        previewCaption = S::IsChinese() ? L"预览不可用" : L"Preview unavailable";
         return false;
     }
 
     if (pdfIndex >= preflight.size()) pdfIndex = preflight.size() - 1;
     const PdfImportPreflightInfo& firstPdf = preflight[pdfIndex];
     if (firstPdf.path.empty() || firstPdf.pageCount <= 0) {
-        previewCaption = L"Preview unavailable";
+        previewCaption = S::IsChinese() ? L"预览不可用" : L"Preview unavailable";
         return false;
     }
 
@@ -59,7 +60,7 @@ bool DashboardPreparePdfOptionsPreview(
         std::vector<int> pages;
         std::wstring error;
         if (!PageRange::Parse(effectiveRange, firstPdf.pageCount, pages, error) || pages.empty()) {
-            previewCaption = L"Preview unavailable";
+            previewCaption = S::IsChinese() ? L"预览不可用" : L"Preview unavailable";
             return false;
         }
         previewPage = pages.front();
@@ -68,7 +69,7 @@ bool DashboardPreparePdfOptionsPreview(
     wchar_t tempRoot[MAX_PATH] = {};
     DWORD tempLen = GetTempPathW(MAX_PATH, tempRoot);
     if (tempLen == 0 || tempLen >= MAX_PATH) {
-        previewCaption = L"Preview unavailable";
+        previewCaption = S::IsChinese() ? L"预览不可用" : L"Preview unavailable";
         return false;
     }
 
@@ -77,7 +78,7 @@ bool DashboardPreparePdfOptionsPreview(
         GetCurrentProcessId(), GetTickCount64());
     previewTempDir = JoinPreviewPath(tempRoot, dirName);
     if (!CreateDirectoryW(previewTempDir.c_str(), nullptr) && GetLastError() != ERROR_ALREADY_EXISTS) {
-        previewCaption = L"Preview unavailable";
+        previewCaption = S::IsChinese() ? L"预览不可用" : L"Preview unavailable";
         previewTempDir.clear();
         return false;
     }
@@ -96,7 +97,9 @@ bool DashboardPreparePdfOptionsPreview(
         PathFileExistsW(render.pages.front().imagePath.c_str())) {
         previewImagePath = render.pages.front().imagePath;
         // OWN-123: pure slash count + page label (WideStringUtils).
-        previewCaption = L"Preview " + WideFormatSlashCount(pdfIndex + 1, (int)preflight.size()) + L": " +
+        previewCaption = (S::IsChinese() ? L"预览 " : L"Preview ") +
+            WideFormatSlashCount(pdfIndex + 1, (int)preflight.size()) +
+            (S::IsChinese() ? L"：" : L": ") +
             DashboardFileNameFromPath(firstPdf.path) + WideFormatPageSlashLabel(previewPage);
         return true;
     }

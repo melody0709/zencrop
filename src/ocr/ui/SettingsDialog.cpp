@@ -8,6 +8,7 @@
 #include "LlamaServerManager.h"
 #include "translation/TranslationSettingsPage.h"
 #include "core/AppMessages.h"
+#include "core/LanguageBroadcast.h"
 #include <commctrl.h>
 #include <algorithm>
 #include <new>
@@ -72,17 +73,26 @@ bool PreviewChineseForLanguage(AppLanguage::Value language) {
     }
 }
 
+// I18N: 唯一的运行时语言切换入口。只在真正变化时广播，避免预览/回滚时重复刷新。
+bool SetLanguagePreviewAndNotify(bool chinese) {
+    const bool changed = S::IsChinese() != chinese;
+    S::SetLanguage(chinese);
+    if (changed) app::BroadcastLanguageChanged();
+    return changed;
+}
+
 // Restores the live language preview to the last successfully applied language.
 void RestoreAppliedLanguagePreview(SettingsState* state) {
     if (!state) return;
-    S::SetLanguage(state->draft.appliedLanguageChinese);
+    SetLanguagePreviewAndNotify(state->draft.appliedLanguageChinese);
     UpdateSettingsDialogStrings(state);
 }
 
 // Applies the draft language as a live preview (used after the draft is replaced).
 void ApplyLanguagePreviewForDraft(SettingsState* state) {
     if (!state) return;
-    S::SetLanguage(PreviewChineseForLanguage(state->draft.pending.general.language.value));
+    SetLanguagePreviewAndNotify(
+        PreviewChineseForLanguage(state->draft.pending.general.language.value));
     UpdateSettingsDialogStrings(state);
 }
 
@@ -188,6 +198,7 @@ void CreateSettingsPages(SettingsState* state, HWND hwnd, UINT dpi) {
     for (int i = 0; i < 6; ++i) {
         init[i].hotkeyDraft = &state->hotkeyDraft;
         init[i].ocrPending = &state->draft.ocrPending;
+        init[i].translationPending = &state->draft.pending.translation;
 
         HWND hPage = CreateDialogParamW(GetModuleHandleW(nullptr),
             MAKEINTRESOURCEW(dlgIds[i]), hwnd, procs[i], (LPARAM)&init[i]);
@@ -487,10 +498,90 @@ bool ApplySettings(SettingsState* state) {
     return !startupFailed;
 }
 
+namespace {
+
+constexpr UINT_PTR kLanguageRefreshRetryTimer = 0x5A12;
+
+enum class LanguagePageRefresh {
+    Applied,     // 页面已按新语言重建
+    RetryLater,  // 当前时机不安全（下拉展开/模态禁用），稍后补刷
+    Skipped      // 无法安全重建（页面缺失/翻译页校验失败），放弃本次
+};
+
+bool AnySettingsPageDropdownOpen(const SettingsState* state) {
+    for (HWND page : state->m_pages) {
+        for (HWND child = page ? GetWindow(page, GW_CHILD) : nullptr; child;
+             child = GetWindow(child, GW_HWNDNEXT)) {
+            wchar_t cls[32] = {};
+            GetClassNameW(child, cls, 32);
+            if (_wcsicmp(cls, L"ComboBox") == 0 &&
+                SendMessageW(child, CB_GETDROPPEDSTATE, 0, 0)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+LanguagePageRefresh ApplyLanguageChangeToPages(SettingsState* state) {
+    if (!state || !state->hwnd) return LanguagePageRefresh::Skipped;
+    // 设置窗口被模态框禁用期间不要重建：ApplySettings 可能正在使用这些页面。
+    if (!IsWindowEnabled(state->hwnd)) return LanguagePageRefresh::RetryLater;
+    if (!AllSettingsPagesReady(state)) return LanguagePageRefresh::Skipped;
+    // 组合框下拉展开时重建会销毁仍拥有捕获的控件，可能崩溃。
+    if (AnySettingsPageDropdownOpen(state)) return LanguagePageRefresh::RetryLater;
+
+    // 重建会按草稿重绘所有页面，因此必须收集全部页面（不只是当前页），
+    // 否则用户在其它页留下的未提交输入会在重建时被旧草稿覆盖。
+    CollectGeneralPage(state->m_pages[0], state->draft);
+    CollectZenCropPage(state->m_pages[1], state->draft);
+    CollectAotPage(state->m_pages[2], state->draft);
+    CollectOcrPage(state->m_pages[3], state->draft);
+    CollectScreenshotPage(state->m_pages[4], state->draft);
+    const auto* txDraft = translation::CollectTranslationPageDraft(state->m_pages[5]);
+    if (!txDraft) {
+        // 翻译页输入未通过校验（该函数会自行提示）：保持页面原样，不再重试，
+        // 避免定时重试反复弹出校验提示。
+        return LanguagePageRefresh::Skipped;
+    }
+    state->draft.pending.translation = *txDraft;
+    if (!RecreateSettingsPages(state)) {
+        // 重建失败时页面可能已销毁：告知用户重开窗口，避免继续在残缺页面上操作。
+        SetDlgItemTextW(state->hwnd, IDC_SETTINGS_STATUS, S::IsChinese()
+            ? L"语言已切换，但设置页面重建失败，请关闭并重新打开设置窗口"
+            : L"Language changed, but rebuilding the settings pages failed. Close and reopen the settings window.");
+        return LanguagePageRefresh::Skipped;
+    }
+    return LanguagePageRefresh::Applied;
+}
+
+}  // namespace
+
 LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     auto* state = reinterpret_cast<SettingsState*>(GetPropW(hwnd, kSettingsStateProp));
 
     switch (msg) {
+    case WM_APP_LANGUAGE_CHANGED: {
+        if (!state) return 0;
+        UpdateSettingsDialogStrings(state);
+        const LanguagePageRefresh result = ApplyLanguageChangeToPages(state);
+        state->languageRefreshPending = result == LanguagePageRefresh::RetryLater;
+        if (state->languageRefreshPending) {
+            // 下拉展开/模态禁用期间先不重建，稍后自动补一次，避免长期混用两种语言。
+            SetTimer(state->hwnd, kLanguageRefreshRetryTimer, 250, nullptr);
+        } else {
+            KillTimer(state->hwnd, kLanguageRefreshRetryTimer);
+        }
+        return 0;
+    }
+    case WM_TIMER: {
+        if (wParam != kLanguageRefreshRetryTimer) break;
+        if (!state) return 0;
+        const LanguagePageRefresh result = ApplyLanguageChangeToPages(state);
+        state->languageRefreshPending = result == LanguagePageRefresh::RetryLater;
+        if (!state->languageRefreshPending) KillTimer(hwnd, kLanguageRefreshRetryTimer);
+        return 0;
+    }
     case WM_NCCREATE: {
         auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
         state = reinterpret_cast<SettingsState*>(cs->lpCreateParams);
@@ -709,7 +800,7 @@ LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
             }
             return 0;
         case IDCANCEL:
-            S::SetLanguage(state->draft.appliedLanguageChinese);
+            SetLanguagePreviewAndNotify(state->draft.appliedLanguageChinese);
             DestroyWindow(hwnd);
             return 0;
         }
@@ -742,7 +833,7 @@ LRESULT CALLBACK SettingsWindowProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM l
 
     case WM_CLOSE: {
         if (state) {
-            S::SetLanguage(state->draft.appliedLanguageChinese);
+            SetLanguagePreviewAndNotify(state->draft.appliedLanguageChinese);
         }
         DestroyWindow(hwnd);
         return 0;

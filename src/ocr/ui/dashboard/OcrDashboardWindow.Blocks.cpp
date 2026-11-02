@@ -38,14 +38,16 @@ static std::wstring DashboardNormalizeBlockLabel(const std::wstring& label) {
 
 static std::wstring DashboardBlockDisplayLabel(const std::wstring& label) {
     std::wstring normalized = DashboardNormalizeBlockLabel(label);
-    if (normalized == L"doc_title") return L"Title";
-    if (normalized == L"paragraph_title") return L"Heading";
-    if (normalized == L"display_formula") return L"Formula";
-    if (normalized == L"inline_formula") return L"Formula";
-    if (normalized == L"formula_number") return L"Formula";
-    if (normalized == L"figure_title") return L"Figure title";
-    if (normalized == L"vision_footnote") return L"Footnote";
-    if (normalized == L"text_line") return L"Text line";
+    const bool zh = S::IsChinese();
+    // I18N: 仅显示名随语言，版面 token 不变。
+    if (normalized == L"doc_title") return zh ? L"标题" : L"Title";
+    if (normalized == L"paragraph_title") return zh ? L"段落标题" : L"Heading";
+    if (normalized == L"display_formula") return zh ? L"公式" : L"Formula";
+    if (normalized == L"inline_formula") return zh ? L"公式" : L"Formula";
+    if (normalized == L"formula_number") return zh ? L"公式" : L"Formula";
+    if (normalized == L"figure_title") return zh ? L"图题" : L"Figure title";
+    if (normalized == L"vision_footnote") return zh ? L"脚注" : L"Footnote";
+    if (normalized == L"text_line") return zh ? L"文本行" : L"Text line";
 
     std::wstring result;
     bool capNext = true;

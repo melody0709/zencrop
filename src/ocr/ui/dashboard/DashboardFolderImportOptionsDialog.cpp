@@ -128,8 +128,10 @@ int GetFolderImportOptionsDialogLineHeight(FolderImportOptionsDialogState* state
 
 std::wstring FormatFolderImportOutputText(const std::wstring& outputRoot)
 {
+    const bool zh = S::IsChinese();
     std::wstring trimmed = DashboardTrimWide(outputRoot);
-    return trimmed.empty() ? L"Output: not selected" : L"Output: " + trimmed;
+    if (trimmed.empty()) return zh ? L"\u8F93\u51FA\uFF1A\u672A\u9009\u62E9" : L"Output: not selected";
+    return (zh ? L"\u8F93\u51FA\uFF1A" : L"Output: ") + trimmed;
 }
 
 void UpdateFolderImportOutputSummary(FolderImportOptionsDialogState* state)

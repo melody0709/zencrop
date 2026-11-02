@@ -184,7 +184,9 @@ bool ValidatePage(HWND page, const TranslationSettings& settings) {
         const std::wstring message =
             std::wstring(S::IsChinese() ? L"当前 Provider 配置无效：" :
                 L"Active provider is invalid: ") +
-            (providerError.empty() ? L"select another provider." : providerError);
+            (providerError.empty()
+                ? (S::IsChinese() ? L"请选择其他 Provider。" : L"select another provider.")
+                : providerError);
         MessageBoxW(page, message.c_str(),
             S::IsChinese() ? L"设置" : L"Settings",
             MB_OK | MB_ICONWARNING);
@@ -213,10 +215,14 @@ bool ValidatePage(HWND page, const TranslationSettings& settings) {
     return true;
 }
 
-void InitializePage(HWND page, PageState& state) {
-    state.draft = GetSharedSettings().translation;
-    state.managedProviderBaseline = state.draft.activeProviderId;
-    state.managedPromptBaseline = state.draft.activePromptId;
+void InitializePage(HWND page, PageState& state, const TranslationSettings* pending) {
+    // 页面重建（语言切换）必须回到外层草稿；读磁盘会丢弃用户未 Apply 的修改。
+    // 但管理窗基线必须代表“已持久化”的值：它用于判断管理窗是否改过选择，
+    // 若拿未提交草稿当基线，关闭管理窗时会把用户的 B 误判成管理窗改动并回滚到 A。
+    const TranslationSettings persisted = GetSharedSettings().translation;
+    state.draft = pending ? *pending : persisted;
+    state.managedProviderBaseline = persisted.activeProviderId;
+    state.managedPromptBaseline = persisted.activePromptId;
     if (state.hotkeyDraft) {
         state.draft.selectionCopyFallbackEnabled =
             state.hotkeyDraft->selectionCopyFallbackEnabled;
@@ -270,28 +276,24 @@ void InitializePage(HWND page, PageState& state) {
     HWND source = GetDlgItem(page, IDC_TRANSLATE_SOURCE);
     HWND target = GetDlgItem(page, IDC_TRANSLATE_TARGET);
     HWND route = GetDlgItem(page, IDC_TRANSLATE_OCR_ROUTE);
-    AddValue(source, L"Auto", L"auto", state.sourceIds);
-    AddValue(source, L"Chinese (Simplified)", L"zh-Hans", state.sourceIds);
-    AddValue(source, L"English", L"en", state.sourceIds);
-    AddValue(source, L"Chinese (Traditional)", L"zh-Hant", state.sourceIds);
-    AddValue(source, L"Japanese", L"ja", state.sourceIds);
-    AddValue(source, L"Korean", L"ko", state.sourceIds);
-    AddValue(target, L"Auto: Chinese <-> English", L"auto", state.targetIds);
-    AddValue(target, L"Simplified Chinese", L"zh-Hans", state.targetIds);
-    AddValue(target, L"English", L"en", state.targetIds);
-    AddValue(target, L"Traditional Chinese", L"zh-Hant", state.targetIds);
-    AddValue(target, L"Japanese", L"ja", state.targetIds);
-    AddValue(target, L"Korean", L"ko", state.targetIds);
-    AddValue(route, L"Current OCR settings", L"current", state.ocrRouteIds);
+    const wchar_t* kSourceIds[] = { L"auto", L"zh-Hans", L"en", L"zh-Hant", L"ja", L"ko" };
+    for (const wchar_t* id : kSourceIds) {
+        AddValue(source, S::LanguageName(id), id, state.sourceIds);
+    }
+    const wchar_t* kTargetIds[] = { L"auto", L"zh-Hans", L"en", L"zh-Hant", L"ja", L"ko" };
+    for (const wchar_t* id : kTargetIds) {
+        AddValue(target, S::TargetLanguageName(id), id, state.targetIds);
+    }
+    AddValue(route, S::OcrRouteName(L"current"), L"current", state.ocrRouteIds);
     // "local" (Windows OCR) is a route the result window writes and the core
     // settings layer accepts. It was missing here, and SelectComboValue falls
     // back to index 0 -- so opening this page with `local` stored showed
     // "Current OCR settings" and pressing OK silently replaced the user's choice.
-    AddValue(route, L"Local (Windows OCR)", L"local", state.ocrRouteIds);
-    AddValue(route, L"Local PaddleOCR", L"paddle_local", state.ocrRouteIds);
-    AddValue(route, L"Local PaddleOCR (Document)", L"paddle_local_doc", state.ocrRouteIds);
-    AddValue(route, L"PP-OCRv6 Local", L"ppocrv6_onnx", state.ocrRouteIds);
-    AddValue(route, L"Cloud PaddleOCR", L"paddle_cloud", state.ocrRouteIds);
+    AddValue(route, S::OcrRouteName(L"local"), L"local", state.ocrRouteIds);
+    AddValue(route, S::OcrRouteName(L"paddle_local"), L"paddle_local", state.ocrRouteIds);
+    AddValue(route, S::OcrRouteName(L"paddle_local_doc"), L"paddle_local_doc", state.ocrRouteIds);
+    AddValue(route, S::OcrRouteName(L"ppocrv6_onnx"), L"ppocrv6_onnx", state.ocrRouteIds);
+    AddValue(route, S::OcrRouteName(L"paddle_cloud"), L"paddle_cloud", state.ocrRouteIds);
     SelectComboValue(source, settings.sourceLanguage);
     SelectComboValue(target, settings.targetLanguage);
     SelectComboValue(route, settings.ocrRoute);
@@ -306,10 +308,11 @@ void InitializePage(HWND page, PageState& state) {
     if (!selectedProvider.empty()) state.draft.activeProviderId = selectedProvider;
 
     HWND prompt = GetDlgItem(page, IDC_TRANSLATE_PROMPT);
-    AddValue(prompt, L"Accurate", L"builtin.accurate.v1", state.promptIds);
-    AddValue(prompt, L"Natural", L"builtin.natural.v1", state.promptIds);
-    AddValue(prompt, L"Concise", L"builtin.concise.v1", state.promptIds);
-    AddValue(prompt, L"Technical", L"builtin.technical.v1", state.promptIds);
+    const bool zhPrompt = S::IsChinese();
+    AddValue(prompt, zhPrompt ? L"准确" : L"Accurate", L"builtin.accurate.v1", state.promptIds);
+    AddValue(prompt, zhPrompt ? L"自然" : L"Natural", L"builtin.natural.v1", state.promptIds);
+    AddValue(prompt, zhPrompt ? L"简洁" : L"Concise", L"builtin.concise.v1", state.promptIds);
+    AddValue(prompt, zhPrompt ? L"技术" : L"Technical", L"builtin.technical.v1", state.promptIds);
     for (const auto& item : settings.customPromptProfiles) {
         AddValue(prompt, item.name, item.id, state.promptIds);
     }
@@ -413,10 +416,11 @@ void RefreshManagedCombos(HWND page, PageState& state) {
     if (!selectedProvider.empty()) state.draft.activeProviderId = selectedProvider;
 
     HWND prompt = GetDlgItem(page, IDC_TRANSLATE_PROMPT);
-    AddValue(prompt, L"Accurate", L"builtin.accurate.v1", state.promptIds);
-    AddValue(prompt, L"Natural", L"builtin.natural.v1", state.promptIds);
-    AddValue(prompt, L"Concise", L"builtin.concise.v1", state.promptIds);
-    AddValue(prompt, L"Technical", L"builtin.technical.v1", state.promptIds);
+    const bool zhPrompt = S::IsChinese();
+    AddValue(prompt, zhPrompt ? L"准确" : L"Accurate", L"builtin.accurate.v1", state.promptIds);
+    AddValue(prompt, zhPrompt ? L"自然" : L"Natural", L"builtin.natural.v1", state.promptIds);
+    AddValue(prompt, zhPrompt ? L"简洁" : L"Concise", L"builtin.concise.v1", state.promptIds);
+    AddValue(prompt, zhPrompt ? L"技术" : L"Technical", L"builtin.technical.v1", state.promptIds);
     for (const auto& item : settings.customPromptProfiles) {
         AddValue(prompt, item.name, item.id, state.promptIds);
     }
@@ -475,12 +479,14 @@ void ShowManagementPage(HWND owner, int resourceId, DLGPROC dialogProc,
 
 void ShowTranslationProviderSettings(HWND owner) {
     ShowManagementPage(owner, IDD_SETTINGS_TRANSLATE_PROVIDERS,
-        TranslationProviderSettingsPageProc, L"Translation Providers");
+        TranslationProviderSettingsPageProc,
+        S::IsChinese() ? L"翻译 Provider" : L"Translation Providers");
 }
 
 void ShowTranslationPromptSettings(HWND owner) {
     ShowManagementPage(owner, IDD_SETTINGS_TRANSLATE_PROMPT,
-        TranslationPromptSettingsPageProc, L"Translation Prompts");
+        TranslationPromptSettingsPageProc,
+        S::IsChinese() ? L"翻译提示词" : L"Translation Prompts");
 }
 
 INT_PTR CALLBACK TranslationSettingsPageProc(
@@ -492,7 +498,7 @@ INT_PTR CALLBACK TranslationSettingsPageProc(
         const auto* pageInit = reinterpret_cast<const SettingsPageInit*>(lParam);
         state->hotkeyDraft = pageInit ? pageInit->hotkeyDraft : nullptr;
         SetWindowLongPtrW(page, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
-        InitializePage(page, *state);
+        InitializePage(page, *state, pageInit ? pageInit->translationPending : nullptr);
         return TRUE;
     }
     if (!state) return FALSE;

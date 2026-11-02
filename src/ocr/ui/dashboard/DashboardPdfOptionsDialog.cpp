@@ -116,7 +116,8 @@ static void DrawThumbnailPlaceholder(HDC hdc, const RECT& rc, COLORREF borderCol
     SetTextColor(hdc, textColor);
     RECT textRc = rc;
     textRc.top = icon.bottom + 2;
-    DrawTextW(hdc, L"No image", -1, &textRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
+    DrawTextW(hdc, S::IsChinese() ? L"\u65E0\u56FE\u7247" : L"No image",
+        -1, &textRc, DT_CENTER | DT_TOP | DT_SINGLELINE | DT_NOPREFIX);
 }
 
 // OCR mode pure helpers: DashboardIsCloudOcrMode / DashboardNormalizeOcrMode / DashboardOcrMode*
@@ -130,14 +131,19 @@ static void PopulateOcrModeCombo(
 {
     if (!combo) return;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: Windows OCR" : L"Windows OCR"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: PaddleOCR Cloud" : L"PaddleOCR Cloud"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: PaddleOCR-VL 1.6 Local" : L"PaddleOCR-VL 1.6 Local"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: PP-OCRv6 Local" : L"PP-OCRv6 Local"));
+    const bool zh = S::IsChinese();
+    const wchar_t* modes[4] = {
+        zh ? L"本地（Windows OCR）" : L"Local (Windows OCR)",
+        zh ? L"PaddleOCR 云端" : L"PaddleOCR Cloud",
+        zh ? L"PaddleOCR-VL 1.6 本地" : L"PaddleOCR-VL 1.6 Local",
+        zh ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local",
+    };
+    for (const wchar_t* mode : modes) {
+        std::wstring label = includeDashboardPrefix
+            ? ((zh ? L"OCR：" : L"OCR: ") + std::wstring(mode))
+            : std::wstring(mode);
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    }
     SendMessageW(combo, CB_SETCURSEL, DashboardOcrModeToComboIndex(selectedMode), 0);
 }
 
@@ -272,7 +278,8 @@ static int PdfDialogFormatToComboIndex(PdfRenderImageFormat format) {
 static void PopulatePdfFormatCombo(HWND combo, PdfRenderImageFormat format) {
     if (!combo) return;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
+        S::IsChinese() ? L"自动" : L"Auto"));
     SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"PNG"));
     SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"JPEG"));
     SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"WebP"));
@@ -308,16 +315,25 @@ static bool ValidatePdfRenderControls(
     int maxMp,
     int quality)
 {
+    const bool zh = S::IsChinese();
     if (maxEdge != 0 && (maxEdge < 1000 || maxEdge > 12000)) {
-        MessageBoxW(owner, L"Max edge (px) must be 0 or between 1000 and 12000.", L"ZenCrop", MB_OK | MB_ICONWARNING);
+        MessageBoxW(owner,
+            zh ? L"Max edge (px) 必须为 0，或在 1000 到 12000 之间。"
+               : L"Max edge (px) must be 0 or between 1000 and 12000.",
+            L"ZenCrop", MB_OK | MB_ICONWARNING);
         return false;
     }
     if (maxMp != 0 && (maxMp < 1 || maxMp > 100)) {
-        MessageBoxW(owner, L"Max page size (MP) must be 0 or between 1 and 100.", L"ZenCrop", MB_OK | MB_ICONWARNING);
+        MessageBoxW(owner,
+            zh ? L"Max page size (MP) 必须为 0，或在 1 到 100 之间。"
+               : L"Max page size (MP) must be 0 or between 1 and 100.",
+            L"ZenCrop", MB_OK | MB_ICONWARNING);
         return false;
     }
     if (quality < 1 || quality > 100) {
-        MessageBoxW(owner, L"Quality must be between 1 and 100.", L"ZenCrop", MB_OK | MB_ICONWARNING);
+        MessageBoxW(owner,
+            zh ? L"Quality 必须在 1 到 100 之间。" : L"Quality must be between 1 and 100.",
+            L"ZenCrop", MB_OK | MB_ICONWARNING);
         return false;
     }
     return true;
@@ -337,7 +353,8 @@ static void UpdatePdfOptionsSelectionSummary(PdfOptionsDialogState* state) {
         }
     } else {
         if (state->selectedText) {
-            SetWindowTextW(state->selectedText, L"Selected pages: invalid range");
+            SetWindowTextW(state->selectedText,
+                S::IsChinese() ? L"已选页：范围无效" : L"Selected pages: invalid range");
         }
     }
 
@@ -683,12 +700,13 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         int outputTreeY = DashboardScaleDialogValue(330, state->dpi);
         int outputTreeH = DashboardScaleDialogValue(136, state->dpi);
         state->previewRc = { previewX, previewY, previewX + previewW, previewY + previewH };
+        const bool zhUi = S::IsChinese();
         if (state->previewCaption.empty()) {
-            state->previewCaption = L"Preview unavailable";
+            state->previewCaption = zhUi ? L"预览不可用" : L"Preview unavailable";
         }
 
         state->titleText = CreateWindowExW(
-            0, L"STATIC", L"PDF import",
+            0, L"STATIC", zhUi ? L"PDF 导入" : L"PDF import",
             WS_CHILD | WS_VISIBLE,
             margin, DashboardScaleDialogValue(16, state->dpi),
             DashboardScaleDialogValue(450, state->dpi), DashboardScaleDialogValue(24, state->dpi),
@@ -696,9 +714,10 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         DashboardSetControlFont(state->titleText, state->font);
 
         // OWN-123: pure int labels (WideStringUtils).
-        std::wstring countText = L"Files: " + WideFormatIntLabel(max(1, state->pdfCount));
+        std::wstring countText = (zhUi ? L"文件：" : L"Files: ") +
+            WideFormatIntLabel(max(1, state->pdfCount));
         if (state->totalPageCount > 0) {
-            countText += L" | Pages: ";
+            countText += zhUi ? L" | 页数：" : L" | Pages: ";
             countText += WideFormatIntLabel(state->totalPageCount);
         }
         state->countText = CreateWindowExW(
@@ -710,7 +729,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         DashboardSetControlFont(state->countText, state->font);
 
         state->previewTitle = CreateWindowExW(
-            0, L"STATIC", L"Page preview",
+            0, L"STATIC", zhUi ? L"页面预览" : L"Page preview",
             WS_CHILD | WS_VISIBLE,
             previewX, DashboardScaleDialogValue(16, state->dpi),
             previewW, DashboardScaleDialogValue(20, state->dpi),
@@ -729,7 +748,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         int previewBtnW = DashboardScaleDialogValue(58, state->dpi);
         int previewBtnH = DashboardScaleDialogValue(26, state->dpi);
         state->previewPrevBtn = CreateWindowExW(
-            0, L"BUTTON", L"Prev",
+            0, L"BUTTON", zhUi ? L"上一页" : L"Prev",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             previewX, previewNavY,
             previewBtnW, previewBtnH,
@@ -745,7 +764,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         DashboardSetControlFont(state->previewIndexText, state->font);
 
         state->previewNextBtn = CreateWindowExW(
-            0, L"BUTTON", L"Next",
+            0, L"BUTTON", zhUi ? L"下一页" : L"Next",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             previewX + previewW - previewBtnW, previewNavY,
             previewBtnW, previewBtnH,
@@ -754,7 +773,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         UpdatePdfPreviewNavControls(state);
 
         state->rangeLabel = CreateWindowExW(
-            0, L"STATIC", L"Page range",
+            0, L"STATIC", zhUi ? L"页码范围" : L"Page range",
             WS_CHILD | WS_VISIBLE,
             margin, rowY + DashboardScaleDialogValue(4, state->dpi),
             labelW, DashboardScaleDialogValue(22, state->dpi),
@@ -865,7 +884,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
 
         int modeY = formatY + editH + DashboardScaleDialogValue(12, state->dpi);
         state->modeLabel = CreateWindowExW(
-            0, L"STATIC", L"OCR model",
+            0, L"STATIC", zhUi ? L"OCR 模型" : L"OCR model",
             WS_CHILD | WS_VISIBLE,
             margin, modeY + DashboardScaleDialogValue(4, state->dpi),
             labelW, DashboardScaleDialogValue(22, state->dpi),
@@ -882,7 +901,9 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
 
         int consentY = modeY + editH + DashboardScaleDialogValue(8, state->dpi);
         state->cloudConsentCheck = CreateWindowExW(
-            0, L"BUTTON", L"Always upload eligible original PDFs to Cloud (don't ask again)",
+            0, L"BUTTON", zhUi
+                ? L"始终把符合条件的原始 PDF 上传到云端（不再询问）"
+                : L"Always upload eligible original PDFs to Cloud (don't ask again)",
             WS_CHILD | WS_TABSTOP | BS_AUTOCHECKBOX,
             editX, consentY, editW, DashboardScaleDialogValue(28, state->dpi),
             hwnd, reinterpret_cast<HMENU>(ID_PDF_OPTIONS_CLOUD_CONSENT), GetModuleHandleW(nullptr), nullptr);
@@ -894,7 +915,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
 
         int artifactsY = consentY + DashboardScaleDialogValue(36, state->dpi);
         state->artifactsLabel = CreateWindowExW(
-            0, L"STATIC", L"Derived output",
+            0, L"STATIC", zhUi ? L"派生输出" : L"Derived output",
             WS_CHILD | WS_VISIBLE,
             margin, artifactsY + DashboardScaleDialogValue(4, state->dpi),
             labelW, DashboardScaleDialogValue(22, state->dpi),
@@ -908,7 +929,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
             hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
         DashboardSetControlFont(state->artifactsSummary, state->font);
         state->artifactsChangeBtn = CreateWindowExW(
-            0, L"BUTTON", L"Change...",
+            0, L"BUTTON", zhUi ? L"更改..." : L"Change...",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             editX + DashboardScaleDialogValue(284, state->dpi), artifactsY,
             DashboardScaleDialogValue(88, state->dpi), DashboardScaleDialogValue(30, state->dpi),
@@ -917,7 +938,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
 
         int estimateY = artifactsY + DashboardScaleDialogValue(38, state->dpi);
         state->estimateLabel = CreateWindowExW(
-            0, L"STATIC", L"Estimate",
+            0, L"STATIC", zhUi ? L"预估" : L"Estimate",
             WS_CHILD | WS_VISIBLE,
             margin, estimateY + DashboardScaleDialogValue(2, state->dpi),
             labelW, DashboardScaleDialogValue(22, state->dpi),
@@ -935,7 +956,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
 
         int outputY = DashboardScaleDialogValue(286, state->dpi);
         state->outputLabel = CreateWindowExW(
-            0, L"STATIC", L"Output",
+            0, L"STATIC", zhUi ? L"输出" : L"Output",
             WS_CHILD | WS_VISIBLE,
             margin, outputY + DashboardScaleDialogValue(2, state->dpi),
             labelW, DashboardScaleDialogValue(22, state->dpi),
@@ -952,7 +973,7 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         DashboardSetControlFont(state->outputText, state->font);
 
         state->outputBrowseBtn = CreateWindowExW(
-            0, L"BUTTON", L"Browse...",
+            0, L"BUTTON", zhUi ? L"浏览..." : L"Browse...",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             DashboardScaleDialogValue(676, state->dpi), outputY,
             DashboardScaleDialogValue(92, state->dpi), DashboardScaleDialogValue(30, state->dpi),
@@ -976,26 +997,26 @@ static LRESULT CALLBACK PdfOptionsDialogWndProc(HWND hwnd, UINT msg, WPARAM wPar
         int buttonW = DashboardScaleDialogValue(92, state->dpi);
         int buttonH = DashboardScaleDialogValue(30, state->dpi);
         state->resetDefaultsBtn = CreateWindowExW(
-            0, L"BUTTON", L"Reset defaults",
+            0, L"BUTTON", zhUi ? L"重置默认值" : L"Reset defaults",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             margin, buttonY, DashboardScaleDialogValue(132, state->dpi), buttonH,
             hwnd, reinterpret_cast<HMENU>(ID_PDF_OPTIONS_RESET_DEFAULTS), GetModuleHandleW(nullptr), nullptr);
         DashboardSetControlFont(state->resetDefaultsBtn, state->font);
         state->saveSettingsBtn = CreateWindowExW(
-            0, L"BUTTON", L"Save as defaults",
+            0, L"BUTTON", zhUi ? L"保存为默认值" : L"Save as defaults",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             margin + DashboardScaleDialogValue(146, state->dpi), buttonY,
             DashboardScaleDialogValue(132, state->dpi), buttonH,
             hwnd, reinterpret_cast<HMENU>(ID_PDF_OPTIONS_SAVE_SETTINGS), GetModuleHandleW(nullptr), nullptr);
         DashboardSetControlFont(state->saveSettingsBtn, state->font);
         state->okBtn = CreateWindowExW(
-            0, L"BUTTON", L"Start import",
+            0, L"BUTTON", zhUi ? L"开始导入" : L"Start import",
             WS_CHILD | WS_VISIBLE | BS_DEFPUSHBUTTON | WS_TABSTOP,
             DashboardScaleDialogValue(546, state->dpi), buttonY, buttonW, buttonH,
             hwnd, reinterpret_cast<HMENU>(ID_PDF_OPTIONS_OK), GetModuleHandleW(nullptr), nullptr);
         DashboardSetControlFont(state->okBtn, state->font);
         state->cancelBtn = CreateWindowExW(
-            0, L"BUTTON", L"Cancel",
+            0, L"BUTTON", zhUi ? L"取消" : L"Cancel",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             DashboardScaleDialogValue(650, state->dpi), buttonY, buttonW, buttonH,
             hwnd, reinterpret_cast<HMENU>(ID_PDF_OPTIONS_CANCEL), GetModuleHandleW(nullptr), nullptr);
@@ -1261,7 +1282,7 @@ DashboardPdfOptionsDialogRunResult DashboardRunPdfImportOptionsDialog(
     HWND dialog = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         kPdfOptionsDialogClass,
-        L"PDF options",
+        S::IsChinese() ? L"PDF 导入选项" : L"PDF options",
         WS_POPUP | WS_CAPTION | WS_SYSMENU,
         CW_USEDEFAULT, CW_USEDEFAULT, w, h,
         owner, nullptr, GetModuleHandleW(nullptr), &state);

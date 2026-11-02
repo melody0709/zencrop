@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.3.1)
+project(ZenCrop VERSION 3.4.0)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -121,6 +121,8 @@ target_link_libraries(zencrop_thirdparty PUBLIC
 add_library(zencrop_core STATIC
     src/core/Utils.h src/core/Utils.cpp
     src/core/Strings.h src/core/Strings.cpp
+    src/core/LanguageBroadcast.h src/core/LanguageBroadcast.cpp
+    src/core/Language.h
     src/core/Base64.h
     src/core/JsonUtils.h src/core/JsonUtils.cpp
     src/core/HotkeyEdit.h src/core/HotkeyEdit.cpp

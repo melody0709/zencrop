@@ -2,6 +2,7 @@
 
 #include "OcrModelDownloadCatalog.h"
 #include "OcrModelInstaller.h"
+#include "core/Language.h"
 #include "net/WinHttpFileDownloader.h"
 
 #include <windows.h>
@@ -94,7 +95,7 @@ bool OcrModelDownloadService::Start(
         snapshot_ = {};
         snapshot_.state = OcrModelDownloadState::Preparing;
         snapshot_.bundle = bundle;
-        snapshot_.statusText = L"Preparing download...";
+        snapshot_.statusText = S::IsChinese() ? L"正在准备下载..." : L"Preparing download...";
     }
     worker_ = std::jthread([this, bundle, modelRoot, mirrorPref](std::stop_token st) {
         Run(st, bundle, modelRoot, mirrorPref);
@@ -109,7 +110,7 @@ void OcrModelDownloadService::Cancel()
     std::lock_guard<std::mutex> lock(mutex_);
     if (OcrModelDownloadStateIsActive(snapshot_.state)) {
         snapshot_.state = OcrModelDownloadState::Cancelling;
-        snapshot_.statusText = L"Cancelling...";
+        snapshot_.statusText = S::IsChinese() ? L"正在取消..." : L"Cancelling...";
     }
 }
 
@@ -145,7 +146,9 @@ void OcrModelDownloadService::SetCancelled()
 {
     std::lock_guard<std::mutex> lock(mutex_);
     snapshot_.state = OcrModelDownloadState::Cancelled;
-    snapshot_.statusText = L"Download paused. Partial data was kept for resume.";
+    snapshot_.statusText = S::IsChinese()
+        ? L"下载已暂停，已保留部分数据以便继续。"
+        : L"Download paused. Partial data was kept for resume.";
     snapshot_.error = {};
     snapshot_.error.category = OcrModelDownloadErrorCategory::Cancelled;
 }
@@ -218,7 +221,7 @@ void OcrModelDownloadService::RunImpl(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         snapshot_.totalBytes = totalBytes;
-        snapshot_.statusText = L"Checking installed files...";
+        snapshot_.statusText = S::IsChinese() ? L"正在检查已安装文件..." : L"Checking installed files...";
     }
 
     std::uint64_t completedBytes = 0;
@@ -231,7 +234,7 @@ void OcrModelDownloadService::RunImpl(
             completedBytes += artifact.expectedBytes;
             std::lock_guard<std::mutex> lock(mutex_);
             snapshot_.completedBytes = completedBytes;
-            snapshot_.statusText = L"Verified installed file: " + artifact.id;
+            snapshot_.statusText = (S::IsChinese() ? L"已校验已安装文件：" : L"Verified installed file: ") + artifact.id;
             continue;
         }
 
@@ -267,7 +270,7 @@ void OcrModelDownloadService::RunImpl(
                     snapshot_.currentArtifact = artifact.id;
                     snapshot_.currentArtifactBytes = 0;
                     snapshot_.currentArtifactTotal = artifact.expectedBytes;
-                    snapshot_.statusText = L"Downloading " + artifact.id + L"...";
+                    snapshot_.statusText = (S::IsChinese() ? L"正在下载 " : L"Downloading ") + artifact.id + L"...";
                     snapshot_.error = {};
                 }
 
@@ -322,7 +325,7 @@ void OcrModelDownloadService::RunImpl(
         {
             std::lock_guard<std::mutex> lock(mutex_);
             snapshot_.state = OcrModelDownloadState::Verifying;
-            snapshot_.statusText = L"Verifying " + artifact.id + L"...";
+            snapshot_.statusText = (S::IsChinese() ? L"正在校验 " : L"Verifying ") + artifact.id + L"...";
         }
         if (cancelRequested_.load()) {
             SetCancelled();
@@ -342,7 +345,7 @@ void OcrModelDownloadService::RunImpl(
         {
             std::lock_guard<std::mutex> lock(mutex_);
             snapshot_.state = OcrModelDownloadState::Installing;
-            snapshot_.statusText = L"Installing " + artifact.id + L"...";
+            snapshot_.statusText = (S::IsChinese() ? L"正在安装 " : L"Installing ") + artifact.id + L"...";
         }
         if (!installer.InstallArtifact(modelRoot, artifact, stagingPath, error)) {
             SetFailed(error);
@@ -363,7 +366,7 @@ void OcrModelDownloadService::RunImpl(
     {
         std::lock_guard<std::mutex> lock(mutex_);
         snapshot_.state = OcrModelDownloadState::Installing;
-        snapshot_.statusText = L"Finalizing model bundle...";
+        snapshot_.statusText = S::IsChinese() ? L"正在完成模型包..." : L"Finalizing model bundle...";
     }
     if (!installer.FinalizeBundle(modelRoot, *bundle, error)) {
         SetFailed(error);
@@ -372,7 +375,9 @@ void OcrModelDownloadService::RunImpl(
 
     std::lock_guard<std::mutex> lock(mutex_);
     snapshot_.state = OcrModelDownloadState::Completed;
-    snapshot_.statusText = L"Model bundle installed and verified.";
+    snapshot_.statusText = S::IsChinese()
+        ? L"模型包已安装并校验完成。"
+        : L"Model bundle installed and verified.";
     snapshot_.completedBytes = totalBytes;
     snapshot_.currentArtifactBytes = snapshot_.currentArtifactTotal;
     snapshot_.installResult = OcrModelDownloadBuildInstallResult(bundleId, modelRoot);

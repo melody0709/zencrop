@@ -1,4 +1,5 @@
 #include "LongShotSession.h"
+#include "core/Language.h"
 #include "LongShotExport.h"
 #include "LongShotScrollInjector.h"
 #include "Utils.h"
@@ -476,28 +477,31 @@ void LongShotSession::LayoutChrome() {
     m_sizeLabelRect = { x, bar.top + UiScale(4), x + sizeW, bar.bottom - UiScale(4) };
     x += sizeW + gap;
 
-    add(ActionId::Move, 0xe614u, L"Move toolbar", true, false, btnW, L"");
+    const bool zh = S::IsChinese();
+    add(ActionId::Move, 0xe614u, zh ? L"移动工具条" : L"Move toolbar", true, false, btnW, L"");
     x += UiScale(8); // GapLine between MoveControl and LongShotDirCtrl.
-    add(ActionId::Direction, 0, L"Direction", !saveBusy, false, directionW,
-        m_dir == Direction::Vertical ? L"Vertical" : L"Horizontal");
+    add(ActionId::Direction, 0, zh ? L"方向" : L"Direction", !saveBusy, false, directionW,
+        m_dir == Direction::Vertical ? (zh ? L"垂直" : L"Vertical")
+                                     : (zh ? L"水平" : L"Horizontal"));
     const unsigned autoIcon = !m_autoScroll ? 0xf408u
         : (m_dir == Direction::Vertical ? 0xe62bu : 0xf303u);
-    add(ActionId::AutoScroll, autoIcon, L"Auto scroll", !saveBusy, m_autoScroll, btnW, L"");
-    add(ActionId::Crop, 0xe745u, L"Auto crop", !saveBusy, m_autoCrop, btnW, L"");
+    add(ActionId::AutoScroll, autoIcon, zh ? L"自动滚动" : L"Auto scroll", !saveBusy, m_autoScroll, btnW, L"");
+    add(ActionId::Crop, 0xe745u, zh ? L"自动裁剪" : L"Auto crop", !saveBusy, m_autoCrop, btnW, L"");
     if (ShowsStartStopAction()) {
         // Start only when idle and empty; otherwise the button acts as
         // Stop/Clear. Auto-start modes hide this action.
         const bool startMode = !m_running && m_stitcher.Length() <= 0;
         add(ActionId::StartStop, startMode ? 0xe626u : 0xe60eu,
-            startMode ? L"Start" : L"Stop", !saveBusy, false, btnW, L"");
+            startMode ? (zh ? L"开始" : L"Start") : (zh ? L"停止" : L"Stop"),
+            !saveBusy, false, btnW, L"");
     }
     // Crop (0xe745) toggles automatic crop-on-direction-change behavior.
-    add(ActionId::Edit, 0xe69fu, L"Edit", m_exportEnabled && !saveBusy, false, btnW, L"");
-    add(ActionId::Pin, 0xe617u, L"Pin", m_exportEnabled && !saveBusy, false, btnW, L"");
-    add(ActionId::Save, 0xe61du, L"Save", m_exportEnabled && !saveBusy, false, btnW, L"");
-    add(ActionId::QuickSave, 0xe647u, L"Quick save", m_exportEnabled && !saveBusy, false, btnW, L"");
-    add(ActionId::Close, 0xe62eu, L"Close", true, false, btnW, L"");
-    add(ActionId::Copy, 0xe607u, L"Copy and close", m_exportEnabled && !saveBusy, false, btnW, L"");
+    add(ActionId::Edit, 0xe69fu, zh ? L"编辑" : L"Edit", m_exportEnabled && !saveBusy, false, btnW, L"");
+    add(ActionId::Pin, 0xe617u, zh ? L"贴图" : L"Pin", m_exportEnabled && !saveBusy, false, btnW, L"");
+    add(ActionId::Save, 0xe61du, zh ? L"保存" : L"Save", m_exportEnabled && !saveBusy, false, btnW, L"");
+    add(ActionId::QuickSave, 0xe647u, zh ? L"快速保存" : L"Quick save", m_exportEnabled && !saveBusy, false, btnW, L"");
+    add(ActionId::Close, 0xe62eu, zh ? L"关闭" : L"Close", true, false, btnW, L"");
+    add(ActionId::Copy, 0xe607u, zh ? L"复制并关闭" : L"Copy and close", m_exportEnabled && !saveBusy, false, btnW, L"");
 
     if (m_stitcher.Length() >= kPinDisablePx) {
         for (auto& b : m_buttons) {
@@ -1057,12 +1061,14 @@ void LongShotSession::DoEdit() {
     if (m_running) StopCapture(false);
     zencrop::ScopedHBITMAP full(m_stitcher.Image().Materialize());
     if (!full) {
-        ShowModalMessage(L"Failed to build long image for edit.", L"Long screenshot",
+        ShowModalMessage(L"Failed to build long image for edit.",
+            S::IsChinese() ? L"长截图" : L"Long screenshot",
             MB_OK | MB_ICONERROR);
         return;
     }
     if (!m_hostCallbacks.onEdit) {
-        ShowModalMessage(L"Long screenshot editing is unavailable.", L"Long screenshot",
+        ShowModalMessage(S::IsChinese() ? L"长截图编辑不可用。" : L"Long screenshot editing is unavailable.",
+            S::IsChinese() ? L"长截图" : L"Long screenshot",
             MB_OK | MB_ICONERROR);
         return;
     }
@@ -1080,12 +1086,18 @@ void LongShotSession::ShowMatchFailIfNeeded() {
     }
     m_lastMatchFailTick = now;
     // Yes=OK, No=Don't ask again (still acknowledge), Cancel=dismiss
+    const bool zh = S::IsChinese();
     const int r = ShowModalMessage(
-        L"Failed to match the new frame with the existing long screenshot.\n\n"
-        L"Yes: Continue capturing\n"
-        L"No: Continue and don't show this again\n"
-        L"Cancel: Stop capturing",
-        L"Match failed",
+        zh
+            ? L"新画面与已有长截图无法匹配。\n\n"
+              L"是：继续截图\n"
+              L"否：继续，且不再提示\n"
+              L"取消：停止截图"
+            : L"Failed to match the new frame with the existing long screenshot.\n\n"
+              L"Yes: Continue capturing\n"
+              L"No: Continue and don't show this again\n"
+              L"Cancel: Stop capturing",
+        zh ? L"匹配失败" : L"Match failed",
         MB_YESNOCANCEL | MB_ICONWARNING | MB_TOPMOST);
     if (r == IDNO) {
         m_noAskMatchFail = true;
@@ -1102,16 +1114,26 @@ void LongShotSession::ShowSuperLongIfNeeded() {
     if (m_superLongWarned || m_noAskSuperLong) return;
     if (m_stitcher.Length() <= kSuperLongWarnPx) return;
     m_superLongWarned = true;
+    const bool zhSuper = S::IsChinese();
     const int r = ShowModalMessage(
-        L"The screenshot is about to enter super long screenshot mode (over 28000 pixels).\n\n"
-        L"Limitations:\n"
-        L"1. Only saving is available.\n"
-        L"2. PNG supports up to 2 million pixels, JPG supports up to 65000 pixels.\n"
-        L"3. Some software may not open or process super long images correctly.\n\n"
-        L"Yes: Continue\n"
-        L"No: Continue and don't ask again\n"
-        L"Cancel: Stop",
-        L"Super long screenshot",
+        zhSuper
+            ? L"截图即将进入超长截图模式（超过 28000 像素）。\n\n"
+              L"限制：\n"
+              L"1. 仅可保存。\n"
+              L"2. PNG 最多支持 200 万像素，JPG 最多支持 65000 像素。\n"
+              L"3. 部分软件可能无法正确打开或处理超长图片。\n\n"
+              L"是：继续\n"
+              L"否：继续，且不再提示\n"
+              L"取消：停止"
+            : L"The screenshot is about to enter super long screenshot mode (over 28000 pixels).\n\n"
+              L"Limitations:\n"
+              L"1. Only saving is available.\n"
+              L"2. PNG supports up to 2 million pixels, JPG supports up to 65000 pixels.\n"
+              L"3. Some software may not open or process super long images correctly.\n\n"
+              L"Yes: Continue\n"
+              L"No: Continue and don't ask again\n"
+              L"Cancel: Stop",
+        zhSuper ? L"超长截图" : L"Super long screenshot",
         MB_YESNOCANCEL | MB_ICONWARNING | MB_TOPMOST);
     if (r == IDCANCEL) {
         StopCapture(false);
@@ -1127,11 +1149,14 @@ void LongShotSession::ShowSuperLongIfNeeded() {
 
 void LongShotSession::ShowMaxLengthIfNeeded() {
     if (m_noAskMaxLength) return;
+    const bool zhMax = S::IsChinese();
     const int r = ShowModalMessage(
-        L"Maximum stitching length reached.\n\n"
-        L"Yes: OK\n"
-        L"No: OK and don't show again",
-        L"Long screenshot",
+        zhMax
+            ? L"已达到最大拼接长度。\n\n是：确定\n否：确定，且不再提示"
+            : L"Maximum stitching length reached.\n\n"
+              L"Yes: OK\n"
+              L"No: OK and don't show again",
+        zhMax ? L"长截图" : L"Long screenshot",
         MB_YESNO | MB_ICONINFORMATION | MB_TOPMOST);
     if (r == IDNO) {
         m_noAskMaxLength = true;
@@ -1149,13 +1174,20 @@ bool LongShotSession::ConfirmStopClear() {
     if (m_noAskStopClear) return true;
     if (m_stitcher.Length() <= 0) return true;
 
+    const bool zhClear = S::IsChinese();
     const int r = ShowModalMessage(
-        L"Do you want to clear the current screenshot?\n"
-        L"Tip: To start a new screenshot, please click this button again.\n\n"
-        L"Yes: Clear\n"
-        L"No: Clear and don't ask again\n"
-        L"Cancel: Keep capturing",
-        L"Clear current screenshot",
+        zhClear
+            ? L"要清除当前截图吗？\n"
+              L"提示：再次点击该按钮即可开始新的截图。\n\n"
+              L"是：清除\n"
+              L"否：清除，且不再提示\n"
+              L"取消：继续截图"
+            : L"Do you want to clear the current screenshot?\n"
+              L"Tip: To start a new screenshot, please click this button again.\n\n"
+              L"Yes: Clear\n"
+              L"No: Clear and don't ask again\n"
+              L"Cancel: Keep capturing",
+        zhClear ? L"清除当前截图" : L"Clear current screenshot",
         MB_YESNOCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_DEFBUTTON3);
     if (r == IDCANCEL || r == 0) {
         return false;
@@ -1342,9 +1374,11 @@ void LongShotSession::CompleteAsyncSaveOnUiThread() {
     m_saveCompletionReady = false;
 
     if (!ok && !closeAfterSave) {
+        const bool zhSave = S::IsChinese();
         const wchar_t* message = cancelled
-            ? L"Save cancelled."
-            : (error.empty() ? L"Failed to save long screenshot." : error.c_str());
+            ? (zhSave ? L"已取消保存。" : L"Save cancelled.")
+            : (error.empty() ? (zhSave ? L"保存长截图失败。" : L"Failed to save long screenshot.")
+                             : error.c_str());
         ShowModalMessage(
             message,
             L"Save Long Screenshot",
@@ -1362,7 +1396,8 @@ void LongShotSession::CompleteAsyncSaveOnUiThread() {
 
 void LongShotSession::DoSaveSuperLongAsync(std::wstring path, ScreenshotFormat fmt, int jpegQuality) {
     if (m_saveBusy.exchange(true)) {
-        ShowModalMessage(L"A save is already in progress.", L"Long screenshot",
+        ShowModalMessage(S::IsChinese() ? L"已有保存任务正在进行。" : L"A save is already in progress.",
+            S::IsChinese() ? L"长截图" : L"Long screenshot",
             MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -1440,7 +1475,8 @@ void LongShotSession::DoSaveSuperLongAsync(std::wstring path, ScreenshotFormat f
 void LongShotSession::DoSave(bool quick) {
     if (m_stitcher.Length() <= 0) return;
     if (m_saveBusy.load()) {
-        ShowModalMessage(L"A save is already in progress.", L"Long screenshot",
+        ShowModalMessage(S::IsChinese() ? L"已有保存任务正在进行。" : L"A save is already in progress.",
+            S::IsChinese() ? L"长截图" : L"Long screenshot",
             MB_OK | MB_ICONINFORMATION);
         return;
     }
@@ -1460,8 +1496,9 @@ void LongShotSession::DoSave(bool quick) {
     // JPEG once len reaches 65001 and continues with PNG.
     if (quick && fmt == ScreenshotFormat::Jpeg && len > kJpgQuickSaveLimitPx) {
         ShowModalMessage(
-            L"JPEG Quick Save is not supported above 65000 pixels.",
-            L"Quick Save", MB_OK | MB_ICONWARNING);
+            S::IsChinese() ? L"超过 65000 像素时无法使用 JPEG 快速保存。"
+                           : L"JPEG Quick Save is not supported above 65000 pixels.",
+            S::IsChinese() ? L"快速保存" : L"Quick Save", MB_OK | MB_ICONWARNING);
         return;
     }
     const bool jpegTooLong = !quick && len >= kJpgDialogLimitPx; // dialog allows only len < 65001
@@ -1487,26 +1524,28 @@ void LongShotSession::DoSave(bool quick) {
         ofn.lpstrFile = fileName;
         ofn.nMaxFile = MAX_PATH;
         const bool pngOnly = asyncSave && len >= kJpgDialogLimitPx;
+        const bool zhFilter = S::IsChinese();
         if (asyncSave) {
             ofn.lpstrFilter = pngOnly
-                ? L"PNG Image (*.png)\0*.png\0"
-                : L"PNG Image (*.png)\0*.png\0"
-                  L"JPEG Image (*.jpg)\0*.jpg\0";
+                ? (zhFilter ? L"PNG \u56FE\u50CF (*.png)\0*.png\0" : L"PNG Image (*.png)\0*.png\0")
+                : (zhFilter ? L"PNG \u56FE\u50CF (*.png)\0*.png\0JPEG \u56FE\u50CF (*.jpg)\0*.jpg\0"
+                            : L"PNG Image (*.png)\0*.png\0JPEG Image (*.jpg)\0*.jpg\0");
             ofn.nFilterIndex = !pngOnly && fmt == ScreenshotFormat::Jpeg ? 2 : 1;
         } else {
-            ofn.lpstrFilter =
-                L"PNG Image (*.png)\0*.png\0"
-                L"JPEG Image (*.jpg)\0*.jpg\0"
-                L"Bitmap Image (*.bmp)\0*.bmp\0"
-                L"WebP Image (*.webp)\0*.webp\0"
-                L"AVIF Image (*.avif)\0*.avif\0";
+            ofn.lpstrFilter = zhFilter
+                ? L"PNG \u56FE\u50CF (*.png)\0*.png\0JPEG \u56FE\u50CF (*.jpg)\0*.jpg\0"
+                  L"BMP \u56FE\u50CF (*.bmp)\0*.bmp\0WebP \u56FE\u50CF (*.webp)\0*.webp\0"
+                  L"AVIF \u56FE\u50CF (*.avif)\0*.avif\0"
+                : L"PNG Image (*.png)\0*.png\0JPEG Image (*.jpg)\0*.jpg\0"
+                  L"Bitmap Image (*.bmp)\0*.bmp\0WebP Image (*.webp)\0*.webp\0"
+                  L"AVIF Image (*.avif)\0*.avif\0";
             if (fmt == ScreenshotFormat::Jpeg) ofn.nFilterIndex = 2;
             else if (fmt == ScreenshotFormat::Bmp) ofn.nFilterIndex = 3;
             else if (fmt == ScreenshotFormat::WebP) ofn.nFilterIndex = 4;
             else if (fmt == ScreenshotFormat::Avif) ofn.nFilterIndex = 5;
             else ofn.nFilterIndex = 1;
         }
-        ofn.lpstrTitle = L"Save Long Screenshot";
+        ofn.lpstrTitle = S::IsChinese() ? L"\u4FDD\u5B58\u957F\u622A\u56FE" : L"Save Long Screenshot";
         ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
         UnregisterSessionHotkeys(m_window);
         const BOOL saveAccepted = GetSaveFileNameW(&ofn);
@@ -1529,8 +1568,10 @@ void LongShotSession::DoSave(bool quick) {
 
     if (fmt == ScreenshotFormat::Jpeg && jpegTooLong) {
         ShowModalMessage(
-            L"JPEG is not available for this long screenshot. Saving as PNG.",
-            L"Save Long Screenshot", MB_OK | MB_ICONWARNING);
+            S::IsChinese()
+                ? L"此长截图无法使用 JPEG，已改为保存为 PNG。"
+                : L"JPEG is not available for this long screenshot. Saving as PNG.",
+            S::IsChinese() ? L"保存长截图" : L"Save Long Screenshot", MB_OK | MB_ICONWARNING);
         fmt = ScreenshotFormat::Png;
         path = ForceExtensionForFormat(std::move(path), fmt);
     }
@@ -1547,7 +1588,8 @@ void LongShotSession::DoSave(bool quick) {
 
     zencrop::ScopedHBITMAP full(m_stitcher.Image().Materialize());
     if (!full) {
-        ShowModalMessage(L"Failed to build long image.", L"Long screenshot",
+        ShowModalMessage(S::IsChinese() ? L"生成长图失败。" : L"Failed to build long image.",
+        S::IsChinese() ? L"长截图" : L"Long screenshot",
             MB_OK | MB_ICONERROR);
         return;
     }
@@ -1555,7 +1597,8 @@ void LongShotSession::DoSave(bool quick) {
     const bool ok = Screenshot::SaveBitmapToFile(
         full, path, fmt, settings.jpegQuality, &error, false);
     if (!ok) {
-        ShowModalMessage(error.c_str(), L"Save Long Screenshot", MB_OK | MB_ICONERROR);
+        ShowModalMessage(error.c_str(), S::IsChinese() ? L"保存长截图" : L"Save Long Screenshot",
+        MB_OK | MB_ICONERROR);
         return;
     }
     // Retire the LongShot session after its normal Save/QuickSave
@@ -1567,14 +1610,15 @@ void LongShotSession::DoPin() {
     if (m_saveBusy.load()) return;
     if (m_stitcher.Length() >= kPinDisablePx) {
         ShowModalMessage(
-            L"Pin is disabled for super long screenshots.",
-            L"Pin", MB_OK | MB_ICONINFORMATION);
+            S::IsChinese() ? L"超长截图不支持贴图。" : L"Pin is disabled for super long screenshots.",
+            S::IsChinese() ? L"贴图" : L"Pin", MB_OK | MB_ICONINFORMATION);
         return;
     }
     zencrop::ScopedHBITMAP full(m_stitcher.Image().Materialize());
     if (!full) return;
     if (!m_hostCallbacks.onPin) {
-        ShowModalMessage(L"Long screenshot pinning is unavailable.", L"Pin",
+        ShowModalMessage(S::IsChinese() ? L"长截图贴图不可用。" : L"Long screenshot pinning is unavailable.",
+        S::IsChinese() ? L"贴图" : L"Pin",
             MB_OK | MB_ICONERROR);
         return;
     }
@@ -1588,7 +1632,8 @@ void LongShotSession::DoCopyAndClose() {
     zencrop::ScopedHBITMAP full(m_stitcher.Image().Materialize());
     if (!full) return;
     if (!Screenshot::CopyBitmapToClipboard(m_window, full, false)) {
-        ShowModalMessage(L"Failed to copy image.", L"Long screenshot",
+        ShowModalMessage(S::IsChinese() ? L"复制图像失败。" : L"Failed to copy image.",
+        S::IsChinese() ? L"长截图" : L"Long screenshot",
             MB_OK | MB_ICONERROR);
         return;
     }
@@ -1601,8 +1646,9 @@ void LongShotSession::DoClose() {
     if (m_running) StopCapture(false);
     if (m_stitcher.Length() > 0) {
         const int r = ShowModalMessage(
-            L"Do you want to clear the current screenshot and exit?",
-            L"Long screenshot",
+            S::IsChinese() ? L"要清除当前截图并退出吗？"
+                           : L"Do you want to clear the current screenshot and exit?",
+            S::IsChinese() ? L"长截图" : L"Long screenshot",
             MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST | MB_DEFBUTTON2);
         if (r != IDOK) {
             // Keep residual image + export buttons so user can Save/Pin/Copy.
@@ -1920,9 +1966,9 @@ LRESULT CALLBACK LongShotSession::ProgressWndProc(HWND hwnd, UINT msg, WPARAM wP
     if (msg == WM_COMMAND && LOWORD(wParam) == 1002 && self) {
         // Cancel button.
         self->m_saveCancel = true;
-        SetWindowTextW(hwnd, L"Cancelling…");
+        SetWindowTextW(hwnd, S::IsChinese() ? L"正在取消…" : L"Cancelling…");
         if (HWND label = GetDlgItem(hwnd, 1001)) {
-            SetWindowTextW(label, L"Cancelling save…");
+            SetWindowTextW(label, S::IsChinese() ? L"正在取消保存…" : L"Cancelling save…");
         }
         if (HWND btn = GetDlgItem(hwnd, 1002)) {
             EnableWindow(btn, FALSE);
@@ -1932,7 +1978,7 @@ LRESULT CALLBACK LongShotSession::ProgressWndProc(HWND hwnd, UINT msg, WPARAM wP
     if (msg == WM_CLOSE && self) {
         // Treat [X] as cancel request (don't destroy until encode finishes).
         self->m_saveCancel = true;
-        SetWindowTextW(hwnd, L"Cancelling…");
+        SetWindowTextW(hwnd, S::IsChinese() ? L"正在取消…" : L"Cancelling…");
         return 0;
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
@@ -1943,7 +1989,9 @@ void LongShotSession::SetSaveProgressUi(int percent) {
     if (percent > 100) percent = 100;
     m_saveProgress = percent;
     if (!m_progressWnd || !IsWindow(m_progressWnd)) return;
-    const std::wstring text = std::format(L"Saving long screenshot… {}%", percent);
+    const std::wstring text = S::IsChinese()
+        ? std::format(L"正在保存长截图… {}%", percent)
+        : std::format(L"Saving long screenshot… {}%", percent);
     if (HWND label = GetDlgItem(m_progressWnd, 1001)) {
         SetWindowTextW(label, text.c_str());
     }
@@ -1983,7 +2031,7 @@ void LongShotSession::CreateProgressWindow() {
     m_progressWnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         L"ZenCrop.LongShotSaveProgress",
-        L"Saving long screenshot",
+        S::IsChinese() ? L"正在保存长截图" : L"Saving long screenshot",
         WS_POPUP | WS_BORDER | WS_CAPTION | WS_SYSMENU,
         x, y, progW, progH,
         m_window, nullptr, GetModuleHandleW(nullptr), this);
@@ -2004,7 +2052,8 @@ void LongShotSession::CreateProgressWindow() {
         DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI"));
 
-    HWND label = CreateWindowExW(0, L"STATIC", L"Saving long screenshot… 0%",
+    HWND label = CreateWindowExW(0, L"STATIC",
+        S::IsChinese() ? L"正在保存长截图… 0%" : L"Saving long screenshot… 0%",
         WS_CHILD | WS_VISIBLE | SS_LEFT,
         pad, pad, clientW - pad * 2, labelH,
         m_progressWnd, (HMENU)1001, GetModuleHandleW(nullptr), nullptr);
@@ -2024,7 +2073,8 @@ void LongShotSession::CreateProgressWindow() {
     }
 
     // Danger-styled cancel button.
-    m_progressCancelBtn = CreateWindowExW(0, L"BUTTON", L"Cancel",
+    m_progressCancelBtn = CreateWindowExW(0, L"BUTTON",
+        S::IsChinese() ? L"取消" : L"Cancel",
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
         clientW - pad - btnW,
         clientH - pad - btnH,

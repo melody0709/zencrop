@@ -1,15 +1,9 @@
 #pragma once
 #include <windows.h>
+#include <string_view>
+#include "core/Language.h"
 
 namespace S {
-
-void InitLanguage();
-void SetLanguage(bool chinese);
-bool IsChinese();
-
-// Whether the OS UI language is Chinese. Used to preview the "Auto" language choice
-// without deriving it from the current preview state.
-bool IsSystemChinese();
 
 const wchar_t* AppName();
 const wchar_t* TrayTip();
@@ -88,5 +82,11 @@ const wchar_t* OverlayAdjustHint();
 const wchar_t* OverlayOcrAdjustHint();
 
 const wchar_t* ThumbnailTitle();
+
+// I18N: 翻译语言与 OCR 路由的显示名（值 token 保持英文，显示文本随语言）。
+// 设置页、翻译结果窗口与 Provider 页共用同一份定义，避免多份文案漂移。
+const wchar_t* LanguageName(std::wstring_view id);
+const wchar_t* TargetLanguageName(std::wstring_view id);
+const wchar_t* OcrRouteName(std::wstring_view id);
 
 }

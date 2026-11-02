@@ -1,8 +1,11 @@
 #include "Strings.h"
 #include "Settings.h"
+#include <atomic>
 #include <windows.h>
 
-static bool g_chinese = false;
+// 语言标志会被工作线程（如模型下载）读取，而 UI 线程会在运行时写入；
+// 必须是原子量，否则构成 C++ 数据竞争。
+static std::atomic<bool> g_chinese{ false };
 
 static bool DetectChineseSystem() {
     LANGID langId = GetUserDefaultUILanguage();
@@ -135,5 +138,32 @@ const wchar_t* OverlayAdjustHint() { return g_chinese ? L"双击或按 Enter 确
 const wchar_t* OverlayOcrAdjustHint() { return g_chinese ? L"双击/Enter 确认 \x00B7 Shift+C 复制结果 \x00B7 ESC 取消 \x00B7 方向键微调 \x00B7 滚轮缩放" : L"Double-click/Enter to confirm \x00B7 Shift+C copy result \x00B7 ESC to cancel \x00B7 Arrow keys adjust \x00B7 Wheel resizes"; }
 
 const wchar_t* ThumbnailTitle() { return g_chinese ? L"缩略图" : L"Thumbnail"; }
+
+const wchar_t* LanguageName(std::wstring_view id) {
+    if (id == L"zh-Hans") return g_chinese ? L"简体中文" : L"Chinese (Simplified)";
+    if (id == L"en") return g_chinese ? L"英语" : L"English";
+    if (id == L"zh-Hant") return g_chinese ? L"繁体中文" : L"Chinese (Traditional)";
+    if (id == L"ja") return g_chinese ? L"日语" : L"Japanese";
+    if (id == L"ko") return g_chinese ? L"韩语" : L"Korean";
+    return g_chinese ? L"自动" : L"Auto";
+}
+
+const wchar_t* TargetLanguageName(std::wstring_view id) {
+    if (id == L"zh-Hans") return g_chinese ? L"简体中文" : L"Simplified Chinese";
+    if (id == L"en") return g_chinese ? L"英语" : L"English";
+    if (id == L"zh-Hant") return g_chinese ? L"繁体中文" : L"Traditional Chinese";
+    if (id == L"ja") return g_chinese ? L"日语" : L"Japanese";
+    if (id == L"ko") return g_chinese ? L"韩语" : L"Korean";
+    return g_chinese ? L"自动（中英互译）" : L"Auto: Chinese <-> English";
+}
+
+const wchar_t* OcrRouteName(std::wstring_view id) {
+    if (id == L"local") return g_chinese ? L"本地（Windows OCR）" : L"Local (Windows OCR)";
+    if (id == L"paddle_local") return g_chinese ? L"本地 PaddleOCR" : L"Local PaddleOCR";
+    if (id == L"paddle_local_doc") return g_chinese ? L"本地 PaddleOCR（文档解析）" : L"Local PaddleOCR (Document)";
+    if (id == L"ppocrv6_onnx") return g_chinese ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local";
+    if (id == L"paddle_cloud") return g_chinese ? L"PaddleOCR 云端" : L"Cloud PaddleOCR";
+    return g_chinese ? L"当前 OCR 设置" : L"Current OCR settings";
+}
 
 }

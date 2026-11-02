@@ -335,6 +335,10 @@ private:
     UINT LayoutDpi() const;
     void SetLayoutDpi(UINT dpi);
     void CreateControls(const TranslationRequest& request);
+    // I18N: 语言变化时重设窗口标题与静态按钮文案（不动状态相关文本）。
+    void RefreshLocalizedTexts();
+    // I18N: 按当前语言重建语言/OCR 路由菜单项（显示名随语言，值 token 不变）。
+    void RebuildLocalizedMenuModels();
     void UpdatePreviewSelectionState(
         PreviewSelectionHost host, bool hasSelection, uint64_t generation);
     void HandleStructuredSelectionPrepared(

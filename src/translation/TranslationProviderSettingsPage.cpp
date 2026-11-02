@@ -55,6 +55,17 @@ const wchar_t* TemperatureHint() {
                           : L"Temperature must be a number between 0 and 2.";
 }
 
+// I18N: ProviderKeyActionLabel() 是纯函数且被契约测试钉住英文返回值，
+// 语言映射只能发生在 UI 调用点，不能改那个函数。
+const wchar_t* ProviderKeyActionText(const wchar_t* pureLabel) {
+    if (!S::IsChinese() || !pureLabel) return pureLabel;
+    if (wcscmp(pureLabel, L"Hide") == 0) return L"隐藏";
+    if (wcscmp(pureLabel, L"Cancel") == 0) return L"取消";
+    if (wcscmp(pureLabel, L"Show") == 0) return L"显示";
+    if (wcscmp(pureLabel, L"Set") == 0) return L"设置";
+    return pureLabel;
+}
+
 // An id carrying a character a request URL cannot hold (a `?`/`#`, or any space or
 // control character -- including the full-width and non-breaking ones an IME or a
 // paste brings along) is refused at every door: the pool rejects it, the validator
@@ -907,10 +918,11 @@ void FillAuthMode(HWND page, const TranslationProviderProfile& profile) {
     HWND auth = GetDlgItem(page, IDC_PROVIDER_AUTH_MODE);
     SendMessageW(auth, CB_RESETCONTENT, 0, 0);
     const auto caps = GetCapabilities(profile);
+    const bool zhAuth = S::IsChinese();
     const struct AuthOption { const wchar_t* label; TranslationAuthMode mode; } options[] = {
-        {L"Bearer API key", TranslationAuthMode::BearerApiKey},
-        {L"API key", TranslationAuthMode::ApiKey},
-        {L"No authentication", TranslationAuthMode::None},
+        {zhAuth ? L"Bearer API key（持有者令牌）" : L"Bearer API key", TranslationAuthMode::BearerApiKey},
+        {zhAuth ? L"API key（仅密钥头）" : L"API key", TranslationAuthMode::ApiKey},
+        {zhAuth ? L"无认证" : L"No authentication", TranslationAuthMode::None},
     };
     for (const auto& option : options) {
         if (!caps.authModes.count(option.mode)) continue;
@@ -924,18 +936,19 @@ void FillReasoning(HWND page, const TranslationProviderProfile& profile) {
     HWND combo = GetDlgItem(page, IDC_PROVIDER_REASONING);
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
     const auto capabilities = GetCapabilities(profile);
+    const bool zhReasoning = S::IsChinese();
     const struct Option {
         const wchar_t* label;
         TranslationReasoningMode mode;
     } options[] = {
-        {L"Provider default", TranslationReasoningMode::ProviderDefault},
-        {L"Off", TranslationReasoningMode::Off},
-        {L"Minimal", TranslationReasoningMode::Minimal},
-        {L"Low", TranslationReasoningMode::Low},
-        {L"Medium", TranslationReasoningMode::Medium},
-        {L"High", TranslationReasoningMode::High},
-        {L"XHigh", TranslationReasoningMode::XHigh},
-        {L"Max", TranslationReasoningMode::Max},
+        {zhReasoning ? L"跟随 Provider 默认" : L"Provider default", TranslationReasoningMode::ProviderDefault},
+        {zhReasoning ? L"关闭" : L"Off", TranslationReasoningMode::Off},
+        {zhReasoning ? L"极低" : L"Minimal", TranslationReasoningMode::Minimal},
+        {zhReasoning ? L"低" : L"Low", TranslationReasoningMode::Low},
+        {zhReasoning ? L"中" : L"Medium", TranslationReasoningMode::Medium},
+        {zhReasoning ? L"高" : L"High", TranslationReasoningMode::High},
+        {zhReasoning ? L"极高" : L"XHigh", TranslationReasoningMode::XHigh},
+        {zhReasoning ? L"最大" : L"Max", TranslationReasoningMode::Max},
     };
     for (const auto& option : options) {
         if (!IsReasoningModeSupported(capabilities, option.mode)) continue;
@@ -1109,22 +1122,26 @@ void RenderProfile(HWND page, ProviderPageState& state) {
                 SetText(page, IDC_PROVIDER_KEY, L"");
             }
         }
+        const bool zhKey = S::IsChinese();
         SendMessageW(key, EM_SETCUEBANNER, TRUE,
             reinterpret_cast<LPARAM>(storedKey
                 ? L"\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022\u2022"
                 : (profile->authMode == TranslationAuthMode::None
-                    ? L"Not required" : L"Enter API key")));
+                    ? (zhKey ? L"无需填写" : L"Not required")
+                    : (zhKey ? L"请输入 API Key" : L"Enter API key"))));
     }
+    const bool zhStatus = S::IsChinese();
     SetText(page, IDC_PROVIDER_KEY_STATUS,
         profile->authMode == TranslationAuthMode::None
-            ? L"No API key required"
+            ? (zhStatus ? L"无需 API Key" : L"No API key required")
             : (state.credentialIntent == CredentialIntent::Clear
-                ? L"Clear pending"
+                ? (zhStatus ? L"待清除（Apply 后生效）" : L"Clear pending")
                 : (state.credentialIntent == CredentialIntent::Replace
-                    ? L"Replacement pending"
+                    ? (zhStatus ? L"待替换（Apply 后生效）" : L"Replacement pending")
                     : (state.keyRevealed
-                        ? L"Key visible temporarily"
-                        : (storedKey ? L"Stored securely" : L"Not configured")))));
+                        ? (zhStatus ? L"密钥已临时显示" : L"Key visible temporarily")
+                        : (storedKey ? (zhStatus ? L"已安全存储" : L"Stored securely")
+                                     : (zhStatus ? L"未配置" : L"Not configured"))))));
     SendMessageW(GetDlgItem(page, IDC_PROVIDER_CUSTOM_MODEL), BM_SETCHECK,
         profile->customModel ? BST_CHECKED : BST_UNCHECKED, 0);
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_CUSTOM_MODEL),
@@ -1146,14 +1163,18 @@ void RenderProfile(HWND page, ProviderPageState& state) {
             ? L" (Compatibility adapter)" : L" (Chat Completions)")
         : L"";
     SetText(page, IDC_PROVIDER_DATA_ROUTE,
-        L"Data destination: " + host + compatibility);
+        (S::IsChinese() ? L"数据请求地址：" : L"Data destination: ") + host +
+        (S::IsChinese() && compatibility == L" (Compatibility adapter)" ? L"（兼容适配器）"
+         : S::IsChinese() && compatibility == L" (Chat Completions)" ? L"（Chat Completions）"
+         : compatibility));
     // Every pending credential intent is cancellable and says so (see
     // ProviderKeyActionLabel in the page header): while a Clear was armed the
     // button still read "Show", so clicking it revealed the stored key and the
     // next Apply deleted the very key on screen. The status text below already
     // distinguished the three states; only the button did not.
     SetText(page, IDC_PROVIDER_KEY_ACTION,
-        ProviderKeyActionLabel(state.keyRevealed, state.credentialIntent, storedKey));
+        ProviderKeyActionText(
+            ProviderKeyActionLabel(state.keyRevealed, state.credentialIntent, storedKey)));
     const bool credentialAuth = TranslationAuthUsesCredential(profile->authMode);
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_KEY_ACTION), credentialAuth);
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_KEY_CLEAR), credentialAuth);
@@ -1515,16 +1536,17 @@ void FinishTest(HWND page, ProviderPageState& state) {
         std::lock_guard<std::mutex> lock(state.testMutex);
         result = state.testResult;
     }
+    const bool zhTest = S::IsChinese();
     SetProviderTestStatus(page, state,
-        result.success ? L"Connection succeeded" :
-            (result.error.empty() ? L"Connection failed" : result.error));
-    SetText(page, IDC_PROVIDER_TEST, L"Test connection");
+        result.success ? (zhTest ? L"连接成功" : L"Connection succeeded") :
+            (result.error.empty() ? (zhTest ? L"连接失败" : L"Connection failed") : result.error));
+    SetText(page, IDC_PROVIDER_TEST, zhTest ? L"测试连接" : L"Test connection");
     RefreshProviderActionButtons(page, state);
 }
 
 void CancelProviderTest(HWND page, ProviderPageState& state) {
     SetProviderTestStatus(page, state, L"");
-    SetText(page, IDC_PROVIDER_TEST, L"Test connection");
+    SetText(page, IDC_PROVIDER_TEST, S::IsChinese() ? L"测试连接" : L"Test connection");
     if (!state.testing && !state.testOperation) return;
     ++state.generation;
     KillTimer(page, kProviderTestPollTimer);
@@ -1764,7 +1786,8 @@ void FinishModelFetch(HWND page, ProviderPageState& state) {
         error = state.fetchError;
         listingComplete = state.fetchComplete;
     }
-    SetText(page, IDC_PROVIDER_FETCH_MODELS, L"Fetch available models");
+    SetText(page, IDC_PROVIDER_FETCH_MODELS,
+        S::IsChinese() ? L"获取可用模型" : L"Fetch available models");
     RefreshProviderActionButtons(page, state);
     auto* profile = CurrentProfile(page, state);
     if (!error.empty()) {
@@ -1843,7 +1866,8 @@ void CancelModelFetch(HWND page, ProviderPageState& state) {
         state.fetchError.clear();
         state.fetchComplete = false;
     }
-    SetText(page, IDC_PROVIDER_FETCH_MODELS, L"Fetch available models");
+    SetText(page, IDC_PROVIDER_FETCH_MODELS,
+        S::IsChinese() ? L"获取可用模型" : L"Fetch available models");
     RefreshProviderActionButtons(page, state);
 }
 
@@ -1962,8 +1986,9 @@ void BeginTest(HWND page, ProviderPageState& state) {
     }
     const uint64_t generation = ++state.generation;
     RefreshProviderActionButtons(page, state);
-    SetText(page, IDC_PROVIDER_TEST, L"Testing...");
-    SetProviderTestStatus(page, state, L"Testing connection...");
+    const bool zhTesting = S::IsChinese();
+    SetText(page, IDC_PROVIDER_TEST, zhTesting ? L"测试中..." : L"Testing...");
+    SetProviderTestStatus(page, state, zhTesting ? L"正在测试连接..." : L"Testing connection...");
     // The completion message is normally delivered immediately after the
     // worker callback. Keep a small UI-thread poll as a lossless fallback for
     // a transient PostMessage failure or a saturated message queue.
@@ -2128,8 +2153,21 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         SendDlgItemMessageW(page, IDC_PROVIDER_MODEL, CB_LIMITTEXT, kMaxTranslationModelLength, 0);
         EnsureProviderTestStatusToolTip(page, *state);
 
-        SetText(page, IDC_PROVIDER_ENABLED,
-            S::IsChinese() ? L"在翻译中启用" : L"Enable in Translate");
+        const bool zhUi = S::IsChinese();
+        SetText(page, IDC_PROVIDER_ENABLED, zhUi ? L"在翻译中启用" : L"Enable in Translate");
+        // I18N: 动作按钮随语言；技术字段名（Provider/Name/Base URL/API protocol/Auth/
+        // Model/Region/Reasoning/Temp/API key/Advanced JSON）按 §10.2 保留英文。
+        SetText(page, IDC_PROVIDER_ADD, zhUi ? L"添加" : L"Add");
+        SetText(page, IDC_PROVIDER_DUPLICATE, zhUi ? L"复制" : L"Copy");
+        SetText(page, IDC_PROVIDER_RESET, zhUi ? L"重置配置" : L"Reset profile");
+        SetText(page, IDC_PROVIDER_DELETE, zhUi ? L"删除" : L"Delete");
+        SetText(page, IDC_PROVIDER_TEST, zhUi ? L"测试连接" : L"Test connection");
+        SetText(page, IDC_PROVIDER_CUSTOM_MODEL, zhUi ? L"自定义模型" : L"Custom model");
+        SetText(page, IDC_PROVIDER_REMOVE_MODEL, zhUi ? L"移除" : L"Remove");
+        SetText(page, IDC_PROVIDER_MANAGE_MODELS, zhUi ? L"模型..." : L"Models...");
+        SetText(page, IDC_PROVIDER_RESTORE_MODELS, zhUi ? L"恢复默认" : L"Restore defaults");
+        SetText(page, IDC_PROVIDER_FETCH_MODELS, zhUi ? L"获取可用模型" : L"Fetch available models");
+        SetText(page, IDC_PROVIDER_KEY_CLEAR, zhUi ? L"清除" : L"Clear");
         FillProfiles(page, *state);
         RenderProfile(page, *state);
         PostMessageW(page, WM_APP_SETTINGS_SHEET_INIT_LAYOUT, 0, 0);
@@ -2264,9 +2302,13 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
             auto* current = CurrentProfile(page, *state);
             if (!current) return TRUE;
             if (!CanDeleteProviderProfile(state->pending, current->id)) {
+                const bool zhDelete = S::IsChinese();
                 MessageBoxW(page,
-                    L"Built-in provider profiles cannot be deleted.\n\n"
-                    L"Disable it, or use Add or Copy to create a removable profile.",
+                    zhDelete
+                        ? L"内置 Provider 配置不可删除。\n\n"
+                          L"可以改为停用它，或用 Add / Copy 创建一个可删除的配置。"
+                        : L"Built-in provider profiles cannot be deleted.\n\n"
+                          L"Disable it, or use Add or Copy to create a removable profile.",
                     L"Provider", MB_OK | MB_ICONINFORMATION);
                 return TRUE;
             }
@@ -2275,14 +2317,21 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
             // A built-in is only deletable when it is the redundant half of a pair, so
             // the wording says what actually happens: nothing else changes, and the
             // shipped entry comes back if the provider is ever left without one.
+            const bool zhDeleteConfirm = S::IsChinese();
             const int choice = MessageBoxW(page,
                 FindBuiltInProviderPreset(id)
-                    ? L"Delete this built-in profile?\n\n"
-                      L"Another profile already covers this provider. A built-in entry "
-                      L"is added back automatically if the provider is ever left "
-                      L"without one.\n\nChoose No to cancel."
-                    : L"Delete this custom profile and retain its securely stored API key?\n\n"
-                      L"Choose No to cancel.",
+                    ? (zhDeleteConfirm
+                        ? L"删除这个内置 Provider 配置？\n\n"
+                          L"已有其他配置覆盖该 Provider。若该 Provider 失去所有配置，"
+                          L"内置条目会自动加回。\n\n选择“否”取消。"
+                        : L"Delete this built-in profile?\n\n"
+                          L"Another profile already covers this provider. A built-in entry "
+                          L"is added back automatically if the provider is ever left "
+                          L"without one.\n\nChoose No to cancel.")
+                    : (zhDeleteConfirm
+                        ? L"删除这个自定义配置，但保留已安全存储的 API Key？\n\n选择“否”取消。"
+                        : L"Delete this custom profile and retain its securely stored API key?\n\n"
+                          L"Choose No to cancel."),
                 L"Provider", MB_YESNO | MB_ICONQUESTION);
             if (choice != IDYES) return TRUE;
             state->pending.providerProfiles.erase(
@@ -2407,16 +2456,20 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
                     state->revealedKey = std::move(storedKey);
                     SetKeyPasswordMode(page, false);
                     SetText(page, IDC_PROVIDER_KEY, state->revealedKey);
-                    SetText(page, IDC_PROVIDER_KEY_STATUS, L"Key visible temporarily");
-                    SetText(page, IDC_PROVIDER_KEY_ACTION, L"Hide");
+                    SetText(page, IDC_PROVIDER_KEY_STATUS,
+        S::IsChinese() ? L"密钥已临时显示" : L"Key visible temporarily");
+                    SetText(page, IDC_PROVIDER_KEY_ACTION,
+                        ProviderKeyActionText(L"Hide"));
                 } else {
                     state->credentialIntent = CredentialIntent::Replace;
                     ClearSensitiveString(state->pendingKey);
                     SetKeyPasswordMode(page, true);
                     SetText(page, IDC_PROVIDER_KEY, L"");
                     SetFocus(GetDlgItem(page, IDC_PROVIDER_KEY));
-                    SetText(page, IDC_PROVIDER_KEY_STATUS, L"Enter API key");
-                    SetText(page, IDC_PROVIDER_KEY_ACTION, L"Cancel");
+                    SetText(page, IDC_PROVIDER_KEY_STATUS,
+                        S::IsChinese() ? L"请输入 API Key" : L"Enter API key");
+                    SetText(page, IDC_PROVIDER_KEY_ACTION,
+                        ProviderKeyActionText(L"Cancel"));
                 }
             }
             PropSheet_Changed(GetParent(page), page);
@@ -2428,7 +2481,8 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
             ClearSensitiveString(state->pendingKey);
             SetKeyPasswordMode(page, true);
             SetText(page, IDC_PROVIDER_KEY, L"");
-            SetText(page, IDC_PROVIDER_KEY_STATUS, L"Clear pending");
+            SetText(page, IDC_PROVIDER_KEY_STATUS,
+        S::IsChinese() ? L"待清除（Apply 后生效）" : L"Clear pending");
             PropSheet_Changed(GetParent(page), page);
         } else if (control == IDC_PROVIDER_KEY && notification == EN_CHANGE) {
             std::wstring currentKey;
@@ -2439,20 +2493,25 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
                     state->credentialIntent = CredentialIntent::Replace;
                     state->pendingKey = std::move(currentKey);
                     SetKeyPasswordMode(page, true);
-                    SetText(page, IDC_PROVIDER_KEY_STATUS, L"Replacement pending");
-                    SetText(page, IDC_PROVIDER_KEY_ACTION, L"Cancel");
+                    SetText(page, IDC_PROVIDER_KEY_STATUS,
+        S::IsChinese() ? L"待替换（Apply 后生效）" : L"Replacement pending");
+                    SetText(page, IDC_PROVIDER_KEY_ACTION,
+                        ProviderKeyActionText(L"Cancel"));
                     PropSheet_Changed(GetParent(page), page);
                 }
             } else if (state->credentialIntent == CredentialIntent::Replace) {
                 ClearSensitiveString(state->pendingKey);
                 state->pendingKey = std::move(currentKey);
-                SetText(page, IDC_PROVIDER_KEY_STATUS, L"Replacement pending");
+                SetText(page, IDC_PROVIDER_KEY_STATUS,
+        S::IsChinese() ? L"待替换（Apply 后生效）" : L"Replacement pending");
                 PropSheet_Changed(GetParent(page), page);
             } else if (!currentKey.empty()) {
                 state->credentialIntent = CredentialIntent::Replace;
                 state->pendingKey = std::move(currentKey);
-                SetText(page, IDC_PROVIDER_KEY_STATUS, L"Replacement pending");
-                SetText(page, IDC_PROVIDER_KEY_ACTION, L"Cancel");
+                SetText(page, IDC_PROVIDER_KEY_STATUS,
+        S::IsChinese() ? L"待替换（Apply 后生效）" : L"Replacement pending");
+                SetText(page, IDC_PROVIDER_KEY_ACTION,
+                    ProviderKeyActionText(L"Cancel"));
                 PropSheet_Changed(GetParent(page), page);
             }
         } else if (control == IDC_PROVIDER_TEST && notification == BN_CLICKED) {

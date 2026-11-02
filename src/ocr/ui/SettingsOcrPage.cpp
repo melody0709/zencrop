@@ -126,11 +126,12 @@ void UpdateLayoutFamilyStatus(HWND dialog) {
     const std::wstring configured = GetLayoutFamilyFromCombo(
         GetDlgItem(dialog, IDC_LAYOUT_MODEL_FAMILY));
     const LayoutModelFamily resolved = ResolveLayoutModelFamily(configured, modelPath);
-    const wchar_t* text = L"Resolved: unknown (explicit legacy fallback)";
+    const bool zh = S::IsChinese();
+    const wchar_t* text = zh ? L"已解析：未知（显式旧版回退）" : L"Resolved: unknown (explicit legacy fallback)";
     if (resolved == LayoutModelFamily::PPDocLayoutV3) {
-        text = L"Resolved: PP-DocLayoutV3 (mask + auto polygon)";
+        text = zh ? L"已解析：PP-DocLayoutV3（掩码 + 自动多边形）" : L"Resolved: PP-DocLayoutV3 (mask + auto polygon)";
     } else if (resolved == LayoutModelFamily::PPDocLayoutV2) {
-        text = L"Resolved: PP-DocLayoutV2 (official rect mode)";
+        text = zh ? L"已解析：PP-DocLayoutV2（官方矩形模式）" : L"Resolved: PP-DocLayoutV2 (official rect mode)";
     }
     SetDlgItemTextW(dialog, IDC_LAYOUT_FAMILY_STATUS, text);
 }
@@ -156,6 +157,35 @@ INT_PTR CALLBACK OcrDocOptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lP
             SendDlgItemMessageW(hDlg, IDC_LAYOUT_FAMILY_STATUS, WM_SETFONT,
                 reinterpret_cast<WPARAM>(state->hintFont.get()), TRUE);
         }
+
+        // I18N: 文档解析选项对话框标题、标签与按钮。
+        const bool zhDoc = S::IsChinese();
+        SetWindowTextW(hDlg, zhDoc ? L"文档解析选项" : L"Document Options");
+        SetDlgItemTextW(hDlg, IDC_PADDLE_LOCAL_IMAGE_CROP, zhDoc
+            ? L"启用图像裁剪（保存图片/图表区域）"
+            : L"Enable Image Crop (Save image/chart regions)");
+        SetDlgItemTextW(hDlg, IDC_DOC_IGNORE_PAGE_DECORATIONS, zhDoc
+            ? L"忽略页眉/页脚/页码"
+            : L"Ignore headers/footers/page numbers");
+        SetDlgItemTextW(hDlg, IDC_DOC_KEEP_FOOTNOTES, zhDoc ? L"保留脚注" : L"Keep footnotes");
+        SetDlgItemTextW(hDlg, IDC_DOC_RECOGNIZE_CHARTS, zhDoc
+            ? L"使用 VLM 识别图表块"
+            : L"Recognize chart blocks with VLM");
+        SetDlgItemTextW(hDlg, IDC_DOC_RECOGNIZE_IMAGES, zhDoc ? L"OCR 图像块" : L"OCR image blocks");
+        SetDlgItemTextW(hDlg, IDC_DOC_RECOGNIZE_SEALS, zhDoc
+            ? L"使用 VLM 识别印章块"
+            : L"Recognize seal blocks with VLM");
+        SetDlgItemTextW(hDlg, IDC_DOC_USE_PHYSICAL_SORT, zhDoc
+            ? L"多栏版面强制物理 XY-Cut 排序"
+            : L"Force physical XY-Cut sorting for multi-column layout");
+        SetDlgItemTextW(hDlg, IDC_PADDLE_LOCAL_LAYOUT_LABEL,
+            zhDoc ? L"版面 ONNX 模型：" : L"Layout ONNX Model:");
+        SetDlgItemTextW(hDlg, IDC_LAYOUT_FAMILY_LABEL, zhDoc ? L"模型系列：" : L"Model Family:");
+        SetDlgItemTextW(hDlg, IDC_LAYOUT_THRESHOLD_LABEL, zhDoc ? L"版面阈值：" : L"Layout Threshold:");
+        SetDlgItemTextW(hDlg, IDC_DOC_GROUPING_LABEL, zhDoc ? L"块分组：" : L"Block Grouping:");
+        SetDlgItemTextW(hDlg, IDC_DOC_MAX_TOKENS_LABEL, zhDoc ? L"VLM 最大 Token 数：" : L"VLM Max Tokens:");
+        SetDlgItemTextW(hDlg, IDOK, zhDoc ? L"确定" : L"OK");
+        SetDlgItemTextW(hDlg, IDCANCEL, zhDoc ? L"取消" : L"Cancel");
 
         OcrSettings* pOcr = state->pending;
         if (!pOcr) return TRUE;
@@ -197,8 +227,10 @@ INT_PTR CALLBACK OcrDocOptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lP
             ofn.hwndOwner = hDlg;
             ofn.lpstrFile = path;
             ofn.nMaxFile = MAX_PATH;
-            ofn.lpstrFilter = L"ONNX Models (*.onnx)\0*.onnx\0All Files (*.*)\0*.*\0";
-            ofn.lpstrTitle = L"Select Layout ONNX Model";
+            ofn.lpstrFilter = S::IsChinese()
+                ? L"ONNX \u6A21\u578B (*.onnx)\0*.onnx\0\u6240\u6709\u6587\u4EF6 (*.*)\0*.*\0"
+                : L"ONNX Models (*.onnx)\0*.onnx\0All Files (*.*)\0*.*\0";
+            ofn.lpstrTitle = S::IsChinese() ? L"\u9009\u62E9\u7248\u9762 ONNX \u6A21\u578B" : L"Select Layout ONNX Model";
             ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
             if (GetOpenFileNameW(&ofn)) {
                 SetDlgItemTextW(hDlg, IDC_PADDLE_LOCAL_LAYOUT_DIR, path);
@@ -383,6 +415,29 @@ INT_PTR CALLBACK OcrPPOcrV6OptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARA
                 reinterpret_cast<WPARAM>(state->hintFont.get()), TRUE);
         }
 
+        // I18N: PP-OCRv6 高级选项对话框标题、标签、按钮与提示。
+        const bool zhPp = S::IsChinese();
+        SetWindowTextW(hDlg, zhPp ? L"PP-OCRv6 选项" : L"PP-OCRv6 Options");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_PRESET_LABEL, zhPp ? L"预设：" : L"Preset:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_PRESET_APPLY, zhPp ? L"应用" : L"Apply");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_ADV_LABEL,
+            zhPp ? L"检测与识别参数：" : L"Detection and Recognition Parameters:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_LIMIT_SIDE_LABEL, zhPp ? L"边长（px）：" : L"Side (px):");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_LIMIT_TYPE_LABEL, zhPp ? L"类型：" : L"Type:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_DET_THRESH_LABEL, zhPp ? L"像素阈值 %：" : L"Pixel thresh %:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_BOX_THRESH_LABEL, zhPp ? L"框置信度 %：" : L"Box conf %:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_UNCLIP_LABEL, zhPp ? L"裁剪扩展 %：" : L"Crop expand %:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_REC_SCORE_LABEL, zhPp ? L"最小文本得分 %：" : L"Min text score %:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_REC_BATCH_LABEL, zhPp ? L"识别批大小：" : L"Rec batch:");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_REC_BATCH_AUTO, zhPp ? L"（0 = 自动）" : L"(0 = Auto)");
+        SetDlgItemTextW(hDlg, IDC_PPOCRV6_HINT_LABEL, zhPp
+            ? L"Balanced=短边≥64 原生。Quality=短边≥320 轻微放大。Fast=长边≤1280 轻微缩小。"
+              L"同一模型（Variant 在主页面）。Official 3.7=参考值。"
+            : L"Balanced=min/64 native. Quality=min/320 mild upscale. Fast=max/1280 mild downscale. "
+              L"Same model (Variant on main page). Official 3.7=reference.");
+        SetDlgItemTextW(hDlg, IDOK, zhPp ? L"确定" : L"OK");
+        SetDlgItemTextW(hDlg, IDCANCEL, zhPp ? L"取消" : L"Cancel");
+
         auto* pOcr = state->pending;
         if (pOcr) {
             InitPPOcrAdvancedFields(hDlg, *pOcr);
@@ -453,13 +508,14 @@ INT_PTR CALLBACK OcrPPOcrV6OptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARA
 void PopulatePaddlePromptCombo(HWND hPage, const std::wstring& activePrompt) {
     HWND hPromptCombo = GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT);
     SendMessageW(hPromptCombo, CB_RESETCONTENT, 0, 0);
+    const bool zh = S::IsChinese();
     const wchar_t* promptLabels[] = {
-        L"OCR (Plain Text)",
-        L"Table Recognition (Markdown)",
-        L"Formula Recognition (LaTeX)",
-        L"Chart Recognition",
-        L"Seal Recognition",
-        L"Spotting"
+        zh ? L"OCR（纯文本）" : L"OCR (Plain Text)",
+        zh ? L"表格识别（Markdown）" : L"Table Recognition (Markdown)",
+        zh ? L"公式识别（LaTeX）" : L"Formula Recognition (LaTeX)",
+        zh ? L"图表识别" : L"Chart Recognition",
+        zh ? L"印章识别" : L"Seal Recognition",
+        zh ? L"文字定位" : L"Spotting"
     };
     const wchar_t* promptValues[] = {
         L"OCR:",
@@ -491,12 +547,34 @@ void PopulatePPOcrVariantCombo(HWND hPage, const std::wstring& variant) {
     SendMessageW(hCombo, CB_SETCURSEL, variant == L"medium" ? 1 : 0, 0);
 }
 
+// I18N: OCR 路由显示名。产品名保留，部署修饰词随语言。
+const wchar_t* OcrRouteDisplayLabel(int index, bool zh) {
+    switch (index) {
+    case 0: return zh ? L"本地（Windows OCR）" : L"Local (Windows OCR)";
+    case 1: return zh ? L"PaddleOCR 云端" : L"PaddleOCR Cloud";
+    case 2: return zh ? L"PaddleOCR-VL 1.6 本地" : L"PaddleOCR-VL 1.6 Local";
+    default: return zh ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local";
+    }
+}
+
+// I18N: OCR 语言显示名（值 token 不变）。
+const wchar_t* OcrLanguageDisplayLabel(int index, bool zh) {
+    switch (index) {
+    case 0: return zh ? L"所有已安装语言（多语言）" : L"All Installed Languages (Multi-lang)";
+    case 1: return zh ? L"简体中文" : L"Chinese (Simplified)";
+    case 2: return zh ? L"英语" : L"English";
+    case 3: return zh ? L"繁体中文" : L"Chinese (Traditional)";
+    case 4: return zh ? L"日语" : L"Japanese";
+    default: return zh ? L"韩语" : L"Korean";
+    }
+}
+
 void InitOcrAltRouteCombo(HWND hCombo, const std::wstring& route) {
     SendMessageW(hCombo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)L"Local (Windows OCR)");
-    SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)L"PaddleOCR Cloud");
-    SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)L"PaddleOCR-VL 1.6 Local");
-    SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)L"PP-OCRv6 Local");
+    const bool zh = S::IsChinese();
+    for (int i = 0; i < 4; ++i) {
+        SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)OcrRouteDisplayLabel(i, zh));
+    }
 
     std::wstring normalized = NormalizeOcrRoute(route);
     int sel = 2;
@@ -732,11 +810,11 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
 
         const OcrSettings& ocrInit = pOcr ? *pOcr : LoadOcrSettings();
 
+        const bool zhLabels = S::IsChinese();
         HWND hModeCombo = GetDlgItem(hPage, IDC_OCR_MODE);
-        SendMessageW(hModeCombo, CB_ADDSTRING, 0, (LPARAM)L"Local (Windows OCR)");
-        SendMessageW(hModeCombo, CB_ADDSTRING, 0, (LPARAM)L"PaddleOCR Cloud");
-        SendMessageW(hModeCombo, CB_ADDSTRING, 0, (LPARAM)L"PaddleOCR-VL 1.6 Local");
-        SendMessageW(hModeCombo, CB_ADDSTRING, 0, (LPARAM)L"PP-OCRv6 Local");
+        for (int i = 0; i < 4; ++i) {
+            SendMessageW(hModeCombo, CB_ADDSTRING, 0, (LPARAM)OcrRouteDisplayLabel(i, zhLabels));
+        }
 
         int modeSel = 0;
         if (ocrInit.mode == L"paddle_cloud") modeSel = 1;
@@ -745,12 +823,9 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         SendMessageW(hModeCombo, CB_SETCURSEL, modeSel, 0);
 
         HWND hLangCombo = GetDlgItem(hPage, IDC_OCR_LANGUAGE);
-        SendMessageW(hLangCombo, CB_ADDSTRING, 0, (LPARAM)L"All Installed Languages (Multi-lang)");
-        SendMessageW(hLangCombo, CB_ADDSTRING, 0, (LPARAM)L"Chinese (Simplified)");
-        SendMessageW(hLangCombo, CB_ADDSTRING, 0, (LPARAM)L"English");
-        SendMessageW(hLangCombo, CB_ADDSTRING, 0, (LPARAM)L"Chinese (Traditional)");
-        SendMessageW(hLangCombo, CB_ADDSTRING, 0, (LPARAM)L"Japanese");
-        SendMessageW(hLangCombo, CB_ADDSTRING, 0, (LPARAM)L"Korean");
+        for (int i = 0; i < 6; ++i) {
+            SendMessageW(hLangCombo, CB_ADDSTRING, 0, (LPARAM)OcrLanguageDisplayLabel(i, zhLabels));
+        }
 
         int langSel = 0;
         if (ocrInit.language == L"zh-Hans-CN") langSel = 1;
@@ -761,8 +836,29 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         SendMessageW(hLangCombo, CB_SETCURSEL, langSel, 0);
 
         HWND hCloudTaskCombo = GetDlgItem(hPage, IDC_PADDLE_TASK);
-        SendMessageW(hCloudTaskCombo, CB_ADDSTRING, 0, (LPARAM)L"Document Parsing (PaddleOCR-VL-1.6)");
+        SendMessageW(hCloudTaskCombo, CB_ADDSTRING, 0, (LPARAM)(zhLabels
+            ? L"文档解析（PaddleOCR-VL-1.6）"
+            : L"Document Parsing (PaddleOCR-VL-1.6)"));
         SendMessageW(hCloudTaskCombo, CB_SETCURSEL, 0, 0);
+
+        // I18N: 静态标签与动作按钮。技术字段名（API URL / Token / Timeout (s) / Model Dir /
+        // Prompt / Port / Idle / Alt Model / Variant / Threads）按 §10.2 保留英文。
+        SetDlgItemTextW(hPage, IDC_OCR_FONT_SIZE_LABEL, zhLabels ? L"字号：" : L"Font Size:");
+        SetDlgItemTextW(hPage, IDC_OCR_MODE_LABEL, zhLabels ? L"OCR 模式：" : L"OCR Mode:");
+        SetDlgItemTextW(hPage, IDC_OCR_LANGUAGE_LABEL, zhLabels ? L"语言：" : L"Language:");
+        SetDlgItemTextW(hPage, IDC_PADDLE_TASK_LABEL, zhLabels ? L"任务：" : L"Task:");
+        SetDlgItemTextW(hPage, IDC_OCR_RESULT_ON_TOP, zhLabels ? L"结果窗口置顶" : L"Results on top");
+        SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DIR_DOWNLOAD, zhLabels ? L"管理模型..." : L"Manage Models...");
+        SetDlgItemTextW(hPage, IDC_PADDLE_TEST, zhLabels ? L"测试连接" : L"Test Connection");
+        SetDlgItemTextW(hPage, IDC_PADDLE_CHART_RECOGNITION, zhLabels ? L"图表识别" : L"Chart recognition");
+        SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_TEST, zhLabels ? L"测试服务" : L"Test Server");
+        SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DOC, zhLabels
+            ? L"文档解析（版面 + VLM）"
+            : L"Document Parsing (Layout + VLM)");
+        SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DOC_OPTIONS, zhLabels ? L"选项..." : L"Options...");
+        SetDlgItemTextW(hPage, IDC_PPOCRV6_OPTIONS, L"PP-OCRv6...");
+        SetDlgItemTextW(hPage, IDC_OCR_HOTKEY_LABEL, zhLabels ? L"OCR：" : L"OCR:");
+        SetDlgItemTextW(hPage, IDC_OCR_ALT_HOTKEY_LABEL, zhLabels ? L"OCR 备用：" : L"OCR Alt:");
         CheckDlgButton(hPage, IDC_PADDLE_CHART_RECOGNITION,
             ocrInit.paddleCloudUseChartRecognition ? BST_CHECKED : BST_UNCHECKED);
 
@@ -890,13 +986,21 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
                 PropSheet_Changed(GetParent(hPage), hPage);
             }
 
+            const bool zhTest = S::IsChinese();
+            const wchar_t* testTitle = zhTest ? L"测试连接" : L"Test Connection";
             if (testUrl.empty() || testToken.empty()) {
-                MessageBoxW(hPage, L"Please enter API URL and Token first.", L"Test Connection", MB_OK | MB_ICONWARNING);
+                MessageBoxW(hPage,
+                    zhTest ? L"请先填写 API URL 和 Token。"
+                           : L"Please enter API URL and Token first.",
+                    testTitle, MB_OK | MB_ICONWARNING);
             } else if (!IsPaddleOcrJobsUrl(testUrl)) {
                 MessageBoxW(hPage,
-                    L"PaddleOCR Cloud now requires the official async jobs API URL:\n"
-                    L"https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
-                    L"Test Connection", MB_OK | MB_ICONWARNING);
+                    zhTest
+                        ? L"PaddleOCR 云端现在仅接受官方异步任务 API 地址：\n"
+                          L"https://paddleocr.aistudio-app.com/api/v2/ocr/jobs"
+                        : L"PaddleOCR Cloud now requires the official async jobs API URL:\n"
+                          L"https://paddleocr.aistudio-app.com/api/v2/ocr/jobs",
+                    testTitle, MB_OK | MB_ICONWARNING);
             } else {
                 SetCursor(LoadCursorW(nullptr, IDC_WAIT));
                 std::vector<std::wstring> headers;
@@ -906,19 +1010,19 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
                 SetCursor(LoadCursorW(nullptr, IDC_ARROW));
 
                 if (!res.error.empty()) {
-                    std::wstring msg = L"Connection failed:\n" + res.error;
-                    MessageBoxW(hPage, msg.c_str(), L"Test Connection", MB_OK | MB_ICONERROR);
+                    std::wstring msg = (zhTest ? L"连接失败：\n" : L"Connection failed:\n") + res.error;
+                    MessageBoxW(hPage, msg.c_str(), testTitle, MB_OK | MB_ICONERROR);
                 } else if (res.statusCode == 401 || res.statusCode == 403) {
                     const std::wstring msg = WideFormatHttpStatusRejected(res.statusCode);
-                    MessageBoxW(hPage, msg.c_str(), L"Test Connection", MB_OK | MB_ICONERROR);
+                    MessageBoxW(hPage, msg.c_str(), testTitle, MB_OK | MB_ICONERROR);
                 } else if (res.statusCode == 200 || res.statusCode == 404 || res.statusCode == 405) {
                     const std::wstring msg = WideFormatHttpJobsEndpointReachable(res.statusCode);
-                    MessageBoxW(hPage, msg.c_str(), L"Test Connection", MB_OK | MB_ICONINFORMATION);
+                    MessageBoxW(hPage, msg.c_str(), testTitle, MB_OK | MB_ICONINFORMATION);
                 } else {
                     std::wstring msg = WideFormatEndpointHttp(res.statusCode);
                     std::wstring body = Utf8Preview(res.body);
                     if (!body.empty()) msg += L"\n\n" + body;
-                    MessageBoxW(hPage, msg.c_str(), L"Test Connection", MB_OK | MB_ICONWARNING);
+                    MessageBoxW(hPage, msg.c_str(), testTitle, MB_OK | MB_ICONWARNING);
                 }
             }
             return TRUE;
@@ -952,7 +1056,8 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
             wchar_t curPath[MAX_PATH] = {};
             GetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DIR, curPath, MAX_PATH);
             std::wstring picked;
-            if (BrowseFolderForSettings(hPage, curPath, L"Select Model Directory", picked)) {
+            if (BrowseFolderForSettings(hPage, curPath,
+                    S::IsChinese() ? L"选择模型目录" : L"Select Model Directory", picked)) {
                 SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DIR, picked.c_str());
                 PropSheet_Changed(GetParent(hPage), hPage);
             }
@@ -1008,8 +1113,13 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         if (LOWORD(wParam) == IDC_PADDLE_LOCAL_TEST) {
             BOOL ok;
             int port = GetDlgItemInt(hPage, IDC_PADDLE_LOCAL_PORT, &ok, FALSE);
+            const bool zhServer = S::IsChinese();
+            const wchar_t* serverTitle = zhServer ? L"启动并测试服务" : L"Start & Test Server";
             if (!ok || port < 0 || port > 65535) {
-                MessageBoxW(hPage, L"Please enter a valid port number first. Use 0 for auto.", L"Start & Test Server", MB_OK | MB_ICONWARNING);
+                MessageBoxW(hPage,
+                    zhServer ? L"请先填写有效端口号。使用 0 表示自动。"
+                             : L"Please enter a valid port number first. Use 0 for auto.",
+                    serverTitle, MB_OK | MB_ICONWARNING);
             } else {
                 SetCursor(LoadCursorW(nullptr, IDC_WAIT));
                 if (LlamaServerManager::Instance().IsServerRunning()) {
@@ -1017,7 +1127,7 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
                     SetCursor(LoadCursorW(nullptr, IDC_ARROW));
                     const std::wstring msg = WideFormatServerRunningOnPort(
                         LlamaServerManager::Instance().GetPort());
-                    MessageBoxW(hPage, msg.c_str(), L"Start & Test Server", MB_OK | MB_ICONINFORMATION);
+                    MessageBoxW(hPage, msg.c_str(), serverTitle, MB_OK | MB_ICONINFORMATION);
                 } else {
                     bool started = LlamaServerManager::Instance().EnsureServerStarted();
                     SetCursor(LoadCursorW(nullptr, IDC_ARROW));
@@ -1025,19 +1135,23 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
                         LlamaServerManager::Instance().RefreshIdleShutdown();
                         const std::wstring msg = WideFormatServerStartedOnPort(
                             LlamaServerManager::Instance().GetPort());
-                        MessageBoxW(hPage, msg.c_str(), L"Start & Test Server", MB_OK | MB_ICONINFORMATION);
+                        MessageBoxW(hPage, msg.c_str(), serverTitle, MB_OK | MB_ICONINFORMATION);
                     } else {
                         std::wstring msg;
                         std::wstring exePath;
                         if (!LlamaServerManager::Instance().FindServerExe(exePath)) {
-                            msg = L"Could not find llama-server.exe.\n\n"
-                                L"Make sure the model directory in Settings\n"
-                                L"contains llama-server.exe and GGUF model files.";
+                            msg = zhServer
+                                ? L"未找到 llama-server.exe。\n\n"
+                                  L"请确认设置中的模型目录包含\n"
+                                  L"llama-server.exe 与 GGUF 模型文件。"
+                                : L"Could not find llama-server.exe.\n\n"
+                                  L"Make sure the model directory in Settings\n"
+                                  L"contains llama-server.exe and GGUF model files.";
                         } else {
                             msg = WideFormatServerStartFailedOnPort(port)
-                                + L"Check model directory and try again.";
+                                + (zhServer ? L"请检查模型目录后重试。" : L"Check model directory and try again.");
                         }
-                        MessageBoxW(hPage, msg.c_str(), L"Start & Test Server", MB_OK | MB_ICONERROR);
+                        MessageBoxW(hPage, msg.c_str(), serverTitle, MB_OK | MB_ICONERROR);
                     }
                 }
             }

@@ -67,6 +67,22 @@ int main() {
     Expect(DashboardSourceRailBatchTaskStatusLabel(BatchOcrTaskStatus::Failed, false) == L"Failed",
         "label en fail");
 
+    // I18N: 中文分支必须覆盖全部状态，且与英文分支不同（防止只写英文）。
+    const BatchOcrTaskStatus allStatuses[] = {
+        BatchOcrTaskStatus::Pending, BatchOcrTaskStatus::Recognizing,
+        BatchOcrTaskStatus::Writing, BatchOcrTaskStatus::Completed,
+        BatchOcrTaskStatus::Failed, BatchOcrTaskStatus::Canceled };
+    for (BatchOcrTaskStatus status : allStatuses) {
+        const std::wstring zhLabel = DashboardSourceRailBatchTaskStatusLabel(status, true);
+        const std::wstring enLabel = DashboardSourceRailBatchTaskStatusLabel(status, false);
+        Expect(!zhLabel.empty() && !enLabel.empty(), "label both languages non-empty");
+        Expect(zhLabel != enLabel, "label zh differs from en");
+    }
+    Expect(DashboardSourceRailBatchTaskStatusLabel(BatchOcrTaskStatus::Pending, true) == L"等待",
+        "label zh pending");
+    Expect(DashboardSourceRailBatchTaskStatusLabel(BatchOcrTaskStatus::Completed, true) == L"完成",
+        "label zh completed");
+
     DashboardBatchTaskItem img;
     img.job.baseName = L"alpha";
     img.job.sourcePath = L"C:\\docs\\alpha.png";

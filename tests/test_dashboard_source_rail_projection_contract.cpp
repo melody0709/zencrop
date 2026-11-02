@@ -23,6 +23,16 @@ int main() {
     Expect(DashboardProjectionTextEquals(L"AbC", L"abc"), "text eq");
     Expect(!DashboardProjectionTextEquals(L"", L"x"), "empty not eq");
 
+    // I18N: 全局活动摘要的中文分支（此前只有英文默认值被测到）。
+    DashboardRuntimeSnapshot canceling;
+    canceling.canceling = true;
+    const GlobalActivitySegments zhActivity = BuildGlobalActivitySegments(canceling, 0, true);
+    const GlobalActivitySegments enActivity = BuildGlobalActivitySegments(canceling, 0, false);
+    Expect(zhActivity.hasLive, "activity zh live");
+    Expect(zhActivity.wideText.find(L"正在取消") != std::wstring::npos, "activity zh canceling");
+    Expect(enActivity.wideText.find(L"Canceling") != std::wstring::npos, "activity en canceling");
+    Expect(zhActivity.wideText != enActivity.wideText, "activity zh differs from en");
+
     if (g_fail) return 1;
     std::cout << "ALL PASSED\n";
     return 0;

@@ -949,7 +949,7 @@ inline std::wstring DashboardFormatPdfPasswordPrompt(
         prompt += pdfName;
     }
     prompt += L"\nAttempt ";
-    // OWN-125: pure int labels (WideStringUtils).
+    // OWN-125: pure int labels (WideFormatIntLabel).
     prompt += WideFormatIntLabel(attemptNumber);
     prompt += L" of ";
     prompt += WideFormatIntLabel(maxAttempts);
@@ -1266,7 +1266,7 @@ inline GlobalActivitySegments BuildGlobalActivitySegments(
         compact.push_back(snapshot.summary);
         tips.push_back(snapshot.summary);
         if (snapshot.summary.find(L"Failed") != std::wstring::npos ||
-            snapshot.summary.find(L"失败") != std::wstring::npos ||
+            snapshot.summary.find(L"失败") != std::wstring::npos ||  // i18n-ignore: persisted status keyword
             snapshot.summary.find(L"✗") != std::wstring::npos) {
             out.hasErrorSummary = true;
         }

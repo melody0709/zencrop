@@ -1,5 +1,14 @@
 # Changelog
 
+## V3.4.0 (2026-10-31)
+
+- 双语适配补齐：设置（Screenshot / OCR 页面与四个 OCR 子对话框）、翻译（主页面、Providers / Prompts 管理页、Models 选择器）、OCR 工作台（Fit、块标签、OCR 模式显示名、PDF 密码框、PDF / Output 对话框）、截图（长截图工具条与全部确认框、截图编辑器、保存/复制/贴图提示、水印对话框、取色器对话框标题与 OK/Cancel）以及 WebView2 Markdown 预览的固定提示，全部具备 EN/ZH 两端。
+- 修复英文模式下仍显示中文的两处硬编码：悬浮取色器 `C: 复制颜色值` 与截图取色器对话框的“确认/取消”；同时修复中文模式下被 `LayoutControls()` 覆盖成 `Pause/Continue` 的队列按钮，并补齐 `RetryFailedBatchJobs()` 的文案刷新缺口。
+- 新增语言变更广播 `WM_APP_LANGUAGE_CHANGED` 与 `app::BroadcastLanguageChanged()`：主窗口为 `HWND_MESSAGE` 消息窗口，采用“显式投递主窗口 + 线程顶层窗口枚举补充”，托盘 tooltip、设置宿主与页面、工作台、翻译结果窗口与 WebView 固定文案随预览/Apply/回滚同步刷新；页面重建前先收集未提交编辑，避免丢改动。
+- WebView2 预览新增 `setLanguage` 通道与前端字典，固定文案随语言切换，Markdown 命令名/分组名与技术错误保持英文；语言在每次渲染前重新下发，避免 `setLanguage` 早于文档就绪时丢失。
+- 新增源码守卫 `scripts/check_i18n_literals.ps1`：同时识别裸 CJK、`\uXXXX` 与 `\xXXXX`，要求同处存在 `IsChinese`/`zh*`/`StageText`/映射函数等语言判定，支持 `i18n-ignore` 数据豁免；并新增中文分支断言（SourceRail 状态全枚举、全局活动摘要）。
+- 方案与待签收项：`.plan/feat/i18n-bilingual-adaptation-audit.md`。**未签收**：多 DPI、双屏、负坐标屏与真实键鼠序列下的手工验收矩阵尚未执行；自动化通过不等于实机签收。
+
 ## V3.3.1 (2026-10-19)
 
 - 划词翻译对已识别浏览器改走配套扩展 2.1.0 的 DOM 取词路径，扩展不可用时按原设置降级到模拟复制，不调用浏览器 UIA/MSAA。原生应用的 UIA 焦点查询限定在捕获的窗口子树内，坐标命中也使用有界子树查询，避免切换前台窗口时触及浏览器。

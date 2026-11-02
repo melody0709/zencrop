@@ -231,7 +231,7 @@ STYLE DS_SHELLFONT | WS_CHILD | WS_VISIBLE | WS_CAPTION
 CAPTION "Translation Providers"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT         "Provider:", -1, 10, 10, 48, 9
+    LTEXT         "Provider:", IDC_PROVIDER_PROFILE_LABEL, 10, 10, 48, 9
     COMBOBOX      IDC_PROVIDER_PROFILE, 60, 8, 134, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON    "Add", IDC_PROVIDER_ADD, 200, 8, 32, 13
     PUSHBUTTON    "Copy", IDC_PROVIDER_DUPLICATE, 236, 8, 32, 13
@@ -244,18 +244,18 @@ BEGIN
     // here. Both buttons end on the columns the rest of the page already uses: 232
     // (Add, Restore defaults) and 268 (Copy, Test connection, every full-width field),
     // with the same 4-DLU gaps, and the edit keeps the 11-DLU single-line height.
-    LTEXT         "Name:", -1, 10, 39, 48, 9
+    LTEXT         "Name:", IDC_PROVIDER_NAME_LABEL, 10, 39, 48, 9
     EDITTEXT      IDC_PROVIDER_NAME, 60, 37, 104, 11, ES_AUTOHSCROLL
     PUSHBUTTON    "Reset profile", IDC_PROVIDER_RESET, 168, 37, 64, 13
     PUSHBUTTON    "Delete", IDC_PROVIDER_DELETE, 236, 37, 32, 13
 
-    LTEXT         "Base URL:", -1, 10, 55, 48, 9
+    LTEXT         "Base URL:", IDC_PROVIDER_BASE_URL_LABEL, 10, 55, 48, 9
     EDITTEXT      IDC_PROVIDER_ENDPOINT, 60, 53, 208, 11, ES_AUTOHSCROLL
 
-    LTEXT         "API protocol:", -1, 10, 71, 48, 9
+    LTEXT         "API protocol:", IDC_PROVIDER_PROTOCOL_LABEL, 10, 71, 48, 9
     COMBOBOX      IDC_PROVIDER_PROTOCOL, 60, 69, 208, 90, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT         "Auth:", -1, 10, 87, 48, 9
+    LTEXT         "Auth:", IDC_PROVIDER_AUTH_LABEL, 10, 87, 48, 9
     COMBOBOX      IDC_PROVIDER_AUTH_MODE, 60, 85, 134, 90, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
     LTEXT         "Model:", IDC_PROVIDER_MODEL_LABEL, 10, 103, 48, 9
@@ -303,7 +303,7 @@ STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Models"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT         "Search:", -1, 8, 11, 28, 9
+    LTEXT         "Search:", IDC_MODEL_PICKER_SEARCH_LABEL, 8, 11, 28, 9
     EDITTEXT      IDC_MODEL_PICKER_SEARCH, 38, 9, 254, 12, ES_AUTOHSCROLL
     CONTROL       "", IDC_MODEL_PICKER_LIST, "SysListView32", LVS_REPORT | LVS_SINGLESEL | LVS_SHOWSELALWAYS | WS_BORDER | WS_TABSTOP, 8, 25, 284, 166
     LTEXT         "", IDC_MODEL_PICKER_HINT, 8, 196, 284, 10
@@ -321,20 +321,20 @@ STYLE DS_SHELLFONT | WS_CHILD | WS_VISIBLE | WS_CAPTION
 CAPTION "Translation Prompts"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT         "Prompt:", -1, 10, 10, 44, 9
+    LTEXT         "Prompt:", IDC_PROMPT_PROFILE_LABEL, 10, 10, 44, 9
     COMBOBOX      IDC_PROMPT_PROFILE, 56, 8, 114, 100, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
     PUSHBUTTON    "Add", IDC_PROMPT_ADD, 174, 8, 30, 13
     PUSHBUTTON    "Copy", IDC_PROMPT_COPY, 208, 8, 30, 13
     PUSHBUTTON    "Delete", IDC_PROMPT_DELETE, 242, 8, 30, 13
 
-    LTEXT         "Name:", -1, 10, 27, 44, 9
+    LTEXT         "Name:", IDC_PROMPT_NAME_LABEL, 10, 27, 44, 9
     EDITTEXT      IDC_PROMPT_NAME, 56, 25, 216, 11, ES_AUTOHSCROLL
 
-    LTEXT         "Style instruction:", -1, 10, 44, 90, 9
+    LTEXT         "Style instruction:", IDC_PROMPT_STYLE_LABEL, 10, 44, 90, 9
     PUSHBUTTON    "Reset", IDC_PROMPT_RESET, 232, 42, 40, 13
     EDITTEXT      IDC_PROMPT_STYLE, 10, 57, 262, 40, ES_MULTILINE | ES_AUTOVSCROLL | WS_VSCROLL
 
-    LTEXT         "Preview:", -1, 10, 103, 60, 9
+    LTEXT         "Preview:", IDC_PROMPT_PREVIEW_LABEL, 10, 103, 60, 9
     EDITTEXT      IDC_PROMPT_PREVIEW, 10, 115, 262, 94, ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL | WS_VSCROLL
 END
 
@@ -400,7 +400,7 @@ BEGIN
 
     LTEXT         "Rec batch:", IDC_PPOCRV6_REC_BATCH_LABEL, 10, 90, 58, 9
     EDITTEXT      IDC_PPOCRV6_REC_BATCH, 70, 88, 42, 11, ES_NUMBER
-    LTEXT         "(0 = Auto)", -1, 116, 90, 44, 9
+    LTEXT         "(0 = Auto)", IDC_PPOCRV6_REC_BATCH_AUTO, 116, 90, 44, 9
 
     LTEXT         "Balanced=min/64 native. Quality=min/320 mild upscale. Fast=max/1280 mild downscale. Same model (Variant on main page). Official 3.7=reference.", IDC_PPOCRV6_HINT_LABEL, 10, 108, 256, 32
 
@@ -413,13 +413,13 @@ STYLE DS_SHELLFONT | DS_MODALFRAME | WS_POPUP | WS_CAPTION | WS_SYSMENU
 CAPTION "Manage OCR Models"
 FONT 9, "Segoe UI"
 BEGIN
-    LTEXT         "Bundle:", -1, 10, 10, 42, 9
+    LTEXT         "Bundle:", IDC_MODEL_DOWNLOAD_BUNDLE_LABEL, 10, 10, 42, 9
     COMBOBOX      IDC_MODEL_DOWNLOAD_BUNDLE, 54, 8, 176, 120, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT         "Mirror:", -1, 10, 27, 42, 9
+    LTEXT         "Mirror:", IDC_MODEL_DOWNLOAD_MIRROR_LABEL, 10, 27, 42, 9
     COMBOBOX      IDC_MODEL_DOWNLOAD_MIRROR, 54, 25, 176, 60, CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
 
-    LTEXT         "Location:", -1, 10, 44, 42, 9
+    LTEXT         "Location:", IDC_MODEL_DOWNLOAD_LOCATION_LABEL, 10, 44, 42, 9
     EDITTEXT      IDC_MODEL_DOWNLOAD_LOCATION, 54, 42, 220, 11, ES_AUTOHSCROLL
     PUSHBUTTON    "...", IDC_MODEL_DOWNLOAD_BROWSE, 278, 42, 22, 13
 

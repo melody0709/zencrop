@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "screenshot/OverlayWindow.h"
+#include "core/Language.h"
 
 #include "screenshot/ToolbarIconRenderer.h"
 #include "screenshot/ScreenshotAnnotationGeometry.h"
@@ -97,7 +98,8 @@ static LRESULT CALLBACK WatermarkContentDialogProc(HWND hwnd, UINT msg, WPARAM w
         SendMessageW(state->edit, EM_SETLIMITTEXT, 4096, 0);
         WatermarkDialogSetFont(state->edit, state->font);
 
-        HWND label = CreateWindowExW(0, L"STATIC", L"Time:",
+        const bool zh = S::IsChinese();
+        HWND label = CreateWindowExW(0, L"STATIC", zh ? L"\u65F6\u95F4\uFF1A" : L"Time:",
             WS_CHILD | WS_VISIBLE,
             margin, rowY + WatermarkDialogScale(6, s), labelW, buttonH,
             hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
@@ -109,19 +111,19 @@ static LRESULT CALLBACK WatermarkContentDialogProc(HWND hwnd, UINT msg, WPARAM w
             comboW, WatermarkDialogScale(160, s),
             hwnd, (HMENU)(INT_PTR)kComboId, GetModuleHandleW(nullptr), nullptr);
         WatermarkDialogSetFont(state->combo, state->font);
-        SendMessageW(state->combo, CB_ADDSTRING, 0, (LPARAM)L"Insert time");
+        SendMessageW(state->combo, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u63D2\u5165\u65F6\u95F4" : L"Insert time"));
         SendMessageW(state->combo, CB_ADDSTRING, 0, (LPARAM)L"ISO 24h");
-        SendMessageW(state->combo, CB_ADDSTRING, 0, (LPARAM)L"Date");
-        SendMessageW(state->combo, CB_ADDSTRING, 0, (LPARAM)L"Time");
+        SendMessageW(state->combo, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u65E5\u671F" : L"Date"));
+        SendMessageW(state->combo, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u65F6\u95F4" : L"Time"));
         SendMessageW(state->combo, CB_SETCURSEL, 0, 0);
 
         int cancelX = client.right - margin - buttonW;
         int applyX = cancelX - WatermarkDialogScale(10, s) - buttonW;
-        HWND apply = CreateWindowExW(0, L"BUTTON", L"Apply",
+        HWND apply = CreateWindowExW(0, L"BUTTON", zh ? L"\u5E94\u7528" : L"Apply",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
             applyX, rowY, buttonW, buttonH,
             hwnd, (HMENU)(INT_PTR)IDOK, GetModuleHandleW(nullptr), nullptr);
-        HWND cancel = CreateWindowExW(0, L"BUTTON", L"Cancel",
+        HWND cancel = CreateWindowExW(0, L"BUTTON", zh ? L"\u53D6\u6D88" : L"Cancel",
             WS_CHILD | WS_VISIBLE | WS_TABSTOP,
             cancelX, rowY, buttonW, buttonH,
             hwnd, (HMENU)(INT_PTR)IDCANCEL, GetModuleHandleW(nullptr), nullptr);

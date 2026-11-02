@@ -2525,7 +2525,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 return 0;
             }
             if (m_state == OverlayState::Adjust && copiedColor) {
-                ShowToast(L"Color Copied");
+                ShowToast(S::IsChinese() ? L"\u5df2\u590d\u5236\u989c\u8272\u503c" : L"Color Copied");
             }
             UpdateOverlay();
             return 0;

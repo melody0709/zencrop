@@ -75,6 +75,16 @@ LRESULT CALLBACK OcrDashboardWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam,
 
 LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_APP_LANGUAGE_CHANGED: {
+        // I18N: 设置页预览/回滚与自身切换都经统一广播进入，幂等。
+        SyncDashboardOcrModeCombo();
+        RefreshAllTexts();
+        // WebView 固定文案随语言更新（命令名/分组名保持英文）。
+        if (m_previewHost) m_previewHost->SetLanguage(S::IsChinese());
+        if (m_translationPreviewHost) m_translationPreviewHost->SetLanguage(S::IsChinese());
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+    }
     case WM_NCHITTEST: {
         if (DashboardStateShowTitlebar(m_dashboardState)) break; // Let default handle for titlebar mode
         POINT pt;
@@ -1825,7 +1835,8 @@ LRESULT OcrDashboardWindow::ImageAreaMessageHandler(HWND hwnd, UINT msg, WPARAM 
                             copyFormat.SetLineAlignment(Gdiplus::StringAlignmentCenter);
                             graphics.FillRectangle(&copyBg, copyRect);
                             graphics.DrawRectangle(&copyBorder, copyRect);
-                            graphics.DrawString(L"Copy", -1, &labelFont, copyRect, &copyFormat, &copyText);
+                            graphics.DrawString(S::IsChinese() ? L"\u590D\u5236" : L"Copy",
+                                -1, &labelFont, copyRect, &copyFormat, &copyText);
                         }
                     }
                 }

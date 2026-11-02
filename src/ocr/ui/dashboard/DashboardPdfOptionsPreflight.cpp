@@ -150,7 +150,7 @@ bool DashboardCollectPdfImportPreflight(
                     break;
                 }
                 previousPasswordError = result.error.empty()
-                    ? L"Password was not accepted."
+                    ? (S::IsChinese() ? L"密码未被接受。" : L"Password was not accepted.")
                     : result.error;
             }
         }
@@ -162,10 +162,12 @@ bool DashboardCollectPdfImportPreflight(
         info.pages = result.pages;
 
         if (!inspected) {
-            std::wstring msg = L"Cannot import PDF: " + DashboardFileNameFromPath(pdf);
+            const bool zh = S::IsChinese();
+            std::wstring msg = (zh ? L"无法导入 PDF：" : L"Cannot import PDF: ") +
+                DashboardFileNameFromPath(pdf);
             msg += L"\n";
             if (result.requiresPassword) {
-                msg += L"Password was not accepted after 3 attempts.";
+                msg += zh ? L"连续 3 次密码未被接受。" : L"Password was not accepted after 3 attempts.";
                 if (!result.error.empty()) {
                     msg += L"\n";
                     msg += result.error;
@@ -173,7 +175,7 @@ bool DashboardCollectPdfImportPreflight(
             } else if (!result.error.empty()) {
                 msg += result.error;
             } else {
-                msg += L"PDF preflight failed.";
+                msg += zh ? L"PDF 预检失败。" : L"PDF preflight failed.";
             }
             MessageBoxW(owner, msg.c_str(), L"ZenCrop", MB_OK | MB_ICONWARNING);
             return false;
@@ -184,17 +186,20 @@ bool DashboardCollectPdfImportPreflight(
     }
 
     if (!pdfs.empty() && totalPageCount <= 0) {
-        MessageBoxW(owner, L"PDF preflight found no pages.", L"ZenCrop", MB_OK | MB_ICONWARNING);
+        MessageBoxW(owner,
+            S::IsChinese() ? L"PDF 预检没有找到任何页面。" : L"PDF preflight found no pages.",
+            L"ZenCrop", MB_OK | MB_ICONWARNING);
         return false;
     }
     return true;
 }
 
 std::wstring DashboardPdfFormatSelectedPageText(int selectedPageCount, int totalPageCount) {
-    if (selectedPageCount <= 0) return L"Selected pages: invalid range";
+    const bool zh = S::IsChinese();
+    if (selectedPageCount <= 0) return zh ? L"已选页：范围无效" : L"Selected pages: invalid range";
 
     // OWN-123: pure int labels (WideStringUtils).
-    std::wstring text = L"Selected pages: ";
+    std::wstring text = zh ? L"已选页：" : L"Selected pages: ";
     text += WideFormatIntLabel(selectedPageCount);
     if (totalPageCount > 0) {
         text += L" / ";
@@ -207,18 +212,20 @@ std::wstring DashboardPdfFormatOutputText(
     const std::wstring& outputRoot,
     const std::vector<PdfImportPreflightInfo>* preflight)
 {
-    if (outputRoot.empty()) return L"Output: not selected";
-    if (!preflight || preflight->empty()) return L"Output: " + outputRoot;
+    const bool zh = S::IsChinese();
+    const wchar_t* prefix = zh ? L"\u8F93\u51FA\uFF1A" : L"Output: ";
+    if (outputRoot.empty()) return zh ? L"\u8F93\u51FA\uFF1A\u672A\u9009\u62E9" : L"Output: not selected";
+    if (!preflight || preflight->empty()) return prefix + outputRoot;
 
     std::vector<std::wstring> folderNames = PreviewPdfOutputFolderNames(outputRoot, preflight);
     if (folderNames.empty()) return L"Output: " + outputRoot;
 
     if (folderNames.size() == 1) {
         // OWN-119: pure path join (WideStringUtils).
-        return L"Output: " + WideJoinPath(outputRoot, folderNames.front());
+        return prefix + WideJoinPath(outputRoot, folderNames.front());
     }
 
-    std::wstring text = L"Output: ";
+    std::wstring text = prefix;
     text += outputRoot;
     text += L"\\";
     text += folderNames[0];
@@ -230,7 +237,7 @@ std::wstring DashboardPdfFormatOutputText(
     text += L" (";
     // OWN-123: pure int labels (WideStringUtils).
     text += WideFormatIntLabel((int)folderNames.size());
-    text += L" folders)";
+    text += zh ? L" \u4E2A\u6587\u4EF6\u5939)" : L" folders)";
     return text;
 }
 
@@ -240,13 +247,15 @@ std::wstring DashboardPdfFormatOutputTreeText(
     PdfRenderImageFormat imageFormat,
     const OcrOutputArtifactOptions& artifactSource)
 {
+    const bool zh = S::IsChinese();
+    const wchar_t* treeHead = zh ? L"输出结构：\r\n" : L"Output tree:\r\n";
     if (outputRoot.empty()) {
-        return L"Output tree:\r\n  No output folder selected.";
+        return std::wstring(treeHead) + (zh ? L"  未选择输出文件夹。" : L"  No output folder selected.");
     }
 
     std::vector<std::wstring> folderNames = PreviewPdfOutputFolderNames(outputRoot, preflight);
     if (folderNames.empty()) {
-        return L"Output tree:\r\n  " + outputRoot;
+        return std::wstring(treeHead) + L"  " + outputRoot;
     }
 
     const OcrOutputArtifactOptions artifacts = NormalizeOcrOutputArtifactOptions(artifactSource);
@@ -261,35 +270,35 @@ std::wstring DashboardPdfFormatOutputTreeText(
     std::wstringstream ss;
     auto appendDerivedArtifacts = [&]() {
         if (artifacts.pdfThumbnailPolicy == PdfThumbnailPolicy::Never) {
-            ss << L"  thumbnail: disabled\r\n";
+            ss << (zh ? L"  缩略图：已禁用\r\n" : L"  thumbnail: disabled\r\n");
         } else {
             ss << L"  " << thumbnailName;
             if (artifacts.pdfThumbnailPolicy == PdfThumbnailPolicy::Auto) {
-                ss << L" (Auto; reuses Page 1 when possible)";
+                ss << (zh ? L"（自动；尽可能复用第 1 页）" : L" (Auto; reuses Page 1 when possible)");
             } else {
-                ss << L" (Always)";
+                ss << (zh ? L"（始终生成）" : L" (Always)");
             }
             ss << L"\r\n";
         }
         if (artifacts.writeLayoutPreview) {
             ss << L"  pages\\" << layoutName << L"\r\n";
         } else {
-            ss << L"  layout preview: disabled\r\n";
+            ss << (zh ? L"  版面预览：已禁用\r\n" : L"  layout preview: disabled\r\n");
         }
-        ss << L"  OCR embedded assets: ";
+        ss << (zh ? L"  OCR 内嵌资源：" : L"  OCR embedded assets: ");
         if (artifacts.embeddedAssetFormat == PdfRenderImageFormat::Auto) {
-            ss << L"Auto (preserve OCR semantic format)";
+            ss << (zh ? L"自动（保留 OCR 语义格式）" : L"Auto (preserve OCR semantic format)");
         } else {
             ss << PdfRenderImageFormatToString(artifacts.embeddedAssetFormat);
             if (artifacts.embeddedAssetFormat == PdfRenderImageFormat::Jpeg ||
                 artifacts.embeddedAssetFormat == PdfRenderImageFormat::WebP) {
-                ss << L" quality " << artifacts.embeddedAssetQuality;
+                ss << (zh ? L" 质量 " : L" quality ") << artifacts.embeddedAssetQuality;
             }
         }
         ss << L"\r\n";
     };
 
-    ss << L"Output tree:\r\n";
+    ss << treeHead;
     if (folderNames.size() == 1) {
         const std::wstring& folder = folderNames.front();
         std::wstring pageImageName = imageFormat == PdfRenderImageFormat::Auto
@@ -311,9 +320,9 @@ std::wstring DashboardPdfFormatOutputTreeText(
         ss << L"  " << folderNames[i] << L"\\\r\n";
     }
     if (folderNames.size() > shown) {
-        ss << L"  ... (" << folderNames.size() << L" PDF folders)\r\n";
+        ss << L"  ... (" << folderNames.size() << (zh ? L" 个 PDF 文件夹)\r\n" : L" PDF folders)\r\n");
     }
-    ss << L"Each PDF folder contains:\r\n";
+    ss << (zh ? L"每个 PDF 文件夹包含：\r\n" : L"Each PDF folder contains:\r\n");
     ss << L"  <pdf>.md / <pdf>.txt / <pdf>.content.json, manifest.json\r\n";
     ss << L"  pages\\page_0001.*, page_images\\page_0001";
     ss << (imageFormat == PdfRenderImageFormat::Auto ? L".<auto>" : PdfRenderImageFormatExtension(imageFormat));
@@ -346,9 +355,11 @@ bool DashboardPdfCountSelectedPages(
                 std::vector<int> pages;
                 std::wstring parseError;
                 if (!PageRange::Parse(effectiveRange, info.pageCount, pages, parseError)) {
-                    error = L"Invalid page range for " + DashboardFileNameFromPath(info.path) + L".";
+                    const bool zh = S::IsChinese();
+                    error = (zh ? L"页码范围无效：" : L"Invalid page range for ") +
+                        DashboardFileNameFromPath(info.path) + (zh ? L"。" : L".");
                     if (info.pageCount > 0) {
-                        error += L"\nPDF pages: ";
+                        error += zh ? L"\nPDF 页数：" : L"\nPDF pages: ";
                         // OWN-123: pure int labels (WideStringUtils).
                         error += WideFormatIntLabel(info.pageCount);
                     }
@@ -363,7 +374,7 @@ bool DashboardPdfCountSelectedPages(
         }
 
         if (selectedTotal <= 0) {
-            error = L"Page range selected no pages.";
+            error = S::IsChinese() ? L"页码范围未选中任何页面。" : L"Page range selected no pages.";
             return false;
         }
 
@@ -381,7 +392,7 @@ bool DashboardPdfCountSelectedPages(
     std::vector<int> pages;
     std::wstring parseError;
     if (!PageRange::Parse(effectiveRange, 1000000, pages, parseError)) {
-        error = L"Invalid page range.";
+        error = S::IsChinese() ? L"页码范围无效。" : L"Invalid page range.";
         if (!parseError.empty()) {
             error += L"\n";
             error += parseError;
@@ -538,7 +549,7 @@ std::wstring DashboardPdfFormatEstimateText(
     PdfImportEstimate estimate;
     std::wstring error;
     if (!EstimatePdfImport(pageRange, dpi, maxPixelEdge, maxMegapixels, preflight, estimate, error)) {
-        return L"Invalid page range";
+        return S::IsChinese() ? L"页码范围无效" : L"Invalid page range";
     }
 
     // OWN-114: pure megapixel estimate label (WideStringUtils).
@@ -553,17 +564,18 @@ std::wstring DashboardPdfFormatEstimateText(
     // intentionally below Estimate, so allowing an incidental long wrap here
     // would otherwise consume the output-tree/button area on normal DPI.
     // OWN-123: pure int labels (WideStringUtils).
+    const bool zh = S::IsChinese();
     std::wstring text = WideFormatIntLabel(estimate.selectedPages);
-    text += L" OCR request(s) · ";
+    text += zh ? L" 个 OCR 请求 · " : L" OCR request(s) · ";
     text += mpText;
-    text += L"\r\nMemory: ~";
+    text += zh ? L"\r\n内存：约" : L"\r\nMemory: ~";
     text += FormatMegabytes(estimate.rawBytes);
-    text += L" · Page: ";
+    text += zh ? L" · 页面：" : L" · Page: ";
     text += PdfRenderImageFormatToString(imageFormat);
-    text += L"\r\nOCR: ";
+    text += zh ? L"\r\nOCR：" : L"\r\nOCR: ";
     text += FormatDurationRange(minSeconds, maxSeconds);
     if (estimate.scaledDown) {
-        text += L" · some pages downsampled";
+        text += zh ? L" · 部分页面已降采样" : L" · some pages downsampled";
     }
     return text;
 }
@@ -583,7 +595,7 @@ bool DashboardValidatePdfOptions(
     };
 
     if (dpi < 72 || dpi > 600) {
-        warn(L"DPI must be between 72 and 600.");
+        warn(S::IsChinese() ? L"DPI 必须在 72 到 600 之间。" : L"DPI must be between 72 and 600.");
         return false;
     }
 
@@ -593,7 +605,9 @@ bool DashboardValidatePdfOptions(
     std::wstring error;
     int countedPages = 0;
     if (!DashboardPdfCountSelectedPages(effectiveRange, preflight, countedPages, error)) {
-        warn(error.empty() ? L"Invalid page range." : error.c_str());
+        warn(error.empty()
+            ? (S::IsChinese() ? L"页码范围无效。" : L"Invalid page range.")
+            : error.c_str());
         return false;
     }
     if (selectedPageCount) *selectedPageCount = countedPages;

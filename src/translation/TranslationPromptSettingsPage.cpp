@@ -51,9 +51,12 @@ void Fill(HWND h, State& s) {
     for (auto* p : s.ids) delete p;
     s.ids.clear();
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+    const bool zhBuiltin = S::IsChinese();
     const std::pair<const wchar_t*, const wchar_t*> builtins[] = {
-        {L"Accurate", L"builtin.accurate.v1"}, {L"Natural", L"builtin.natural.v1"},
-        {L"Concise", L"builtin.concise.v1"}, {L"Technical", L"builtin.technical.v1"},
+        {zhBuiltin ? L"准确" : L"Accurate", L"builtin.accurate.v1"},
+        {zhBuiltin ? L"自然" : L"Natural", L"builtin.natural.v1"},
+        {zhBuiltin ? L"简洁" : L"Concise", L"builtin.concise.v1"},
+        {zhBuiltin ? L"技术" : L"Technical", L"builtin.technical.v1"},
     };
     for (const auto& item : builtins) {
         int i = static_cast<int>(SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)item.first));
@@ -159,6 +162,12 @@ INT_PTR CALLBACK TranslationPromptSettingsPageProc(HWND h, UINT msg, WPARAM w, L
             s->pending = GetSharedSettings().translation;
         }
         s->baseline = s->pending;
+        // I18N: 动作按钮与静态标签（字段名 Prompt/Name/Style instruction/Preview 保留英文）。
+        const bool zhPage = S::IsChinese();
+        SetDlgItemTextW(h, IDC_PROMPT_ADD, zhPage ? L"添加" : L"Add");
+        SetDlgItemTextW(h, IDC_PROMPT_COPY, zhPage ? L"复制" : L"Copy");
+        SetDlgItemTextW(h, IDC_PROMPT_DELETE, zhPage ? L"删除" : L"Delete");
+        SetDlgItemTextW(h, IDC_PROMPT_RESET, zhPage ? L"重置" : L"Reset");
         SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)s); Fill(h, *s); Render(h, *s);
         PostMessageW(h, WM_APP_SETTINGS_SHEET_INIT_LAYOUT, 0, 0);
         return TRUE;
@@ -189,7 +198,10 @@ INT_PTR CALLBACK TranslationPromptSettingsPageProc(HWND h, UINT msg, WPARAM w, L
             PropSheet_Changed(GetParent(h), h);
         }
         else if (id == IDC_PROMPT_ADD && code == BN_CLICKED) {
-            TranslationPromptProfile p{NewId(), L"Custom prompt", L"Prefer faithful, fluent translation."};
+            TranslationPromptProfile p{
+                NewId(),
+                S::IsChinese() ? L"自定义提示词" : L"Custom prompt",
+                S::IsChinese() ? L"优先忠实、流畅的翻译。" : L"Prefer faithful, fluent translation."};
             s->pending.customPromptProfiles.push_back(p); s->pending.activePromptId = p.id;
             Fill(h, *s); Render(h, *s); PropSheet_Changed(GetParent(h), h);
         } else if (id == IDC_PROMPT_COPY && code == BN_CLICKED) {
@@ -224,8 +236,10 @@ INT_PTR CALLBACK TranslationPromptSettingsPageProc(HWND h, UINT msg, WPARAM w, L
                     it->name = saved->name;
                     it->styleInstruction = saved->styleInstruction;
                 } else {
-                    it->name = L"Custom prompt";
-                    it->styleInstruction = L"Prefer faithful, fluent translation.";
+                    it->name = S::IsChinese() ? L"自定义提示词" : L"Custom prompt";
+                    it->styleInstruction = S::IsChinese()
+                        ? L"优先忠实、流畅的翻译。"
+                        : L"Prefer faithful, fluent translation.";
                 }
                 Fill(h, *s); Render(h, *s); PropSheet_Changed(GetParent(h), h);
             }
@@ -255,7 +269,8 @@ INT_PTR CALLBACK TranslationPromptSettingsPageProc(HWND h, UINT msg, WPARAM w, L
                                          : L"Prompt style instructions are limited to 4096 characters.";
             }
             if (problem) {
-                MessageBoxW(h, problem, L"Prompt", MB_OK | MB_ICONWARNING);
+                MessageBoxW(h, problem, S::IsChinese() ? L"提示词" : L"Prompt",
+                    MB_OK | MB_ICONWARNING);
                 SetWindowLongPtrW(h, DWLP_MSGRESULT, PSNRET_INVALID_NOCHANGEPAGE);
                 return TRUE;
             }
@@ -263,7 +278,8 @@ INT_PTR CALLBACK TranslationPromptSettingsPageProc(HWND h, UINT msg, WPARAM w, L
         TranslationSettings merged;
         if (!CommitTranslationManagedSettings(s->baseline, s->pending,
                 TranslationManagedArea::Prompts, &merged, &error)) {
-            MessageBoxW(h, error.c_str(), L"Prompt", MB_OK | MB_ICONERROR);
+            MessageBoxW(h, error.c_str(), S::IsChinese() ? L"提示词" : L"Prompt",
+                MB_OK | MB_ICONERROR);
             SetWindowLongPtrW(h, DWLP_MSGRESULT, PSNRET_INVALID_NOCHANGEPAGE);
             return TRUE;
         }

@@ -23,6 +23,7 @@
 #include "BrowserCompanionBridge.h"
 #include "ScreenshotSession.h"
 #include "AppMessages.h"
+#include "core/LanguageBroadcast.h"
 #include "image/BitmapCodec.h"
 #include "screenshot/ScreenshotUtils.h"
 #include "selection/SelectionTranslationController.h"
@@ -516,6 +517,15 @@ static void AddTrayIcon(HWND hwnd) {
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
 
+static void UpdateTrayTip(HWND hwnd) {
+    NOTIFYICONDATAW nid = { sizeof(nid) };
+    nid.hWnd = hwnd;
+    nid.uID = kTrayIconId;
+    nid.uFlags = NIF_TIP;
+    wcscpy_s(nid.szTip, S::TrayTip());
+    Shell_NotifyIconW(NIM_MODIFY, &nid);
+}
+
 static void RemoveTrayIcon(HWND hwnd) {
     NOTIFYICONDATAW nid = { sizeof(nid) };
     nid.hWnd = hwnd;
@@ -537,8 +547,13 @@ LRESULT CALLBACK TaskbarObserverWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
 
 LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_APP_LANGUAGE_CHANGED:
+        // 幂等：重复投递只是再写一次 tooltip，不重建图标。
+        UpdateTrayTip(hwnd);
+        return 0;
     case WM_CREATE: {
         SetAppMainHwnd(hwnd);
+        app::SetLanguageBroadcastTarget(hwnd);
 
         AddTrayIcon(hwnd);
 

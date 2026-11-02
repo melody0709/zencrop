@@ -388,7 +388,9 @@
       if (!slashItems.length) {
         var empty = document.createElement("div");
         empty.className = "ocr-preview-slash-empty";
-        empty.textContent = "No matching command";
+        empty.textContent = document.documentElement.lang === "zh-CN"
+      ? "\u6CA1\u6709\u5339\u914D\u7684\u547D\u4EE4"
+      : "No matching command";
         slash.appendChild(empty);
       }
       host.appendChild(slash);

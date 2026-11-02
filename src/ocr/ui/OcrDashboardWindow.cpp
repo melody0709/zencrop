@@ -222,14 +222,20 @@ void PopulateOcrModeCombo(
 {
     if (!combo) return;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: Windows OCR" : L"Windows OCR"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: PaddleOCR Cloud" : L"PaddleOCR Cloud"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: PaddleOCR-VL 1.6 Local" : L"PaddleOCR-VL 1.6 Local"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(
-        includeDashboardPrefix ? L"OCR: PP-OCRv6 Local" : L"PP-OCRv6 Local"));
+    const bool zh = S::IsChinese();
+    // I18N: 产品名保留，部署修饰词随语言（§10.7）。
+    const wchar_t* modes[4] = {
+        zh ? L"本地（Windows OCR）" : L"Local (Windows OCR)",
+        zh ? L"PaddleOCR 云端" : L"PaddleOCR Cloud",
+        zh ? L"PaddleOCR-VL 1.6 本地" : L"PaddleOCR-VL 1.6 Local",
+        zh ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local",
+    };
+    for (const wchar_t* mode : modes) {
+        std::wstring label = includeDashboardPrefix
+            ? ((zh ? L"OCR：" : L"OCR: ") + std::wstring(mode))
+            : std::wstring(mode);
+        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    }
     SendMessageW(combo, CB_SETCURSEL, DashboardOcrModeToComboIndex(selectedMode), 0);
 }
 

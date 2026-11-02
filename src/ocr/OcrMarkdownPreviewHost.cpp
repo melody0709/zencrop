@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "OcrMarkdownPreviewHost.h"
+#include "core/Language.h"
 #include "OcrMarkdownPreviewProtocol.h"
 #include "WebAssetGuard.h"
 #include "web-assets/WebAssetsManifest.generated.h"
@@ -525,6 +526,8 @@ struct OcrMarkdownPreviewHost::Impl {
     bool suspendInFlight = false;
     uint64_t suspendSequence = 0;
     bool verticalScrollbarBoundaryHovered = false;
+    // I18N: 语言必须在宿主侧记住，webview 未就绪时下发会被丢弃。
+    bool languageChinese = false;
     double pendingZoomFactor = 1.0;
     int pendingTextFontSize = 14;
     int pendingRecordId = -1;
@@ -727,6 +730,13 @@ struct OcrMarkdownPreviewHost::Impl {
             return true;
         }
         return false;
+    }
+
+    void PostLanguage() {
+        if (!ready || !webview) return;
+        webview->PostWebMessageAsJson(languageChinese
+            ? L"{\"type\":\"setLanguage\",\"language\":\"zh\"}"
+            : L"{\"type\":\"setLanguage\",\"language\":\"en\"}");
     }
 
     void PostTextFontSize() {
@@ -1376,6 +1386,7 @@ struct OcrMarkdownPreviewHost::Impl {
         if (type == L"ready") {
             ready = true;
             failed = false;
+            PostLanguage();
             PostTextFontSize();
             const std::wstring renderTokenBeforeCallback = pendingRenderToken;
             if (callbacks.onReady) callbacks.onReady();
@@ -1703,6 +1714,13 @@ void OcrMarkdownPreviewHost::Destroy() {
     m_impl->Destroy();
 }
 
+void OcrMarkdownPreviewHost::SetLanguage(bool chinese) {
+    if (!m_impl) return;
+    // 记住状态：webview 尚未创建或尚未 ready 时下发会被丢弃，ready 后会补发。
+    m_impl->languageChinese = chinese;
+    m_impl->PostLanguage();
+}
+
 void OcrMarkdownPreviewHost::SetBounds(const RECT& bounds) {
     m_impl->SetBounds(bounds);
 }
@@ -1743,10 +1761,12 @@ void OcrMarkdownPreviewHost::SetLocalAssetRoot(const std::wstring& root) {
 }
 
 void OcrMarkdownPreviewHost::RenderMarkdown(int recordId, const std::wstring& markdown, bool compactLayout) {
+    SetLanguage(S::IsChinese());
     m_impl->RenderMarkdown(recordId, markdown, compactLayout);
 }
 
 void OcrMarkdownPreviewHost::RenderTransientMarkdown(int recordId, const std::wstring& markdown, bool compactLayout) {
+    SetLanguage(S::IsChinese());
     m_impl->RenderTransientMarkdown(recordId, markdown, compactLayout);
 }
 
@@ -1756,6 +1776,7 @@ void OcrMarkdownPreviewHost::RenderMarkdownBlocks(
     const std::vector<PreviewBlock>& blocks,
     const std::wstring& sourceMarkdown)
 {
+    SetLanguage(S::IsChinese());
     m_impl->RenderMarkdownBlocks(recordId, markdown, blocks, sourceMarkdown);
 }
 

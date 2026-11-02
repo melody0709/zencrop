@@ -2918,7 +2918,8 @@ void OcrDashboardWindow::RetryFailedBatchJobs() {
     m_batch.failedBatchJobs.clear();
     m_batch.failedPdfJobs.clear();
     m_batch.failedPdfPages.clear();
-    LayoutControls();
+    // I18N P0：本函数此前只调 LayoutControls()，暂停状态改为可双语后必须显式刷新按钮文案。
+    UpdateCloseCancelButtonText();
     UpdateRetryFailedButton();
 
     int queued = 0;

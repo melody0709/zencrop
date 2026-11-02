@@ -38,10 +38,9 @@ void OcrDashboardWindow::LayoutControls() {
     int retryFailedBtnW = showRetryFailed
         ? DashboardMeasureButtonWidth(m_retryFailedBtn, m_hUiFont, max(Scale(112), btnH), Scale(24))
         : 0;
+    // Pause/Resume 文案由 UpdateCloseCancelButtonText() 统一状态化刷新（I18N P0）；
+    // 本函数只测量当前文本宽度，不再隐式写入英文文案。
     bool showPauseBatch = m_pauseBatchBtn && HasActiveBatchWork();
-    if (m_pauseBatchBtn) {
-        SetWindowTextW(m_pauseBatchBtn, DashboardStateIsBatchPaused(m_dashboardState) ? L"Continue" : L"Pause");
-    }
     int pauseBatchBtnW = showPauseBatch
         ? DashboardMeasureButtonWidth(m_pauseBatchBtn, m_hUiFont, max(Scale(86), btnH), Scale(22))
         : 0;

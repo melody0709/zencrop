@@ -1,6 +1,7 @@
 #include "TranslationResultWindow.h"
 #include "TranslationProviderCatalog.h"
 
+#include "core/AppMessages.h"
 #include "core/ClipboardUtils.h"
 #include "core/Settings.h"
 #include "core/Strings.h"
@@ -1036,6 +1037,38 @@ void TranslationResultWindow::ApplyDarkWindowChrome() {
         &borderColor, sizeof(borderColor));
 }
 
+void TranslationResultWindow::RebuildLocalizedMenuModels() {
+    const bool zh = S::IsChinese();
+    sourceLanguages_.clear();
+    targetLanguages_.clear();
+    ocrRoutes_.clear();
+    AddLanguage(sourceLanguages_, zh ? L"\u81ea\u52a8\u68c0\u6d4b" : L"Auto detect", L"auto");
+    AddLanguage(sourceLanguages_, zh ? L"\u7b80\u4f53\u4e2d\u6587" : L"Simplified Chinese", L"zh-Hans");
+    AddLanguage(sourceLanguages_, L"English", L"en");
+    AddLanguage(sourceLanguages_, zh ? L"\u7e41\u9ad4\u4e2d\u6587" : L"Traditional Chinese", L"zh-Hant");
+    AddLanguage(sourceLanguages_, L"\u65e5\u672c\u8a9e", L"ja");
+    AddLanguage(sourceLanguages_, L"\ud55c\uad6d\uc5b4", L"ko");
+    AddLanguage(targetLanguages_, zh ? L"\u81ea\u52a8\uff08\u4e2d\u82f1\u4e92\u8bd1\uff09" : L"Auto (CN \u2194 EN)", L"auto");
+    AddLanguage(targetLanguages_, zh ? L"\u7b80\u4f53\u4e2d\u6587" : L"Simplified Chinese", L"zh-Hans");
+    AddLanguage(targetLanguages_, L"English", L"en");
+    AddLanguage(targetLanguages_, zh ? L"\u7e41\u9ad4\u4e2d\u6587" : L"Traditional Chinese", L"zh-Hant");
+    AddLanguage(targetLanguages_, L"\u65e5\u672c\u8a9e", L"ja");
+    AddLanguage(targetLanguages_, L"\ud55c\uad6d\uc5b4", L"ko");
+
+    if (sourceMode_ == TranslationSourceMode::OcrImage) {
+        // Mirrors Settings > OCR "Mode" (same wording, same order). The local
+        // PaddleOCR entry is the PaddleOCR-VL 1.6 document-parsing route; there
+        // is no separate image entry, so the window cannot silently drop the
+        // user into plain image OCR.
+        AddOcrRoute(zh ? L"\u5f53\u524d\u8bbe\u7f6e" : L"Current settings", L"current");
+        AddOcrRoute(zh ? L"\u672c\u5730\uff08Windows OCR\uff09" : L"Local (Windows OCR)", L"local");
+        AddOcrRoute(zh ? L"PaddleOCR \u4e91\u7aef" : L"PaddleOCR Cloud", L"paddle_cloud");
+        AddOcrRoute(zh ? L"PaddleOCR-VL 1.6 \u672c\u5730" : L"PaddleOCR-VL 1.6 Local",
+            L"paddle_local_doc");
+        AddOcrRoute(zh ? L"PP-OCRv6 \u672c\u5730" : L"PP-OCRv6 Local", L"ppocrv6_onnx");
+    }
+}
+
 void TranslationResultWindow::CreateControls(const TranslationRequest& request) {
     font_.reset(DefaultFont(LayoutDpi()));
     compactFont_.reset(CompactDefaultFont(LayoutDpi()));
@@ -1188,36 +1221,7 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
     SendMessageW(translationEdit_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
         MAKELPARAM(editMargin, editMargin));
 
-    AddLanguage(sourceLanguages_, S::IsChinese() ? L"\u81ea\u52a8\u68c0\u6d4b" : L"Auto detect", L"auto");
-    AddLanguage(sourceLanguages_, S::IsChinese() ? L"\u7b80\u4f53\u4e2d\u6587" : L"Simplified Chinese", L"zh-Hans");
-    AddLanguage(sourceLanguages_, L"English", L"en");
-    AddLanguage(sourceLanguages_, S::IsChinese() ? L"\u7e41\u9ad4\u4e2d\u6587" : L"Traditional Chinese", L"zh-Hant");
-    AddLanguage(sourceLanguages_, L"\u65e5\u672c\u8a9e", L"ja");
-    AddLanguage(sourceLanguages_, L"\ud55c\uad6d\uc5b4", L"ko");
-    AddLanguage(targetLanguages_, S::IsChinese()
-        ? L"\u81ea\u52a8\uff08\u4e2d\u82f1\u4e92\u8bd1\uff09" : L"Auto (CN \u2194 EN)", L"auto");
-    AddLanguage(targetLanguages_, S::IsChinese() ? L"\u7b80\u4f53\u4e2d\u6587" : L"Simplified Chinese", L"zh-Hans");
-    AddLanguage(targetLanguages_, L"English", L"en");
-    AddLanguage(targetLanguages_, S::IsChinese() ? L"\u7e41\u9ad4\u4e2d\u6587" : L"Traditional Chinese", L"zh-Hant");
-    AddLanguage(targetLanguages_, L"\u65e5\u672c\u8a9e", L"ja");
-    AddLanguage(targetLanguages_, L"\ud55c\uad6d\uc5b4", L"ko");
-
-    if (sourceMode_ == TranslationSourceMode::OcrImage) {
-        // Mirrors Settings > OCR "Mode" (same wording, same order). The local
-        // PaddleOCR entry is the PaddleOCR-VL 1.6 document-parsing route; there
-        // is no separate image entry, so the window cannot silently drop the
-        // user into plain image OCR.
-        AddOcrRoute(S::IsChinese() ? L"\u5f53\u524d\u8bbe\u7f6e" :
-            L"Current settings", L"current");
-        AddOcrRoute(S::IsChinese() ? L"\u672c\u5730\uff08Windows OCR\uff09" :
-            L"Local (Windows OCR)", L"local");
-        AddOcrRoute(S::IsChinese() ? L"PaddleOCR \u4e91\u7aef" :
-            L"PaddleOCR Cloud", L"paddle_cloud");
-        AddOcrRoute(S::IsChinese() ? L"PaddleOCR-VL 1.6 \u672c\u5730" :
-            L"PaddleOCR-VL 1.6 Local", L"paddle_local_doc");
-        AddOcrRoute(S::IsChinese() ? L"PP-OCRv6 \u672c\u5730" :
-            L"PP-OCRv6 Local", L"ppocrv6_onnx");
-    }
+    RebuildLocalizedMenuModels();
 
     const TranslationSettings providerSettings = LoadTranslationSettings();
     for (const auto& profile : providerSettings.providerProfiles) {
@@ -3648,8 +3652,71 @@ LRESULT CALLBACK TranslationResultWindow::WndProc(HWND hwnd, UINT msg, WPARAM wP
                 : DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+void TranslationResultWindow::RefreshLocalizedTexts() {
+    if (!window_) return;
+    const bool zh = S::IsChinese();
+    // 菜单项显示名在创建时按当时语言固化，必须按 token 重建并恢复当前选择，
+    // 否则重新打开语言/OCR 路由菜单仍是旧语言。
+    const std::wstring sourceToken =
+        (sourceLanguageIndex_ >= 0 && sourceLanguageIndex_ < static_cast<int>(sourceLanguages_.size()))
+            ? sourceLanguages_[sourceLanguageIndex_].value : std::wstring();
+    const std::wstring targetToken =
+        (targetLanguageIndex_ >= 0 && targetLanguageIndex_ < static_cast<int>(targetLanguages_.size()))
+            ? targetLanguages_[targetLanguageIndex_].value : std::wstring();
+    const std::wstring routeToken =
+        (ocrRouteIndex_ >= 0 && ocrRouteIndex_ < static_cast<int>(ocrRoutes_.size()))
+            ? ocrRoutes_[ocrRouteIndex_].value : std::wstring();
+    RebuildLocalizedMenuModels();
+    const auto restoreIndex = [](const std::vector<LanguageOption>& items, const std::wstring& value) {
+        for (size_t index = 0; index < items.size(); ++index) {
+            if (items[index].value == value) return static_cast<int>(index);
+        }
+        return -1;
+    };
+    const int sourceIndex = sourceToken.empty() ? -1 : restoreIndex(sourceLanguages_, sourceToken);
+    if (sourceIndex >= 0) {
+        sourceLanguageIndex_ = sourceIndex;
+        SetWindowTextW(sourceCombo_, sourceLanguages_[sourceIndex].label.c_str());
+    }
+    const int targetIndex = targetToken.empty() ? -1 : restoreIndex(targetLanguages_, targetToken);
+    if (targetIndex >= 0) {
+        targetLanguageIndex_ = targetIndex;
+        SetWindowTextW(targetCombo_, targetLanguages_[targetIndex].label.c_str());
+    }
+    const int routeIndex = routeToken.empty() ? -1 : restoreIndex(ocrRoutes_, routeToken);
+    if (routeIndex >= 0) {
+        ocrRouteIndex_ = routeIndex;
+        SetWindowTextW(engineLabel_, OcrRouteButtonLabel(ocrRoutes_[routeIndex].value).c_str());
+    }
+    SetWindowTextW(window_, sourceMode_ == TranslationSourceMode::SelectedText
+        ? (zh ? L"ZenCrop \u5212\u8bcd\u7ffb\u8bd1" : L"ZenCrop Selection Translate")
+        : (zh ? L"ZenCrop \u7ffb\u8bd1" : L"ZenCrop Translate"));
+    auto setText = [](HWND control, const wchar_t* text) {
+        if (control) SetWindowTextW(control, text);
+    };
+    setText(showSourceToggle_, zh ? L"\u539f\u6587" : L"Source");
+    setText(copySourceButton_, zh ? L"\u590d\u5236" : L"Copy");
+    setText(copyTranslationButton_, zh ? L"\u590d\u5236" : L"Copy");
+    setText(sourceEditorCancelButton_, zh ? L"\u53d6\u6d88" : L"Cancel");
+    setText(sourceEditorSaveButton_, zh ? L"\u4fdd\u5b58" : L"Save");
+    setText(recognizeButton_, zh ? L"\u91cd\u65b0\u8bc6\u522b" : L"Recognize again");
+    setText(retranslateButton_, zh ? L"\u91cd\u65b0\u7ffb\u8bd1" : L"Translate again");
+    setText(cancelButton_, zh ? L"\u53d6\u6d88" : L"Cancel");
+    // 文案取决于当前显示模式（预览/原文），不能无条件写成“原文”。
+    UpdateSourceModeButton();
+    setText(minimizeButton_, zh ? L"\u6700\u5c0f\u5316" : L"Minimize");
+    setText(closeButton_, zh ? L"\u5173\u95ed" : L"Close");
+    // 预览宿主不随按钮文案重绘，单独下发语言（命令名/分组名仍保持英文）。
+    if (sourcePreview_) sourcePreview_->SetLanguage(zh);
+    if (translationPreview_) translationPreview_->SetLanguage(zh);
+    InvalidateRect(window_, nullptr, TRUE);
+}
+
 LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
+    case WM_APP_LANGUAGE_CHANGED:
+        RefreshLocalizedTexts();
+        return 0;
     case kAsyncErrorMessage: {
         std::unique_ptr<AsyncErrorPayload> payload(
             reinterpret_cast<AsyncErrorPayload*>(lParam));

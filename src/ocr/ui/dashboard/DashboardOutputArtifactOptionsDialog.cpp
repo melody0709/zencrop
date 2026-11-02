@@ -150,42 +150,43 @@ DashboardOutputArtifactProfile DashboardOutputArtifactProfileFor(
 }
 
 std::wstring DashboardFormatOutputArtifactSummary(const OcrOutputArtifactOptions& source) {
+    const bool zh = S::IsChinese();
     const OcrOutputArtifactOptions options = NormalizeOcrOutputArtifactOptions(source);
-    const wchar_t* profile = L"Custom";
+    const wchar_t* profile = zh ? L"自定义" : L"Custom";
     switch (DashboardOutputArtifactProfileFor(options)) {
-    case DashboardOutputArtifactProfile::Compact: profile = L"Compact"; break;
-    case DashboardOutputArtifactProfile::Review: profile = L"Review"; break;
-    case DashboardOutputArtifactProfile::LosslessDebug: profile = L"Lossless"; break;
+    case DashboardOutputArtifactProfile::Compact: profile = zh ? L"紧凑" : L"Compact"; break;
+    case DashboardOutputArtifactProfile::Review: profile = zh ? L"审阅" : L"Review"; break;
+    case DashboardOutputArtifactProfile::LosslessDebug: profile = zh ? L"无损" : L"Lossless"; break;
     case DashboardOutputArtifactProfile::Custom: break;
     }
     std::wstring text = profile;
     switch (options.pdfThumbnailPolicy) {
     case PdfThumbnailPolicy::Never:
-        text += L" · no cover";
+        text += zh ? L" · 无封面" : L" · no cover";
         break;
     case PdfThumbnailPolicy::Always:
-        text += L" · cover on";
+        text += zh ? L" · 始终生成封面" : L" · cover on";
         break;
     case PdfThumbnailPolicy::Auto:
     default:
-        text += L" · auto cover";
+        text += zh ? L" · 自动封面" : L" · auto cover";
         break;
     }
     if (!options.writeLayoutPreview) {
-        text += L" · no layout";
+        text += zh ? L" · 无版面预览" : L" · no layout";
     } else {
         text += L" · ";
         text += PdfRenderImageFormatToString(options.layoutPreviewFormat);
-        text += L" layout";
+        text += zh ? L" 版面" : L" layout";
     }
-    text += L" | assets ";
+    text += zh ? L" | 资源 " : L" | assets ";
     if (options.embeddedAssetFormat == PdfRenderImageFormat::Auto) {
-        text += L"auto";
+        text += zh ? L"自动" : L"auto";
     } else {
         text += PdfRenderImageFormatToString(options.embeddedAssetFormat);
         if (options.embeddedAssetFormat == PdfRenderImageFormat::Jpeg ||
             options.embeddedAssetFormat == PdfRenderImageFormat::WebP) {
-            text += L" q";
+            text += zh ? L" 质量 " : L" q";
             // OWN-123: pure int labels (WideStringUtils).
             text += WideFormatIntLabel(options.embeddedAssetQuality);
         }
@@ -235,10 +236,13 @@ static PdfRenderImageFormat OutputArtifactFormatFromCombo(HWND combo) {
 static void PopulateEmbeddedAssetFormatCombo(HWND combo, PdfRenderImageFormat format) {
     if (!combo) return;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto (seal PNG, images JPEG)"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"WebP (convert)"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"JPEG (convert)"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"PNG (convert)"));
+    const bool zh = S::IsChinese();
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh
+        ? L"自动（印章用 PNG，图片用 JPEG）"
+        : L"Auto (seal PNG, images JPEG)"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"WebP（转换）" : L"WebP (convert)"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"JPEG（转换）" : L"JPEG (convert)"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"PNG（转换）" : L"PNG (convert)"));
     const PdfRenderImageFormat normalized = NormalizeOcrEmbeddedAssetImageFormat(format);
     const int selection = normalized == PdfRenderImageFormat::WebP ? 1 :
         normalized == PdfRenderImageFormat::Jpeg ? 2 :
@@ -257,9 +261,12 @@ static PdfRenderImageFormat EmbeddedAssetFormatFromCombo(HWND combo) {
 static void PopulateOutputArtifactThumbnailPolicyCombo(HWND combo, PdfThumbnailPolicy policy) {
     if (!combo) return;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Auto (reuse page image when possible)"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Always save cover"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Never save cover"));
+    const bool zh = S::IsChinese();
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh
+        ? L"自动（尽可能复用页面图片）"
+        : L"Auto (reuse page image when possible)"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"始终保存封面" : L"Always save cover"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"从不保存封面" : L"Never save cover"));
     const int selection = policy == PdfThumbnailPolicy::Always ? 1 :
         policy == PdfThumbnailPolicy::Never ? 2 : 0;
     SendMessageW(combo, CB_SETCURSEL, selection, 0);
@@ -275,10 +282,11 @@ static PdfThumbnailPolicy OutputArtifactThumbnailPolicyFromCombo(HWND combo) {
 static void PopulateOutputArtifactProfileCombo(HWND combo, DashboardOutputArtifactProfile profile) {
     if (!combo) return;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Compact (recommended)"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Review"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Lossless debug"));
-    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Custom"));
+    const bool zh = S::IsChinese();
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"紧凑（推荐）" : L"Compact (recommended)"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"审阅" : L"Review"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"无损调试" : L"Lossless debug"));
+    SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(zh ? L"自定义" : L"Custom"));
     SendMessageW(combo, CB_SETCURSEL, static_cast<int>(profile), 0);
 }
 
@@ -576,20 +584,21 @@ static LRESULT CALLBACK OutputArtifactOptionsDialogWndProc(HWND hwnd, UINT msg, 
             DashboardSetControlFont(control, state->font);
             return control;
         };
+        const bool zhOut = S::IsChinese();
         if (state->showOutputRoot) {
-            state->rootLabel = make(L"STATIC", L"Folder", 0, margin, y + 5, labelW, editH, 0);
+            state->rootLabel = make(L"STATIC", zhOut ? L"文件夹" : L"Folder", 0, margin, y + 5, labelW, editH, 0);
             state->rootEdit = make(L"EDIT", state->outputRoot ? state->outputRoot->c_str() : L"", ES_AUTOHSCROLL | WS_TABSTOP,
                 editX, y, rootEditW, editH, ID_OUTPUT_OPTIONS_ROOT);
-            state->rootBrowseBtn = make(L"BUTTON", L"Browse...", WS_TABSTOP,
+            state->rootBrowseBtn = make(L"BUTTON", zhOut ? L"浏览..." : L"Browse...", WS_TABSTOP,
                 editX + rootEditW + DashboardScaleDialogValue(8, state->dpi), y, DashboardScaleDialogValue(94, state->dpi), editH, ID_OUTPUT_OPTIONS_BROWSE);
             y += editH + DashboardScaleDialogValue(18, state->dpi);
         }
-        state->profileLabel = make(L"STATIC", L"Profile", 0, margin, y + 5, labelW, editH, 0);
+        state->profileLabel = make(L"STATIC", zhOut ? L"预设" : L"Profile", 0, margin, y + 5, labelW, editH, 0);
         state->profileCombo = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL,
             editX, y, fullFieldW, editH * 5, ID_OUTPUT_OPTIONS_PROFILE);
         y += editH + DashboardScaleDialogValue(18, state->dpi);
 
-        state->layoutCheck = make(L"BUTTON", L"Generate layout preview image", BS_AUTOCHECKBOX | WS_TABSTOP,
+        state->layoutCheck = make(L"BUTTON", zhOut ? L"生成版面预览图" : L"Generate layout preview image", BS_AUTOCHECKBOX | WS_TABSTOP,
             margin, y, DashboardScaleDialogValue(390, state->dpi), editH, ID_OUTPUT_OPTIONS_LAYOUT_ENABLED);
         y += editH + DashboardScaleDialogValue(6, state->dpi);
         state->layoutFormatLabel = make(L"STATIC", L"Format", 0, margin + DashboardScaleDialogValue(24, state->dpi), y + 5, DashboardScaleDialogValue(74, state->dpi), editH, 0);
@@ -600,7 +609,7 @@ static LRESULT CALLBACK OutputArtifactOptionsDialogWndProc(HWND hwnd, UINT msg, 
             editX + DashboardScaleDialogValue(214, state->dpi), y, DashboardScaleDialogValue(72, state->dpi), editH, ID_OUTPUT_OPTIONS_LAYOUT_QUALITY);
         y += editH + DashboardScaleDialogValue(18, state->dpi);
 
-        state->thumbnailPolicyLabel = make(L"STATIC", L"PDF cover", 0, margin, y + 5, labelW, editH, 0);
+        state->thumbnailPolicyLabel = make(L"STATIC", zhOut ? L"PDF 封面" : L"PDF cover", 0, margin, y + 5, labelW, editH, 0);
         state->thumbnailPolicyCombo = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL,
             editX, y, fullFieldW, editH * 4, ID_OUTPUT_OPTIONS_THUMB_POLICY);
         y += editH + DashboardScaleDialogValue(14, state->dpi);
@@ -614,7 +623,7 @@ static LRESULT CALLBACK OutputArtifactOptionsDialogWndProc(HWND hwnd, UINT msg, 
         state->thumbnailEdgeEdit = make(L"EDIT", L"", ES_NUMBER | ES_AUTOHSCROLL | WS_TABSTOP,
             editX + DashboardScaleDialogValue(382, state->dpi), y, DashboardScaleDialogValue(72, state->dpi), editH, ID_OUTPUT_OPTIONS_THUMB_EDGE);
         y += editH + DashboardScaleDialogValue(14, state->dpi);
-        state->embeddedAssetLabel = make(L"STATIC", L"OCR assets", 0,
+        state->embeddedAssetLabel = make(L"STATIC", zhOut ? L"OCR 资源" : L"OCR assets", 0,
             margin, y + 5, labelW, editH, 0);
         state->embeddedAssetFormatCombo = make(L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP | WS_VSCROLL,
             editX, y, DashboardScaleDialogValue(250, state->dpi), editH * 5, ID_OUTPUT_OPTIONS_ASSET_FORMAT);
@@ -625,7 +634,9 @@ static LRESULT CALLBACK OutputArtifactOptionsDialogWndProc(HWND hwnd, UINT msg, 
         y += editH + DashboardScaleDialogValue(18, state->dpi);
         state->hintText = make(
             L"STATIC",
-            L"Auto: seals use PNG; images/charts use JPEG.\r\nWebP, JPEG, and PNG convert generated OCR crops.",
+            zhOut
+                ? L"自动：印章用 PNG，图片/图表用 JPEG。\r\nWebP、JPEG 与 PNG 会转换生成的 OCR 裁剪图。"
+                : L"Auto: seals use PNG; images/charts use JPEG.\r\nWebP, JPEG, and PNG convert generated OCR crops.",
             SS_LEFT,
             margin,
             y,
@@ -633,10 +644,10 @@ static LRESULT CALLBACK OutputArtifactOptionsDialogWndProc(HWND hwnd, UINT msg, 
             DashboardScaleDialogValue(64, state->dpi),
             0);
         y += DashboardScaleDialogValue(64, state->dpi);
-        state->resetBtn = make(L"BUTTON", L"Restore compact", WS_TABSTOP, margin, y, DashboardScaleDialogValue(162, state->dpi), editH, ID_OUTPUT_OPTIONS_RESET);
-        state->saveBtn = make(L"BUTTON", L"Save", BS_DEFPUSHBUTTON | WS_TABSTOP,
+        state->resetBtn = make(L"BUTTON", zhOut ? L"恢复紧凑" : L"Restore compact", WS_TABSTOP, margin, y, DashboardScaleDialogValue(162, state->dpi), editH, ID_OUTPUT_OPTIONS_RESET);
+        state->saveBtn = make(L"BUTTON", zhOut ? L"保存" : L"Save", BS_DEFPUSHBUTTON | WS_TABSTOP,
             DashboardScaleDialogValue(436, state->dpi), y, DashboardScaleDialogValue(86, state->dpi), editH, ID_OUTPUT_OPTIONS_SAVE);
-        state->cancelBtn = make(L"BUTTON", L"Cancel", WS_TABSTOP,
+        state->cancelBtn = make(L"BUTTON", zhOut ? L"取消" : L"Cancel", WS_TABSTOP,
             DashboardScaleDialogValue(534, state->dpi), y, DashboardScaleDialogValue(86, state->dpi), editH, ID_OUTPUT_OPTIONS_CANCEL);
         SetOutputArtifactOptionsDialogControls(state, *state->options);
         UpdateOutputArtifactOptionsDialogEnablement(state);
@@ -758,7 +769,8 @@ static LRESULT CALLBACK OutputArtifactOptionsDialogWndProc(HWND hwnd, UINT msg, 
         }
         if (id == ID_OUTPUT_OPTIONS_BROWSE && state->showOutputRoot && state->outputRoot) {
             std::wstring selected;
-            if (DashboardSelectOcrOptionsOutputRoot(hwnd, DashboardGetWindowTextWide(state->rootEdit), L"Choose OCR output folder", selected)) {
+            if (DashboardSelectOcrOptionsOutputRoot(hwnd, DashboardGetWindowTextWide(state->rootEdit),
+                S::IsChinese() ? L"选择 OCR 输出文件夹" : L"Choose OCR output folder", selected)) {
                 SetWindowTextW(state->rootEdit, selected.c_str());
             }
             return 0;
@@ -847,7 +859,7 @@ bool DashboardShowOutputArtifactOptionsDialog(
     HWND dialog = CreateWindowExW(
         WS_EX_DLGMODALFRAME,
         kOutputArtifactOptionsDialogClass,
-        L"OCR Output Options",
+        S::IsChinese() ? L"OCR 输出选项" : L"OCR Output Options",
         style,
         CW_USEDEFAULT, CW_USEDEFAULT,
         dialogSize.cx, dialogSize.cy,

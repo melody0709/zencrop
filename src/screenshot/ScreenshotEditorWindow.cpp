@@ -1,4 +1,5 @@
 #include "ScreenshotEditorWindow.h"
+#include "core/Language.h"
 #include "ScreenshotTypes.h"
 #include "ScreenshotUtils.h"
 #include "core/Settings.h"
@@ -83,7 +84,7 @@ ScreenshotEditorWindow::ScreenshotEditorWindow(HBITMAP hBitmap, const RECT& sour
     m_window = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         ClassName,
-        L"ZenCrop Screenshot",
+        S::IsChinese() ? L"ZenCrop \u622A\u56FE" : L"ZenCrop Screenshot",
         WS_OVERLAPPEDWINDOW,
         x, y, windowW, windowH,
         nullptr, nullptr, GetModuleHandleW(nullptr), this);
@@ -113,12 +114,13 @@ void ScreenshotEditorWindow::CreateControls() {
         return button;
     };
 
-    m_btnCopy = createButton(L"Copy", IDC_EDITOR_COPY);
-    m_btnSave = createButton(L"Save...", IDC_EDITOR_SAVE);
-    m_btnQuickSave = createButton(L"Quick Save", IDC_EDITOR_QUICK_SAVE);
-    m_btnPin = createButton(L"Pin", IDC_EDITOR_PIN);
-    m_btnOcr = createButton(L"Copy OCR Text", IDC_EDITOR_OCR);
-    m_btnClose = createButton(L"Close", IDC_EDITOR_CLOSE);
+    const bool zhEditor = S::IsChinese();
+    m_btnCopy = createButton(zhEditor ? L"\u590D\u5236" : L"Copy", IDC_EDITOR_COPY);
+    m_btnSave = createButton(zhEditor ? L"\u4FDD\u5B58..." : L"Save...", IDC_EDITOR_SAVE);
+    m_btnQuickSave = createButton(zhEditor ? L"\u5FEB\u901F\u4FDD\u5B58" : L"Quick Save", IDC_EDITOR_QUICK_SAVE);
+    m_btnPin = createButton(zhEditor ? L"\u8D34\u56FE" : L"Pin", IDC_EDITOR_PIN);
+    m_btnOcr = createButton(zhEditor ? L"\u590D\u5236 OCR \u6587\u672C" : L"Copy OCR Text", IDC_EDITOR_OCR);
+    m_btnClose = createButton(zhEditor ? L"\u5173\u95ED" : L"Close", IDC_EDITOR_CLOSE);
     LayoutControls();
 }
 
@@ -170,9 +172,13 @@ void ScreenshotEditorWindow::Paint(HDC hdc) {
 
 void ScreenshotEditorWindow::CopyImage() {
     if (Screenshot::CopyBitmapToClipboard(m_window, m_bitmap)) {
-        MessageBoxW(m_window, L"Image copied to clipboard.", L"Screenshot", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(m_window,
+        S::IsChinese() ? L"图像已复制到剪贴板。" : L"Image copied to clipboard.",
+        S::IsChinese() ? L"截图" : L"Screenshot", MB_OK | MB_ICONINFORMATION);
     } else {
-        MessageBoxW(m_window, L"Failed to copy image.", L"Screenshot", MB_OK | MB_ICONERROR);
+        MessageBoxW(m_window,
+        S::IsChinese() ? L"复制图像失败。" : L"Failed to copy image.",
+        S::IsChinese() ? L"截图" : L"Screenshot", MB_OK | MB_ICONERROR);
     }
 }
 
@@ -193,14 +199,15 @@ void ScreenshotEditorWindow::SaveImageAs() {
     ofn.hwndOwner = m_window;
     ofn.lpstrFile = fileName;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter =
-        L"PNG Image (*.png)\0*.png\0"
-        L"JPEG Image (*.jpg)\0*.jpg\0"
-        L"Bitmap Image (*.bmp)\0*.bmp\0"
-        L"WebP Image (*.webp)\0*.webp\0"
-        L"AVIF Image (*.avif)\0*.avif\0";
+    ofn.lpstrFilter = S::IsChinese()
+        ? L"PNG \u56FE\u50CF (*.png)\0*.png\0JPEG \u56FE\u50CF (*.jpg)\0*.jpg\0"
+          L"BMP \u56FE\u50CF (*.bmp)\0*.bmp\0WebP \u56FE\u50CF (*.webp)\0*.webp\0"
+          L"AVIF \u56FE\u50CF (*.avif)\0*.avif\0"
+        : L"PNG Image (*.png)\0*.png\0JPEG Image (*.jpg)\0*.jpg\0"
+          L"Bitmap Image (*.bmp)\0*.bmp\0WebP Image (*.webp)\0*.webp\0"
+          L"AVIF Image (*.avif)\0*.avif\0";
     ofn.nFilterIndex = filterIndex;
-    ofn.lpstrTitle = L"Save Screenshot";
+    ofn.lpstrTitle = S::IsChinese() ? L"\u4FDD\u5B58\u622A\u56FE" : L"Save Screenshot";
     ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
 
     if (!GetSaveFileNameW(&ofn)) return;
@@ -219,8 +226,10 @@ void ScreenshotEditorWindow::SaveImageAs() {
         (selectedFormat == ScreenshotFormat::Jpeg || selectedFormat == ScreenshotFormat::Bmp) &&
         Screenshot::BitmapHasTransparentPixels(m_bitmap)) {
         if (MessageBoxW(m_window,
-            L"The selected format cannot preserve transparency. Continue saving anyway?",
-            L"Save Screenshot", MB_YESNO | MB_ICONWARNING) != IDYES) {
+            S::IsChinese()
+                ? L"所选格式无法保留透明度，仍要继续保存吗？"
+                : L"The selected format cannot preserve transparency. Continue saving anyway?",
+            S::IsChinese() ? L"保存截图" : L"Save Screenshot", MB_YESNO | MB_ICONWARNING) != IDYES) {
             return;
         }
     }
@@ -232,7 +241,8 @@ void ScreenshotEditorWindow::SaveImageAs() {
         saved = Screenshot::SaveBitmapToFile(m_bitmap, path, selectedFormat, settings.jpegQuality, &error);
     }
     if (!saved) {
-        MessageBoxW(m_window, error.c_str(), L"Save Screenshot", MB_OK | MB_ICONERROR);
+        MessageBoxW(m_window, error.c_str(), S::IsChinese() ? L"保存截图" : L"Save Screenshot",
+        MB_OK | MB_ICONERROR);
     }
 }
 
@@ -243,8 +253,11 @@ void ScreenshotEditorWindow::QuickSaveImage() {
         (settings.format == ScreenshotFormat::Jpeg || settings.format == ScreenshotFormat::Bmp) &&
         Screenshot::BitmapHasTransparentPixels(m_bitmap)) {
         if (MessageBoxW(m_window,
-            L"The selected format cannot preserve transparency. Continue saving anyway?",
-            L"Quick Save", MB_YESNO | MB_ICONWARNING) != IDYES) {
+            S::IsChinese()
+                ? L"所选格式无法保留透明度，仍要继续保存吗？"
+                : L"The selected format cannot preserve transparency. Continue saving anyway?",
+            S::IsChinese() ? L"快速保存" : L"Quick Save",
+            MB_YESNO | MB_ICONWARNING) != IDYES) {
             return;
         }
     }
@@ -256,17 +269,21 @@ void ScreenshotEditorWindow::QuickSaveImage() {
         saved = Screenshot::SaveBitmapToFile(m_bitmap, path, settings.format, settings.jpegQuality, &error);
     }
     if (saved) {
-        std::wstring msg = L"Saved to:\n" + path;
-        MessageBoxW(m_window, msg.c_str(), L"Quick Save", MB_OK | MB_ICONINFORMATION);
+        std::wstring msg = (S::IsChinese() ? L"已保存到：\n" : L"Saved to:\n") + path;
+        MessageBoxW(m_window, msg.c_str(), S::IsChinese() ? L"快速保存" : L"Quick Save",
+            MB_OK | MB_ICONINFORMATION);
     } else {
-        MessageBoxW(m_window, error.c_str(), L"Quick Save", MB_OK | MB_ICONERROR);
+        MessageBoxW(m_window, error.c_str(), S::IsChinese() ? L"快速保存" : L"Quick Save",
+        MB_OK | MB_ICONERROR);
     }
 }
 
 void ScreenshotEditorWindow::PinImage() {
     zencrop::ScopedHBITMAP copy(Screenshot::DuplicateBitmap(m_bitmap));
     if (!copy) {
-        MessageBoxW(m_window, L"Failed to create pinned image.", L"Pin", MB_OK | MB_ICONERROR);
+        MessageBoxW(m_window,
+        S::IsChinese() ? L"创建贴图失败。" : L"Failed to create pinned image.",
+        S::IsChinese() ? L"贴图" : L"Pin", MB_OK | MB_ICONERROR);
         return;
     }
 
@@ -280,7 +297,9 @@ void ScreenshotEditorWindow::StartCopyOcrText() {
 
     zencrop::ScopedHBITMAP copy(Screenshot::DuplicateBitmap(m_bitmap));
     if (!copy) {
-        MessageBoxW(m_window, L"Failed to prepare image for OCR.", L"Copy OCR Text", MB_OK | MB_ICONERROR);
+        MessageBoxW(m_window,
+        S::IsChinese() ? L"无法为 OCR 准备图像。" : L"Failed to prepare image for OCR.",
+        S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text", MB_OK | MB_ICONERROR);
         return;
     }
 
@@ -295,7 +314,9 @@ void ScreenshotEditorWindow::StartCopyOcrText() {
     if (!m_ocrEngine ||
         (!m_ocrEngine->IsAvailable() && resolvedEngineMode != L"ppocrv6_onnx")) {
         m_ocrEngine.reset();
-        MessageBoxW(m_window, L"OCR engine is not available.", L"Copy OCR Text", MB_OK | MB_ICONERROR);
+        MessageBoxW(m_window,
+        S::IsChinese() ? L"OCR 引擎不可用。" : L"OCR engine is not available.",
+        S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text", MB_OK | MB_ICONERROR);
         return;
     }
 
@@ -311,7 +332,8 @@ void ScreenshotEditorWindow::StartCopyOcrText() {
         copy.reset(rawBmp);
         if (!ok) {
             m_ocrEngine.reset();
-            MessageBoxW(m_window, rasterError.c_str(), L"Copy OCR Text", MB_OK | MB_ICONERROR);
+            MessageBoxW(m_window, rasterError.c_str(), S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text",
+        MB_OK | MB_ICONERROR);
             return;
         }
     }
@@ -337,21 +359,27 @@ void ScreenshotEditorWindow::CompleteCopyOcrText(OcrOutput* result) {
     // H7 硬约束：完成后 kill timer + 恢复按钮文字。
     KillTimer(m_window, TIMER_OCR_TICK);
     EnableWindow(m_btnOcr, TRUE);
-    SetWindowTextW(m_btnOcr, L"Copy OCR Text");
+    SetWindowTextW(m_btnOcr, S::IsChinese() ? L"\u590D\u5236 OCR \u6587\u672C" : L"Copy OCR Text");
     m_ocrEngine.reset();
 
     if (!result) return;
 
     if (result->success && !result->text.empty()) {
         if (Screenshot::CopyTextToClipboard(m_window, result->text)) {
-            MessageBoxW(m_window, L"OCR text copied to clipboard.", L"Copy OCR Text", MB_OK | MB_ICONINFORMATION);
+            MessageBoxW(m_window,
+        S::IsChinese() ? L"OCR 文本已复制到剪贴板。" : L"OCR text copied to clipboard.",
+        S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text", MB_OK | MB_ICONINFORMATION);
         } else {
-            MessageBoxW(m_window, L"OCR succeeded, but copying text failed.", L"Copy OCR Text", MB_OK | MB_ICONERROR);
+            MessageBoxW(m_window,
+        S::IsChinese() ? L"OCR 成功，但复制文本失败。" : L"OCR succeeded, but copying text failed.",
+        S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text", MB_OK | MB_ICONERROR);
         }
     } else if (!result->success) {
         MessageBoxW(m_window, result->error.c_str(), L"Copy OCR Text", MB_OK | MB_ICONERROR);
     } else {
-        MessageBoxW(m_window, L"No text recognized.", L"Copy OCR Text", MB_OK | MB_ICONINFORMATION);
+        MessageBoxW(m_window,
+        S::IsChinese() ? L"未识别到文本。" : L"No text recognized.",
+        S::IsChinese() ? L"复制 OCR 文本" : L"Copy OCR Text", MB_OK | MB_ICONINFORMATION);
     }
     delete result;
 }

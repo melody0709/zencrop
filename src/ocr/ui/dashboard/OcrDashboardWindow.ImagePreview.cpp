@@ -639,7 +639,9 @@ void OcrDashboardWindow::DrawImageControlStrip(Gdiplus::Graphics& graphics, int 
     }
     drawButton(3, L"-", curX, button);
     curX += button + gap;
-    drawButton(4, L"Fit", curX, Scale(44));
+    // 宽度必须与 HitTestImageControl 的 fit 矩形（Scale(44)）和下一按钮推进量一致，
+    // 否则会出现绘制/命中错位并与“+”“按钮重叠。
+    drawButton(4, S::IsChinese() ? L"\u9002\u5E94" : L"Fit", curX, Scale(44));
     curX += Scale(44) + gap;
     drawButton(5, L"+", curX, button);
 }
@@ -1125,7 +1127,8 @@ bool OcrDashboardWindow::EnsurePreviewHost() {
     callbacks.onRenderError = [this](int, const std::wstring& message) {
         DashboardStateSetPreviewAvailable(m_dashboardState, false);
         FallbackPreviewToSource(message.empty()
-            ? L"Markdown preview failed; showing Source"
+            ? (S::IsChinese() ? L"Markdown 预览失败，已切换为来源视图"
+                              : L"Markdown preview failed; showing Source")
             : message);
     };
     callbacks.onImageLoadError = [this](int, const std::wstring& src) {
@@ -1306,11 +1309,15 @@ bool OcrDashboardWindow::EnsureTranslationPreviewHost() {
         LayoutControls();
     };
     callbacks.onUnavailable = [this](const std::wstring& message) {
-        m_translationError = message.empty() ? L"Translation preview unavailable" : message;
+        m_translationError = message.empty()
+            ? (S::IsChinese() ? L"翻译预览不可用" : L"Translation preview unavailable")
+            : message;
         if (m_statusText) SetWindowTextW(m_statusText, m_translationError.c_str());
     };
     callbacks.onRenderError = [this](int, const std::wstring& message) {
-        m_translationError = message.empty() ? L"Translation preview failed" : message;
+        m_translationError = message.empty()
+            ? (S::IsChinese() ? L"翻译预览失败" : L"Translation preview failed")
+            : message;
         if (m_statusText) SetWindowTextW(m_statusText, m_translationError.c_str());
     };
     callbacks.onImageLoadError = [this](int, const std::wstring& src) {

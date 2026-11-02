@@ -81,6 +81,8 @@ public:
 
     bool Create(HWND parent, const RECT& bounds, Callbacks callbacks);
     void Destroy();
+    // I18N: 下发前端固定文案语言（不影响 Markdown 命令名/分组名）。
+    void SetLanguage(bool chinese);
     void SetBounds(const RECT& bounds);
     void SetZoomFactor(double zoomFactor);
     void SetTextFontSize(int fontSize);

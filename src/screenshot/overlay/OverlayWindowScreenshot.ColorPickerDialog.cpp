@@ -1,5 +1,6 @@
 #define WIN32_LEAN_AND_MEAN
 #include "screenshot/OverlayWindow.h"
+#include "core/Language.h"
 
 #include "core/WideFormatNumbers.h"
 #include "core/WideColorUtils.h"
@@ -606,8 +607,9 @@ static void ScreenshotColorPickerDrawContent(HWND hwnd, HDC hdc, ScreenshotColor
     ScreenshotColorPickerDrawSliderKnob(hdc, alphaX, (l.alpha.top + l.alpha.bottom) / 2, state->dpi);
 
     ScreenshotColorPickerFillRect(hdc, l.separator, RGB(55, 55, 60));
-    ScreenshotColorPickerDrawButton(hdc, l.ok, L"\x786e\x8ba4", true, state->dpi);
-    ScreenshotColorPickerDrawButton(hdc, l.cancel, L"\x53d6\x6d88", false, state->dpi);
+    const bool zh = S::IsChinese();
+    ScreenshotColorPickerDrawButton(hdc, l.ok, zh ? L"\x786e\x8ba4" : L"OK", true, state->dpi);
+    ScreenshotColorPickerDrawButton(hdc, l.cancel, zh ? L"\x53d6\x6d88" : L"Cancel", false, state->dpi);
 }
 
 static void ScreenshotColorPickerUpdateFromPoint(HWND hwnd, ScreenshotColorPickerDialogState* state, POINT pt, int part, bool syncFields) {
@@ -960,7 +962,7 @@ bool ShowScreenshotColorPickerDialog(HWND owner, COLORREF& color, int& alpha, in
 
     HWND dialog = CreateWindowExW(exStyle,
         kScreenshotColorPickerDialogClass,
-        L"\x9009\x62e9\x989c\x8272",
+        S::IsChinese() ? L"\u9009\u62E9\u989C\u8272" : L"Select Color",
         style,
         state.initialX, state.initialY, windowW, windowH,
         owner, nullptr, GetModuleHandleW(nullptr), &state);

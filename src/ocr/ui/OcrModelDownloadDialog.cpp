@@ -2,6 +2,7 @@
 #include "core/ResourceIds.h"
 #include "core/WideFormatNumbers.h"
 #include "core/GdiHandles.h"
+#include "core/Language.h"
 #include "core/Utils.h"
 
 #include "ocr/model_download/OcrModelDownloadCatalog.h"
@@ -125,7 +126,7 @@ bool BrowseForFolder(HWND dialog, const std::wstring& initial, std::wstring& pic
     DWORD options = 0;
     picker->GetOptions(&options);
     picker->SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM);
-    picker->SetTitle(L"Select Model Download Folder");
+    picker->SetTitle(S::IsChinese() ? L"选择模型下载文件夹" : L"Select Model Download Folder");
     if (!initial.empty()) {
         IShellItem* folder = nullptr;
         if (SUCCEEDED(SHCreateItemFromParsingName(
@@ -165,23 +166,31 @@ void UpdateSelectionStatus(HWND dialog)
     if (!state) return;
     const OcrModelBundleSpec* bundle = OcrModelDownloadFindBundle(SelectedBundle(dialog));
     if (!bundle) return;
+    const bool zh = S::IsChinese();
     SetDlgItemTextW(
         dialog, IDC_MODEL_DOWNLOAD_SIZE,
-        (L"Download: " + FormatBytes(OcrModelDownloadBundleBytes(*bundle)) +
-         L"  |  License: " + bundle->upstreamLicense).c_str());
+        ((zh ? L"下载大小：" : L"Download: ") + FormatBytes(OcrModelDownloadBundleBytes(*bundle)) +
+         (zh ? L"  |  许可证：" : L"  |  License: ") + bundle->upstreamLicense).c_str());
     const std::wstring root = ControlText(dialog, IDC_MODEL_DOWNLOAD_LOCATION);
     const bool installed = !root.empty() && state->service.BundleInstalled(bundle->id, root);
     SetDlgItemTextW(
         dialog, IDC_MODEL_DOWNLOAD_INSTALLED,
-        installed ? L"Status: Installed" : L"Status: Not installed or repair required");
+        installed ? (zh ? L"状态：已安装" : L"Status: Installed")
+                  : (zh ? L"状态：未安装或需要修复" : L"Status: Not installed or repair required"));
     SetDlgItemTextW(
         dialog, IDC_MODEL_DOWNLOAD_START,
-        installed ? L"Verify / Repair" : L"Download");
+        installed ? (zh ? L"校验 / 修复" : L"Verify / Repair") : (zh ? L"下载" : L"Download"));
 }
 
 std::wstring ErrorDetails(const OcrModelDownloadError& error)
 {
-    std::wstring details = error.technicalDetail;
+    // 状态行只显示按 category 映射的双语摘要，安装器给的 userMessage 放在详情里
+    // 作为技术兜底，避免这条具体信息在本地化后被整体丢弃。
+    std::wstring details = error.userMessage;
+    if (!error.technicalDetail.empty()) {
+        if (!details.empty()) details += L"\r\n";
+        details += error.technicalDetail;
+    }
     if (error.httpStatus != 0) {
         if (!details.empty()) details += L"\r\n";
         details += L"HTTP status: " + std::to_wstring(error.httpStatus);
@@ -195,6 +204,43 @@ std::wstring ErrorDetails(const OcrModelDownloadError& error)
         details += L"Artifact: " + error.artifactId;
     }
     return details;
+}
+
+std::wstring ModelDownloadFailureText(OcrModelDownloadErrorCategory category)
+{
+    const bool zh = S::IsChinese();
+    switch (category) {
+    case OcrModelDownloadErrorCategory::InvalidCatalog:
+        return zh ? L"模型目录配置无效，无法开始下载。" : L"The model catalogue is invalid, so the download cannot start.";
+    case OcrModelDownloadErrorCategory::TargetUnavailable:
+        return zh ? L"目标目录不可用，请检查路径与权限。" : L"The target folder is unavailable. Check the path and permissions.";
+    case OcrModelDownloadErrorCategory::DiskSpace:
+        return zh ? L"磁盘空间不足，无法完成下载。" : L"Not enough disk space to complete the download.";
+    case OcrModelDownloadErrorCategory::Network:
+        return zh ? L"网络错误，下载未能完成；可稍后重试。" : L"A network error stopped the download. Try again later.";
+    case OcrModelDownloadErrorCategory::HttpStatus:
+        return zh ? L"下载源返回了失败状态；详情见下方诊断。" : L"The download source returned a failure status. See the diagnostics below.";
+    case OcrModelDownloadErrorCategory::RedirectRejected:
+        return zh ? L"下载源要求跳转到不受信任的地址，已拒绝。" : L"The download source redirected to an untrusted host, so the request was rejected.";
+    case OcrModelDownloadErrorCategory::RangeRejected:
+        return zh ? L"下载源不支持断点续传，已停止。" : L"The download source rejected the resume range request.";
+    case OcrModelDownloadErrorCategory::TruncatedResponse:
+        return zh ? L"下载数据不完整，已停止。" : L"The response ended early, so the download is incomplete.";
+    case OcrModelDownloadErrorCategory::Integrity:
+        return zh ? L"文件校验失败，请重试或更换下载镜像。" : L"File verification failed. Retry or switch the mirror.";
+    case OcrModelDownloadErrorCategory::Archive:
+        return zh ? L"模型压缩包无法解压。" : L"The model archive could not be extracted.";
+    case OcrModelDownloadErrorCategory::Publish:
+        return zh ? L"无法写入模型目录，请检查权限。" : L"The model folder could not be written. Check permissions.";
+    case OcrModelDownloadErrorCategory::ModelInUse:
+        return zh ? L"模型正在被运行中的服务占用，请先停止服务。" : L"The model is in use by a running server. Stop the server first.";
+    case OcrModelDownloadErrorCategory::Cancelled:
+        return zh ? L"下载已取消。" : L"The download was cancelled.";
+    case OcrModelDownloadErrorCategory::InternalError:
+        return zh ? L"发生内部错误，详情见下方诊断。" : L"An internal error occurred. See the diagnostics below.";
+    default:
+        return zh ? L"下载失败。" : L"The download failed.";
+    }
 }
 
 void RefreshProgress(HWND dialog)
@@ -222,11 +268,14 @@ void RefreshProgress(HWND dialog)
     }
     SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_STATUS, status.c_str());
 
+    const bool zhProgress = S::IsChinese();
     if (snapshot.state == OcrModelDownloadState::Failed) {
+        const std::wstring failure = ModelDownloadFailureText(snapshot.error.category);
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_STATUS, failure.c_str());
         SetDlgItemTextW(
             dialog, IDC_MODEL_DOWNLOAD_DETAILS,
             ErrorDetails(snapshot.error).c_str());
-        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_START, L"Retry");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_START, zhProgress ? L"重试" : L"Retry");
     } else if (snapshot.state == OcrModelDownloadState::Completed) {
         if (!state->completionCaptured) {
             MergeInstallResult(state->accumulatedResult, snapshot.installResult);
@@ -235,13 +284,17 @@ void RefreshProgress(HWND dialog)
         }
         SetDlgItemTextW(
             dialog, IDC_MODEL_DOWNLOAD_DETAILS,
-            L"The bundle is ready. You can install another bundle or close this dialog.");
+            zhProgress
+                ? L"模型包已就绪。你可以安装其他模型包，或关闭此对话框。"
+                : L"The bundle is ready. You can install another bundle or close this dialog.");
         UpdateSelectionStatus(dialog);
     } else if (snapshot.state == OcrModelDownloadState::Cancelled) {
         SetDlgItemTextW(
             dialog, IDC_MODEL_DOWNLOAD_DETAILS,
-            L"Partial data is preserved and will be resumed next time.");
-        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_START, L"Resume");
+            zhProgress
+                ? L"已保留部分数据，下次将继续下载。"
+                : L"Partial data is preserved and will be resumed next time.");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_START, zhProgress ? L"继续" : L"Resume");
     }
 
     if (!active && state->closeWhenStopped) {
@@ -259,10 +312,13 @@ void RequestClose(HWND dialog)
     }
     const OcrModelDownloadSnapshot snapshot = state->service.Snapshot();
     if (OcrModelDownloadStateIsActive(snapshot.state)) {
+        const bool zhClose = S::IsChinese();
         if (MessageBoxW(
                 dialog,
-                L"Pause the current download and close? Partial data will be kept for resume.",
-                L"Manage OCR Models",
+                zhClose
+                    ? L"暂停当前下载并关闭？已下载的部分数据会保留，便于下次继续。"
+                    : L"Pause the current download and close? Partial data will be kept for resume.",
+                zhClose ? L"管理 OCR 模型" : L"Manage OCR Models",
                 MB_YESNO | MB_ICONQUESTION) != IDYES) {
             return;
         }
@@ -329,6 +385,18 @@ INT_PTR CALLBACK ModelDownloadDialogProc(
             : OcrModelDefaultDownloadRoot();
         SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_LOCATION, root.c_str());
         EnableWindow(GetDlgItem(dialog, IDC_MODEL_DOWNLOAD_CANCEL), FALSE);
+
+        // I18N: 标题、静态标签与动作按钮。
+        const bool zhInit = S::IsChinese();
+        SetWindowTextW(dialog, zhInit ? L"管理 OCR 模型" : L"Manage OCR Models");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_BUNDLE_LABEL, zhInit ? L"模型包：" : L"Bundle:");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_MIRROR_LABEL, zhInit ? L"下载镜像：" : L"Mirror:");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_LOCATION_LABEL, zhInit ? L"安装位置：" : L"Location:");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_OPEN, zhInit ? L"打开文件夹" : L"Open Folder");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_CANCEL, zhInit ? L"取消下载" : L"Cancel Download");
+        SetDlgItemTextW(dialog, IDCANCEL, zhInit ? L"关闭" : L"Close");
+        SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_STATUS, zhInit ? L"就绪" : L"Ready");
+
         UpdateSelectionStatus(dialog);
         SetTimer(dialog, kRefreshTimer, 100, nullptr);
         return TRUE;
@@ -360,18 +428,23 @@ INT_PTR CALLBACK ModelDownloadDialogProc(
         case IDC_MODEL_DOWNLOAD_START: {
             ModelDialogState* state = State(dialog);
             const std::wstring root = ControlText(dialog, IDC_MODEL_DOWNLOAD_LOCATION);
+            const bool zhStart = S::IsChinese();
             if (!state || root.empty()) {
                 MessageBoxW(
-                    dialog, L"Select a model download folder first.",
-                    L"Manage OCR Models", MB_OK | MB_ICONWARNING);
+                    dialog,
+                    zhStart ? L"请先选择模型下载文件夹。"
+                            : L"Select a model download folder first.",
+                    zhStart ? L"管理 OCR 模型" : L"Manage OCR Models", MB_OK | MB_ICONWARNING);
                 return TRUE;
             }
             SetDlgItemTextW(dialog, IDC_MODEL_DOWNLOAD_DETAILS, L"");
             if (!state->service.Start(
                     SelectedBundle(dialog), root, SelectedMirror(dialog))) {
                 MessageBoxW(
-                    dialog, L"Another model download is already active.",
-                    L"Manage OCR Models", MB_OK | MB_ICONWARNING);
+                    dialog,
+                    zhStart ? L"已有一个模型下载任务在进行中。"
+                            : L"Another model download is already active.",
+                    zhStart ? L"管理 OCR 模型" : L"Manage OCR Models", MB_OK | MB_ICONWARNING);
             } else {
                 state->completionCaptured = false;
             }

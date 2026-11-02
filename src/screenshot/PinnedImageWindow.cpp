@@ -1,4 +1,5 @@
 #include "PinnedImageWindow.h"
+#include "core/Language.h"
 #include "ScreenshotUtils.h"
 #include "core/GdiHandles.h"
 #include "Utils.h"
@@ -86,7 +87,7 @@ PinnedImageWindow::PinnedImageWindow(HBITMAP hBitmap, const RECT& sourceRect)
     m_window = CreateWindowExW(
         WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         ClassName,
-        L"ZenCrop Pin",
+        S::IsChinese() ? L"ZenCrop \u8D34\u56FE" : L"ZenCrop Pin",
         WS_POPUP | WS_THICKFRAME,
         x, y, width, height,
         nullptr, nullptr, GetModuleHandleW(nullptr), this);
