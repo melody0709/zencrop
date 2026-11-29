@@ -113,11 +113,13 @@ When a region is selected in OCR mode:
                                    ├── 4. Convert table OTSL to HTML, formulas to LaTeX
                                    └── 5. Assemble Markdown
                                    │
-                                   ▼ Spawn OcrResultWindow
-                             [OcrResultWindow]
+                                   ▼ Publish OCR result (images, clipboard, history)
+                             [Dashboard or quick OCR session]
                                    │
-                                   └── Display formatted Markdown text
+                                   └── OcrReview source card with on-demand preview and translation
 ```
+
+Quick OCR sessions share `TranslationResultWindow` for presentation. The app routes asynchronous OCR and translation results to the active session and generation. See the [quick OCR result window](../04_ocr_ui/01_OCR_RESULT_WINDOW.md).
 
 ---
 

@@ -87,6 +87,7 @@ The migrator backs up both metadata sets, merges history, relocates OCR image re
 ## 版本号对齐
 
 - Change the single `project(... VERSION ...)` declaration in `CMakeLists.txt`, then rebuild. Generated headers, VERSIONINFO, runtime manifest, MSI ProductVersion, and package names follow from it. Update human-facing release notes deliberately, but never create a second source-code version authority.
+- When updating the product version, update the two README titles, `doc/CHANGELOG.md`, and the version metadata in `.plan/refactor/architecture-baseline.json` and the architecture guard's default baseline. Keep historical version references tied to their original releases.
   
 ## 踩坑规则
 

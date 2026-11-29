@@ -1,4 +1,4 @@
-# ZenCrop v3.5.1
+# ZenCrop v3.6.0
 
 Browser webpage selection uses the optional [Chrome/Edge companion](extensions/browser-companion/README.md) (accessible via Settings ➔ General ➔ "Open Extension Folder..."); without it, standard full-window and manual box selection remain available with zero standby overhead.
 
@@ -53,6 +53,7 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 - **Long Screenshot**: Auto-scroll scrolling capture for web pages, documents, and chat history. Supports vertical and horizontal stitching, manual scroll mode, real-time cumulative preview, and export/copy.
 - **OCR & Document Parsing**: Four OCR engines — Windows OCR (built-in WinRT), **PP-OCRv6 Local** (ONNX Runtime CPU, small/medium models), **PaddleOCR-VL 1.6 Local** (llama.cpp VLM for complex layouts, formulas, tables, charts), and PaddleOCR Cloud (official API). Dual OCR hotkeys let you assign two engines to separate shortcuts. Includes PP-DocLayout layout detection, table/formula/chart/seal recognition, header/footer/footnote control, built-in model download manager (HuggingFace/ModelScope, resume, SHA-256 verification), idle auto-exit for local VLM, optional Recursive XY-Cut physical sorting for multi-column documents, and result-on-top floating window.
 - **OCR Dashboard**: Full-featured OCR workbench opened from the tray menu — persistent history with search/filter, image preview with zoom/pan and block highlighting, drag-and-drop image/folder import, PDF batch OCR with page range selection, batch queue monitoring with retry/recovery, Markdown/TXT/JSON output artifacts, WebView2 Markdown preview with KaTeX math, Mermaid diagrams, Chart.js, and HTML tables, Source/Preview toggle, and detected text/layout block overlay on source images.
+- **Quick OCR Results**: Open multiple editable result windows, change the OCR engine, and recognize the same capture again. Use **Translate** to open the translation card when needed. Plain text opens in the native editor. Rich results can use the WebView2 preview, with copy buttons for block formulas, code, and tables.
 - **Selection Translation**: Translate text selected in other applications with the customizable `Shift+A` hotkey. When no readable selection is found, the same non-modal result window opens a WYSIWYG input editor for typing or pasting text; move it aside and keep using `Shift+A` for later selections. Accessible-text acquisition is preferred; an optional simulated-copy fallback restores the previous clipboard contents. Results support direct machine-translation services and LLM providers.
 - **Click to Accept**: Single-click accepts the smart suggestion; drag to manually draw a rectangle
 - **Crop Area Adjustment**: After drawing the crop rectangle, you can resize it by dragging edges/corners, move it by dragging inside, and double-click to confirm — no more accidental crops
@@ -105,7 +106,7 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 6. Press `Ctrl+Alt+Z` to close all Reparent windows
 7. Press `Alt+T` to toggle Always On Top for any window
 8. Press `Alt+Shift+S` to take a screenshot with annotation tools
-9. Press `Shift+X` or `Alt+Shift+X` to OCR a screen region; use **Enter** for full OCR UI, or **Shift+C** for silent copy
+9. Press `Shift+X` or `Alt+Shift+X` to select a screen region for OCR. Press **Enter** to copy the result, save it to history, and show it in the open dashboard or a quick OCR window. Press **Shift+C** for silent copy.
 
 > **Note**: The desktop background cannot be selected as a crop target. Clicking on the desktop will automatically exit crop mode.
 
@@ -212,7 +213,7 @@ zencrop/
 │   │   ├── model_download/           # Built-in model downloader (WinHTTP, resume, SHA-256)
 │   │   ├── ui/                       # Settings, OCR & dashboard windows
 │   │   │   ├── SettingsDialog.h/cpp      # Tabbed settings dialog
-│   │   │   ├── OcrResultWindow.h/cpp     # OCR result display window
+│   │   │   ├── OcrResultWindow.h/cpp     # Quick OCR review session
 │   │   │   ├── OcrProgressWindow.h/cpp   # OCR progress window
 │   │   │   ├── OcrCopyToastWindow.h/cpp  # Copy confirmation toast
 │   │   │   ├── OcrModelDownloadDialog.h/cpp # Model download dialog

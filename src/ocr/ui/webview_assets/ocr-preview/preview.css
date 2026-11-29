@@ -59,6 +59,58 @@ body {
   pointer-events: auto;
 }
 
+/* Read-only copy badge for the block list-less render (quick OCR result and
+   translation previews). Outside #preview on purpose: the document keeps its
+   exact nodes and attributes, so canSerialize/selection never see it. */
+.preview-copy-badge {
+  position: absolute;
+  z-index: 40;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 22px;
+  padding: 0 6px;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  background: var(--panel);
+  color: var(--muted);
+  font: inherit;
+  font-size: 11px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  opacity: 0.94;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+}
+
+.preview-copy-badge[hidden] {
+  display: none;
+}
+
+.preview-copy-badge:hover,
+.preview-copy-badge:focus-visible {
+  background: #2f2f34;
+  border-color: #575760;
+  color: var(--text);
+  outline: none;
+}
+
+.preview-copy-badge:focus-visible {
+  box-shadow: 0 0 0 2px rgba(78, 201, 176, 0.5);
+}
+
+.preview-copy-badge[data-state="copied"] {
+  border-color: rgba(78, 201, 176, 0.65);
+  color: var(--accent);
+}
+
+.preview-copy-badge[data-state="error"] {
+  border-color: rgba(233, 128, 128, 0.65);
+  color: #e98080;
+}
+
 .preview-scrollbar-thumb {
   position: absolute;
   box-sizing: border-box;

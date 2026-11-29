@@ -27,6 +27,11 @@
     <div id="preview-scrollbar" class="preview-scrollbar" aria-hidden="true">
       <div id="preview-scrollbar-thumb" class="preview-scrollbar-thumb"></div>
     </div>
+    <!-- Sibling of the scrollbar, never inside #preview: the document keeps its
+         exact nodes and attributes, so serialization and selection are
+         untouched by the read-only copy affordance. -->
+    <button id="preview-copy-badge" class="preview-copy-badge" type="button"
+            hidden aria-label="Copy block content" title="Copy block content"></button>
   </div>
 
   <script src="../vendor/markdown-it.min.js"></script>

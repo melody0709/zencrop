@@ -3,12 +3,14 @@
 #include "TranslationEngine.h"
 #include "TranslationDiagnostics.h"
 #include "TranslationLaunchContext.h"
+#include "TranslationOcrReviewSession.h"
 #include "TranslationResultWindow.h"
 #include "core/Settings.h"
 #include "selection/SelectionStructuredContent.h"
 
 #include <windows.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <unordered_map>
@@ -66,6 +68,40 @@ public:
     // Synchronous preflight failures return false so the screenshot overlay can
     // restore the user's current selection.
     bool Start(HWND owner, RECT sourceRect, HBITMAP hBitmap);
+    // ---- Quick OCR review (Shift+X / Shift+Alt+X) ----
+    // Opens a single-card window on an existing recognition. Every call is a
+    // new session with a process-unique id; a window is never reused across
+    // sessions. Translation is on demand and OCR re-runs from the saved
+    // screenshot. Open always succeeds unless the window cannot be created:
+    // a disabled translation switch, a missing provider or key only matter
+    // when the user asks for a translation.
+    bool OpenOcrReview(HWND owner, const OcrReviewLaunch& launch);
+    uint64_t SessionId() const { return sessionId_; }
+    // Engine label of the last recognition started by this session (the route
+    // that actually ran), for the composition root's history normalization.
+    std::wstring OcrDisplayLabel() const { return ocrDisplayLabel_; }
+    // True while the review result window exists (false once it was closed);
+    // the handle is for the session holder only and is never posted to.
+    bool HasResultWindow() const { return resultWindow_ && resultWindow_->IsValid(); }
+    HWND ResultWindowHandle() const {
+        return resultWindow_ ? resultWindow_->WindowHandle() : nullptr;
+    }
+    // Re-runs OCR on the saved screenshot with the route the window shows.
+    void StartOcrReviewRecognition();
+    // Composition-root side of an OCR completion: true only when the payload
+    // belongs to this session's current in-flight generation. A true return
+    // also retires the in-flight state, so the caller must finish with
+    // FailOcrReviewRecognition or ApplyOcrReviewRecognition.
+    bool BeginOcrReviewOcrResult(uint64_t generation);
+    void FailOcrReviewRecognition(const std::wstring& message);
+    // Applies a published re-recognition (text, badge, elapsed) and, when this
+    // window had already started a translation, clears the old translation and
+    // re-translates automatically.
+    void ApplyOcrReviewRecognition(const OcrReviewRecognition& recognition);
+    // Translates the saved source with the provider, model and languages the
+    // window currently shows. Pre-flight failures keep the single card and
+    // report the reason; the first successful pre-flight expands the window.
+    bool StartOcrReviewTranslation();
     TranslationStartResult StartText(
         HWND owner,
         const TranslationLaunchContext& context,
@@ -248,9 +284,16 @@ private:
     bool TryRetryFailedTranslation(
         const TranslationResult& result, uint64_t generation);
     void OnWindowCommand(TranslationResultWindow::Command command);
-    void StartTranslationForSource(const std::wstring& source,
+    bool StartTranslationForSource(const std::wstring& source,
                                    const std::wstring& sourceLanguage,
                                    const std::wstring& targetLanguage);
+    // Shared pre-flight wording for the on-demand translation paths.
+    void ShowPreflightError(TranslationStartError error);
+    // ---- Quick OCR review state ----
+    uint64_t sessionId_ = 0;
+    std::shared_ptr<std::atomic_bool> ocrReviewDeliveryFailed_;
+    std::wstring ocrReviewImagePath_;
+    std::vector<std::wstring> localAssetReferences_;
     bool StartWindowTextTranslation();
     void HandlePreparedStructuredSelection(
         uint64_t workflowGeneration,

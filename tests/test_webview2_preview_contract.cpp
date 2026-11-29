@@ -385,7 +385,8 @@ static void RemoveMappingFixture(const std::wstring& root) {
 static bool CopyGuardFixture(
     const std::filesystem::path& source,
     const std::filesystem::path& destination,
-    std::wstring& error)
+    std::wstring& error,
+    bool uppercaseVendor = false)
 {
     std::error_code ec;
     std::filesystem::remove_all(destination, ec);
@@ -400,8 +401,9 @@ static bool CopyGuardFixture(
             error = L"could not enumerate guard fixture source";
             return false;
         }
+        const auto name = entry.path().filename();
         std::filesystem::copy(
-            entry.path(), destination / entry.path().filename(),
+            entry.path(), destination / (uppercaseVendor && name == L"vendor" ? L"VENDOR" : name),
             std::filesystem::copy_options::recursive,
             ec);
         if (ec) {
@@ -501,20 +503,8 @@ static bool RunWebAssetGuardFixtures(std::wstring& error, bool& skipped) {
     }
 
     const fs::path caseVariant = base / L"case-variant";
-    if (!CopyGuardFixture(source, caseVariant, error)) return finish(false);
-    // NTFS does not reliably apply a case-only rename in one operation.
-    // Route through a unique sibling so this fixture works on ordinary
-    // case-insensitive Windows volumes as well as case-sensitive test roots.
-    const fs::path caseRenameStaging = caseVariant / L"vendor-case-rename-staging";
-    const wchar_t* renameStep = L"vendor to staging";
-    fs::rename(caseVariant / L"vendor", caseRenameStaging, ec);
-    if (!ec) {
-        renameStep = L"staging to VENDOR";
-        fs::rename(caseRenameStaging, caseVariant / L"VENDOR", ec);
-    }
-    if (ec || !ExpectGuardFailure(caseVariant, ZenCrop::WebAssets::GuardFailure::CaseCollision, L"case collision", error)) {
-        if (ec) error = std::wstring(L"could not create case-variant guard fixture (") + renameStep +
-            L", error " + std::to_wstring(ec.value()) + L")";
+    if (!CopyGuardFixture(source, caseVariant, error, true) ||
+        !ExpectGuardFailure(caseVariant, ZenCrop::WebAssets::GuardFailure::CaseCollision, L"case collision", error)) {
         return finish(false);
     }
 
@@ -539,6 +529,220 @@ static bool RunWebAssetGuardFixtures(std::wstring& error, bool& skipped) {
     }
 
     return finish(true);
+}
+
+// Read-only copy badge contract (block list-less render).
+//
+// The badge is a single native button outside #preview; it copies a block
+// formula, a fenced code block and a table, reports the real clipboard result
+// and never interferes with serializable-document editing, source-only
+// documents or text selection.
+static bool RunCopyBadgeRegressions(OcrMarkdownPreviewHost& host, std::wstring& error) {
+    const auto check = [&](const std::wstring& script, const wchar_t* label) {
+        std::wstring result;
+        if (ExecuteScriptSync(host, script, result) && _wtoi(result.c_str()) == 1) return true;
+        error = std::wstring(label) + L"; result=" + result;
+        return false;
+    };
+    const auto waitFor = [&](const std::wstring& script, const wchar_t* label) {
+        if (WaitForScriptInt(host, script, 1)) return true;
+        error = label;
+        return false;
+    };
+    host.SetBounds({ 0, 0, 640, 480 });
+    host.RenderMarkdown(-1,
+        L"# Document\n\n$$a+b=c$$\n\n```cpp\nint x = 1;\n```\n\n"
+        L"| a | b |\n| --- | --- |\n| 1 | 2 |\n\nClosing paragraph.");
+    if (!waitFor(L"document.querySelector('#preview .math-display[data-tex]') ? 1 : 0",
+            L"Copy badge fixture did not render.")) return false;
+
+    // The fixture itself must carry the badge: outside the document, hidden.
+    if (!check(LR"JS((function(){
+          var badge=document.getElementById('preview-copy-badge');
+          return badge && badge.parentElement &&
+            badge.parentElement.id==='preview-shell' &&
+            !badge.closest('#preview') && badge.hidden===true &&
+            document.querySelectorAll('#preview-copy-badge').length===1 ? 1 : 0;
+        })())JS", L"The copy badge is missing, misplaced or visible by default.")) return false;
+
+    // Clipboard interception: force the legacy path and record what it copies.
+    if (!check(LR"JS((function(){
+          try { Object.defineProperty(navigator,'clipboard',{value:undefined,configurable:true}); } catch(_) {}
+          window.__copyPayload='';
+          document.execCommand=function(command){
+            if(command!=='copy')return false;
+            var area=document.querySelector('body > textarea[readonly]');
+            window.__copyPayload=area?area.value:'';
+            return window.__copyResult!==false;
+          };
+          window.__copyResult=true;
+          return 1;
+        })())JS", L"Clipboard interception setup failed.")) return false;
+
+    const auto hoverAndWait = [&](const wchar_t* selector, const wchar_t* label) {
+        std::wstring script = std::wstring(LR"JS((function(){
+          var target=document.querySelector()JS") + selector + LR"JS();
+          if(!target)return 0;
+          var rect=target.getBoundingClientRect();
+          var preview=document.querySelector('#preview');
+          preview.dispatchEvent(new PointerEvent('pointermove',{clientX:rect.left+rect.width/2,
+            clientY:rect.top+rect.height/2,bubbles:true}));
+          return 1;
+        })())JS";
+        if (!check(script, label)) return false;
+        return waitFor(L"document.getElementById('preview-copy-badge').hidden===false ? 1 : 0", label);
+    };
+
+    // Formula: $$\n<tex>\n$$.
+    if (!hoverAndWait(L"'#preview .math-display[data-tex]'", L"Hovering the block formula did not show the copy badge.")) return false;
+    if (!check(L"(document.getElementById('preview-copy-badge').click(),1)",
+            L"Clicking the copy badge failed.")) return false;
+    if (!waitFor(LR"JS(window.__copyPayload === '$$\na+b=c\n$$' ? 1 : 0)JS",
+            L"The formula payload was not the fenced LaTeX source.")) return false;
+    if (!waitFor(L"document.getElementById('preview-copy-badge').getAttribute('data-state')==='copied' ? 1 : 0",
+            L"A successful copy did not show its success state.")) return false;
+
+    // Code: the rendered text without the renderer's single trailing newline.
+    if (!hoverAndWait(L"'#preview pre > code'", L"Hovering the code block did not show the copy badge.")) return false;
+    if (!check(L"(document.getElementById('preview-copy-badge').click(),1)",
+            L"Clicking the copy badge on code failed.")) return false;
+    if (!waitFor(LR"JS(window.__copyPayload === 'int x = 1;' ? 1 : 0)JS",
+            L"The code payload kept the renderer's trailing newline.")) return false;
+
+    // Table: the shared serializer's Markdown.
+    if (!hoverAndWait(L"'#preview table'", L"Hovering the table did not show the copy badge.")) return false;
+    if (!check(L"(document.getElementById('preview-copy-badge').click(),1)",
+            L"Clicking the copy badge on a table failed.")) return false;
+    if (!waitFor(LR"JS(window.__copyPayload.indexOf('| a | b |')===0 &&
+          window.__copyPayload.indexOf('| --- | --- |')>0 &&
+          window.__copyPayload.indexOf('| 1 | 2 |')>0 ? 1 : 0)JS",
+            L"The table payload was not the serialized Markdown table.")) return false;
+
+    // A merged table cannot be serialized safely: row-per-line text instead.
+    host.RenderMarkdown(-1,
+        L"<table><tr><th colspan=\"2\">wide</th></tr>"
+        L"<tr><td>1</td><td>2</td></tr></table>");
+    if (!waitFor(L"document.querySelector('#preview table') ? 1 : 0",
+            L"The merged table fixture did not render.")) return false;
+    if (!hoverAndWait(L"'#preview table'", L"Hovering a merged table did not show the copy badge.")) return false;
+    if (!check(L"(document.getElementById('preview-copy-badge').click(),1)",
+            L"Clicking the copy badge on a merged table failed.")) return false;
+    if (!waitFor(LR"JS(window.__copyPayload === 'wide\n1\t2' ? 1 : 0)JS",
+            L"The merged table did not fall back to row-per-line text.")) return false;
+
+    // Real failure feedback: a denied write reports it and stays retryable.
+    if (!check(L"(window.__copyResult=false,1)", L"Clipboard failure injection failed.")) return false;
+    if (!hoverAndWait(L"'#preview table'", L"Hovering after a failed copy did not show the copy badge.")) return false;
+    if (!check(L"(document.getElementById('preview-copy-badge').click(),1)",
+            L"Clicking the copy badge for the failure case failed.")) return false;
+    if (!waitFor(LR"JS((function(){
+          var badge=document.getElementById('preview-copy-badge');
+          return badge.getAttribute('data-state')==='error' && !badge.hidden &&
+            badge.title.toLowerCase().indexOf('failed')>=0 ? 1 : 0;
+        })())JS", L"A failed clipboard write did not report the failure.")) return false;
+    if (!check(L"(window.__copyResult=true,1)", L"Clipboard failure restore failed.")) return false;
+    if (!check(L"(document.getElementById('preview-copy-badge').click(),1)",
+            L"Retrying the copy after a failure failed.")) return false;
+    if (!waitFor(L"document.getElementById('preview-copy-badge').getAttribute('data-state')==='copied' ? 1 : 0",
+            L"A retried copy did not report success.")) return false;
+
+    // Moving from the block to the badge keeps the same target.
+    if (!check(LR"JS((function(){
+          var badge=document.getElementById('preview-copy-badge');
+          var rect=badge.getBoundingClientRect();
+          badge.dispatchEvent(new PointerEvent('pointerenter',{bubbles:true}));
+          document.querySelector('#preview').dispatchEvent(new PointerEvent('pointermove',{
+            clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2,bubbles:true}));
+          return 1;
+        })())JS", L"Moving onto the badge failed.")) return false;
+    if (!check(LR"JS((function(){
+          var badge=document.getElementById('preview-copy-badge');
+          return !badge.hidden && badge.getAttribute('data-state')==='copied' ? 1 : 0;
+        })())JS", L"Moving from the block onto the badge lost the target.")) return false;
+    if (!check(L"(document.getElementById('preview-copy-badge').dispatchEvent(new PointerEvent('pointerleave',{bubbles:true})),1)",
+            L"Leaving the badge failed.")) return false;
+
+    // Bilingual labels follow the host language.
+    host.SetLanguage(true);
+    if (!waitFor(LR"JS((function(){
+          var badge=document.getElementById('preview-copy-badge');
+          return document.documentElement.lang==='zh-CN' &&
+            badge.getAttribute('aria-label').indexOf('\u590d\u5236')>=0 ? 1 : 0;
+        })())JS", L"The copy badge did not follow the UI language.")) return false;
+    host.SetLanguage(false);
+
+    // Selection never contains the badge's own text.
+    host.RenderMarkdown(-1, L"A paragraph that can be selected.");
+    if (!waitFor(L"document.querySelector('#preview p') ? 1 : 0",
+            L"The selection fixture did not render.")) return false;
+    if (!check(LR"JS((function(){
+          var badge=document.getElementById('preview-copy-badge');
+          if(badge)badge.textContent='';
+          var paragraph=document.querySelector('#preview p');
+          if(!paragraph)return 0;
+          var range=document.createRange();
+          range.selectNodeContents(paragraph);
+          var selection=window.getSelection();
+          selection.removeAllRanges();
+          selection.addRange(range);
+          var text=String(selection.toString());
+          selection.removeAllRanges();
+          return text.length>0 && text.indexOf('Copy')===-1 ? 1 : 0;
+        })())JS", L"Text selection picked up the copy badge.")) return false;
+
+    // A new render clears the previous target.
+    host.RenderMarkdown(-1, L"Only a paragraph now.");
+    if (!waitFor(L"document.getElementById('preview-copy-badge').hidden===true ? 1 : 0",
+            L"A new render kept the stale copy badge target.")) return false;
+
+    // Block-list renders and active editors keep the badge out of the way.
+    {
+        OcrMarkdownPreviewHost::PreviewBlock block;
+        block.id = L"b1";
+        block.order = 1;
+        block.label = L"Text";
+        block.content = L"Block paragraph";
+        host.RenderMarkdownBlocks(-1, L"Block paragraph", { block }, L"Block paragraph");
+        if (!waitFor(L"document.querySelector('#preview [data-block-id=\"b1\"]') ? 1 : 0",
+                L"The block fixture did not render.")) return false;
+        if (!hoverAndWait(L"'#preview [data-block-id=\"b1\"]'",
+                L"Hovering a block did not resolve.")) {
+            // A block render must never show the badge; the hover above either
+            // found no target (expected) or timed out on it.
+            if (WaitForScriptInt(host,
+                    L"document.getElementById('preview-copy-badge').hidden===true ? 1 : 0", 1)) {
+                error.clear();
+            } else {
+                return false;
+            }
+        } else {
+            error = L"A block-list render showed the read-only copy badge.";
+            return false;
+        }
+    }
+    host.RenderMarkdown(-1, L"Serializable document text");
+    if (!waitFor(L"document.querySelector('#preview').textContent.indexOf('Serializable')>=0 ? 1 : 0",
+            L"The serializable document did not render.")) return false;
+    host.StartDocumentEditing();
+    if (!waitFor(L"document.querySelector('.ocr-preview-document-editor') ? 1 : 0",
+            L"A serializable document no longer opens the rich-text editor.")) return false;
+    if (!waitFor(L"document.getElementById('preview-copy-badge').hidden===true ? 1 : 0",
+            L"The copy badge stayed visible while the document editor was open.")) return false;
+    host.CancelActiveEditor();
+    if (!waitFor(L"document.querySelector('.ocr-preview-document-editor') ? 0 : 1",
+            L"The document editor did not close.")) return false;
+
+    // A mixed formula/image document still has no serializable document editor.
+    host.RenderMarkdown(-1, L"$$a+b$$\n\n![x](https://zencrop-ocr-images.invalid/x.png)");
+    if (!waitFor(L"document.querySelector('#preview .math-display[data-tex]') ? 1 : 0",
+            L"The mixed document did not render.")) return false;
+    host.StartDocumentEditing();
+    if (!WaitForScriptInt(host,
+            L"document.querySelector('.ocr-preview-document-editor') ? 0 : 1", 1, 1500)) {
+        error = L"A mixed formula/image document opened the rich-text editor.";
+        return false;
+    }
+    return true;
 }
 
 int wmain() {
@@ -1903,6 +2107,15 @@ int wmain() {
         DestroyWindow(hwnd);
         CoUninitialize();
         std::wcerr << languageError << L"\n";
+        return 1;
+    }
+
+    std::wstring copyBadgeError;
+    if (!RunCopyBadgeRegressions(host, copyBadgeError)) {
+        host.Destroy();
+        DestroyWindow(hwnd);
+        CoUninitialize();
+        std::wcerr << copyBadgeError << L"\n";
         return 1;
     }
 

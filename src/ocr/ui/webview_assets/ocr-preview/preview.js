@@ -390,6 +390,7 @@
       ? t("This OCR record is empty.", "此 OCR 记录为空。")
       : t("No OCR record selected.", "未选择 OCR 记录。");
     preview.appendChild(div);
+    resetCopyBadge();
     scheduleContentMetrics();
   }
 
@@ -402,6 +403,7 @@
     div.className = "error-state";
     div.textContent = text || t("Failed to render Markdown.", "\u6E32\u67D3 Markdown \u5931\u8D25\u3002");
     preview.appendChild(div);
+    resetCopyBadge();
     scheduleContentMetrics();
   }
 
@@ -643,10 +645,17 @@
     }
   }
 
-  function clipboardWriteText(text) {
+  function clipboardWriteText(text, done) {
     text = String(text || "");
+    function finish(copied) {
+      if (done) done(copied);
+    }
     if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).catch(function () {});
+      navigator.clipboard.writeText(text).then(function () {
+        finish(true);
+      }, function () {
+        finish(false);
+      });
       return;
     }
     var textarea = document.createElement("textarea");
@@ -655,13 +664,15 @@
     textarea.style.position = "fixed";
     textarea.style.left = "-9999px";
     document.body.appendChild(textarea);
-    textarea.select();
+    var copied = false;
     try {
-      document.execCommand("copy");
+      textarea.select();
+      copied = document.execCommand("copy") === true;
     } catch (_) {
       // Clipboard may be unavailable in locked-down WebView profiles.
     }
     document.body.removeChild(textarea);
+    finish(copied);
   }
 
   function blockSupportsInlineEditing(block) {
@@ -815,6 +826,7 @@
     editTransaction.close(restoreOriginal);
     pendingDocumentSave = null;
     clearActiveEditorState();
+    scheduleCopyBadgeSync();
   }
 
   function editorStatus() {
@@ -1836,6 +1848,7 @@
          !(currentSourceMarkdown === "" && preview.classList.contains("empty")))) return;
     finishInlineEditor(false);
     hideFloatingToolbar();
+    resetCopyBadge();
 
     var host = document.createElement("div");
     host.className = "ocr-preview-inline-editor ocr-preview-document-editor";
@@ -1938,6 +1951,7 @@
     finishInlineEditor(false);
     selectedBlockId = id;
     hideFloatingToolbar();
+    resetCopyBadge();
 
     var host = document.createElement("div");
     host.className = "ocr-preview-inline-editor ocr-preview-linked-block is-editing";
@@ -2180,6 +2194,7 @@
         applyBlockState();
         if (payload.editingBlockId) setPreviewEditing(String(payload.editingBlockId));
       }
+      resetCopyBadge();
       preview.scrollTop = 0;
       scheduleContentMetrics();
     } catch (error) {
@@ -2203,6 +2218,7 @@
     }
 
     transientRenderActive = true;
+    resetCopyBadge();
 
     var scrollTop = preview.scrollTop;
     var generation = ++renderGeneration;
@@ -2250,6 +2266,7 @@
         setError(lastErrorText);
       }
       applyFloatingToolbarLanguage();
+      applyCopyBadgeLanguage();
       return;
     }
     if (data.type === "prepareStructuredSelection") {
@@ -2427,9 +2444,262 @@
     }
   }
 
+  // ---- Read-only copy badge (no block list) -------------------------------
+  //
+  // Only the block-list-less render gets this affordance: with blocks the
+  // floating toolbar already copies per block, and while an editor is open the
+  // document is being changed under the pointer. The button lives outside
+  // #preview, so the document's own nodes and attributes are untouched.
+  var copyBadge = document.getElementById("preview-copy-badge");
+  var copyBadgeTarget = null;   // { kind, node }
+  var copyBadgeHovered = false;
+  var copyBadgeFrozen = false;  // pointer down: a selection drag owns the surface
+  var copyBadgeFrame = 0;
+  var copyBadgeFeedbackTimer = 0;
+  var copyBadgePointer = null;  // last pointer position inside the preview
+  var kCopyBadgeHysteresis = 6;
+  var kCopyBadgeFeedbackMs = 1600;
+
+  function copyBadgeEligible() {
+    return previewState === "content" && !currentBlocks.length && !activeEditorState;
+  }
+
+  function applyCopyBadgeLanguage() {
+    if (!copyBadge) return;
+    var label = t("Copy block content", "复制块内容");
+    if (copyBadge.getAttribute("data-state") === "copied") {
+      label = t("Copied", "已复制");
+    } else if (copyBadge.getAttribute("data-state") === "error") {
+      label = t("Copy failed; click to retry", "复制失败，点击重试");
+    }
+    copyBadge.setAttribute("aria-label", label);
+    copyBadge.title = label;
+  }
+
+  function resetCopyBadge() {
+    copyBadgeTarget = null;
+    copyBadgeHovered = false;
+    hideCopyBadge();
+  }
+
+  function hideCopyBadge() {
+    if (copyBadgeFeedbackTimer) {
+      window.clearTimeout(copyBadgeFeedbackTimer);
+      copyBadgeFeedbackTimer = 0;
+    }
+    if (copyBadge) {
+      copyBadge.hidden = true;
+      copyBadge.removeAttribute("data-state");
+      copyBadge.textContent = "";
+      applyCopyBadgeLanguage();
+    }
+  }
+
+  function copyBadgeCodeText(code) {
+    // The renderer appends exactly one newline to a fenced block's content.
+    return String(code && code.textContent || "").replace(/\n$/, "");
+  }
+
+  function copyBadgeTableText(table) {
+    var serializer = window.ZenCropPreviewEditorMarkdown;
+    var wrapper = table.closest ? table.closest(".table-scroll") : null;
+    if (serializer && typeof serializer.serialize === "function") {
+      try {
+        var markdown = serializer.serialize(wrapper || table);
+        if (markdown && String(markdown).trim()) return String(markdown).replace(/\s+$/, "");
+      } catch (_) {
+        // Fall through to the plain-text form.
+      }
+    }
+    // Merged cells (or an unavailable serializer): one line per row, cells
+    // separated by a tab so the fallback stays readable and re-importable.
+    var lines = [];
+    Array.prototype.slice.call(table.rows || []).forEach(function (row) {
+      var values = [];
+      Array.prototype.slice.call(row.cells || []).forEach(function (cell) {
+        values.push(String(cell.innerText || "").replace(/\s+/g, " ").trim());
+      });
+      lines.push(values.join("\t"));
+    });
+    return lines.join("\n");
+  }
+
+  function resolveCopyBadgeTarget(node) {
+    while (node && node !== preview) {
+      if (node.nodeType === 1) {
+        var element = node;
+        var tag = element.nodeName.toLowerCase();
+        if (tag === "pre" && element.querySelector(":scope > code")) {
+          return { kind: "code", node: element };
+        }
+        if (tag === "table") {
+          return { kind: "table", node: element.closest(".table-scroll") || element };
+        }
+        if (tag === "div" && element.classList &&
+            element.classList.contains("table-scroll") &&
+            element.querySelector(":scope > table")) {
+          return { kind: "table", node: element };
+        }
+        if (element.getAttribute && element.getAttribute("data-tex") &&
+            element.classList && element.classList.contains("math-display")) {
+          return { kind: "formula", node: element };
+        }
+      }
+      node = node.parentNode;
+    }
+    return null;
+  }
+
+  function copyBadgeSourceFromPoint(x, y) {
+    if (!preview) return null;
+    var rect = preview.getBoundingClientRect();
+    if (x < rect.left || x > rect.right || y < rect.top || y > rect.bottom) return null;
+    var element = document.elementFromPoint(x, y);
+    if (!element) return null;
+    return preview.contains(element) ? resolveCopyBadgeTarget(element) : null;
+  }
+
+  function positionCopyBadge(target) {
+    if (!copyBadge || !previewShell || !target) return;
+    var shellRect = previewShell.getBoundingClientRect();
+    var anchorRect = target.node.getBoundingClientRect();
+    var width = copyBadge.offsetWidth || 24;
+    var height = copyBadge.offsetHeight || 22;
+    var margin = 4;
+    var top = Math.max(anchorRect.top, shellRect.top) - shellRect.top + margin;
+    var left = anchorRect.right - shellRect.left - width;
+    // A block that has scrolled out of the viewport loses the badge.
+    if (anchorRect.bottom < shellRect.top + margin ||
+        anchorRect.top > shellRect.bottom - margin) {
+      copyBadge.hidden = true;
+      return;
+    }
+    left = Math.max(margin, Math.min(left, shellRect.width - width - margin));
+    top = Math.max(margin, Math.min(top, shellRect.height - height - margin));
+    var deltaX = Math.abs(parseFloat(copyBadge.style.left || "NaN") - left);
+    var deltaY = Math.abs(parseFloat(copyBadge.style.top || "NaN") - top);
+    if (!(deltaX <= kCopyBadgeHysteresis && deltaY <= kCopyBadgeHysteresis)) {
+      copyBadge.style.left = left + "px";
+      copyBadge.style.top = top + "px";
+    }
+    copyBadge.hidden = false;
+  }
+
+  function syncCopyBadge() {
+    if (!copyBadge) return;
+    if (!copyBadgeEligible() || (copyBadgeTarget && !preview.contains(copyBadgeTarget.node))) {
+      resetCopyBadge();
+      return;
+    }
+    if (copyBadgeFrozen) return;
+    if (copyBadgeTarget && (copyBadgeHovered || document.activeElement === copyBadge)) {
+      positionCopyBadge(copyBadgeTarget);
+      return;
+    }
+    var candidate = copyBadgePointer &&
+      copyBadgeSourceFromPoint(copyBadgePointer.x, copyBadgePointer.y);
+    if (!candidate || !copyBadgeTarget || candidate.node !== copyBadgeTarget.node) {
+      hideCopyBadge();
+      copyBadgeTarget = candidate;
+    }
+    if (copyBadgeTarget) positionCopyBadge(copyBadgeTarget);
+  }
+
+  function scheduleCopyBadgeSync() {
+    if (copyBadgeFrame) return;
+    copyBadgeFrame = window.requestAnimationFrame(function () {
+      copyBadgeFrame = 0;
+      syncCopyBadge();
+    });
+  }
+
+  function showCopyBadgeFeedback(target, state) {
+    if (!copyBadge || copyBadgeTarget !== target || !target) return;
+    copyBadge.setAttribute("data-state", state);
+    copyBadge.textContent = state === "copied" ? "\u2713" : "!";
+    applyCopyBadgeLanguage();
+    if (copyBadgeFeedbackTimer) window.clearTimeout(copyBadgeFeedbackTimer);
+    copyBadgeFeedbackTimer = window.setTimeout(function () {
+      copyBadgeFeedbackTimer = 0;
+      if (!copyBadge) return;
+      copyBadge.removeAttribute("data-state");
+      copyBadge.textContent = "";
+      applyCopyBadgeLanguage();
+    }, kCopyBadgeFeedbackMs);
+  }
+
+  function copyCopyBadgeTarget() {
+    var target = copyBadgeTarget;
+    if (!target || !preview.contains(target.node)) return;
+    var text;
+    if (target.kind === "code") {
+      text = copyBadgeCodeText(target.node.querySelector(":scope > code"));
+    } else if (target.kind === "table") {
+      text = copyBadgeTableText(target.node.matches("table")
+        ? target.node : target.node.querySelector(":scope > table"));
+    } else {
+      text = "$$\n" + target.node.getAttribute("data-tex") + "\n$$";
+    }
+    if (!text) return;
+    // Late feedback must not land on another block or another render.
+    clipboardWriteText(text, function (ok) {
+      showCopyBadgeFeedback(target, ok ? "copied" : "error");
+    });
+  }
+
+  if (copyBadge) {
+    copyBadge.addEventListener("pointerenter", function () {
+      copyBadgeHovered = true;
+    });
+    copyBadge.addEventListener("pointerleave", function (event) {
+      copyBadgeHovered = false;
+      copyBadgePointer = preview.contains(event.relatedTarget)
+        ? { x: event.clientX, y: event.clientY } : null;
+      scheduleCopyBadgeSync();
+    });
+    copyBadge.addEventListener("pointerdown", function (event) {
+      // Keep the preview's own drag handling out of the badge's click.
+      event.stopPropagation();
+    });
+    copyBadge.addEventListener("click", function (event) {
+      event.preventDefault();
+      event.stopPropagation();
+      copyCopyBadgeTarget();
+    });
+    copyBadge.addEventListener("blur", function () {
+      copyBadgeHovered = false;
+      scheduleCopyBadgeSync();
+    });
+    applyCopyBadgeLanguage();
+  }
+
+  preview.addEventListener("pointermove", function (event) {
+    copyBadgePointer = { x: event.clientX, y: event.clientY };
+    if (!copyBadgeFrozen) scheduleCopyBadgeSync();
+  }, { passive: true });
+  preview.addEventListener("pointerdown", function () {
+    // A selection drag owns the surface: freeze the badge instead of chasing
+    // every selectionchange frame.
+    copyBadgeFrozen = true;
+    if (copyBadge) copyBadge.hidden = true;
+  });
+  var endCopyBadgeGesture = function () {
+    if (!copyBadgeFrozen) return;
+    copyBadgeFrozen = false;
+    scheduleCopyBadgeSync();
+  };
+  window.addEventListener("pointerup", endCopyBadgeGesture);
+  window.addEventListener("pointercancel", endCopyBadgeGesture);
+  window.addEventListener("blur", endCopyBadgeGesture);
+  preview.addEventListener("pointerleave", function (event) {
+    copyBadgePointer = null;
+    if (!copyBadge || !copyBadge.contains(event.relatedTarget)) scheduleCopyBadgeSync();
+  });
+
   preview.addEventListener("scroll", function () {
     syncFloatingToolbar();
     syncOverlayScrollbar();
+    scheduleCopyBadgeSync();
   });
   preview.addEventListener("mousemove", function (event) {
     var rect = preview.getBoundingClientRect();
@@ -2465,6 +2735,7 @@
   window.addEventListener("resize", function () {
     syncFloatingToolbar();
     syncOverlayScrollbar();
+    scheduleCopyBadgeSync();
     if (isOverlayScrollbarBoundaryHovered()) {
       scheduleOverlayScrollbarReveal();
     }

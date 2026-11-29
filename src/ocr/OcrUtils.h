@@ -58,6 +58,14 @@ struct OcrOutput {
     std::wstring debugOutputImagesJson;
     // Diagnostic routing metadata; not part of OCR document content.
     std::wstring engineMode;
+    // The route that actually ran for a quick OCR capture (set by the
+    // composition root from SelectOcrEngineForRoute), kept apart from the
+    // history-normalized engineMode so document and image modes stay distinct.
+    std::wstring actualEngineRoute;
+    // The route option the quick OCR capture was started with (menu value such
+    // as "current" or the alternate-hotkey route), offered again for
+    // re-recognition.
+    std::wstring ocrRouteOption;
     // Ephemeral engine telemetry used by integration tests and diagnostics;
     // it is not user OCR content and is not persisted as a document artifact.
     std::wstring diagnosticsJson;

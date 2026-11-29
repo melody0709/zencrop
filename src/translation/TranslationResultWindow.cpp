@@ -32,6 +32,8 @@ struct AsyncErrorPayload {
     bool retryOcr = false;
 };
 
+std::mutex g_asyncErrorDeliveryMutex;
+
 // Translation result UI has its own 150%-DPI design baseline.  This keeps the
 // card rhythm close to the screenshot workflow instead of inheriting the
 // compact classic-dialog proportions used by the rest of the Win32 shell.
@@ -53,6 +55,10 @@ constexpr int kTranslationAutomaticMinimumWidth = 800;
 // ~890 design units, and the common label set needs ~900. Every other case
 // (selected-text translation, bordered windows) keeps the shared minimum.
 constexpr int kTranslationCompactOcrMinimumWidth = 980;
+// The quick OCR single card (original text only) has no Source toggle and no
+// translation card: it opens around 900 wide and may shrink to one short line.
+constexpr int kTranslationOcrReviewSingleMinimumWidth = 900;
+constexpr int kTranslationOcrReviewSingleMinimumHeight = 170;
 // The compact header paints every combo at one width so the row reads as a set:
 // a row of four mismatched boxes looks accidental, and the provider must keep
 // room for longer profile names even while a short one is selected. The shared
@@ -332,7 +338,7 @@ std::wstring CharacterCountText(const std::wstring& text) {
 // "paddle_local" (PaddleOCR-VL with document parsing off) is not offered by the
 // route menu -- its local entry is the document-parsing variant -- but it can
 // still be the resolved engine, so it keeps an explicit suffix.
-std::wstring FriendlyOcrProviderLabelImpl(const std::wstring& provider) {
+std::wstring FriendlyOcrProviderLabel(const std::wstring& provider) {
     if (provider == L"local") {
         return S::IsChinese() ? L"\u672c\u5730\uff08Windows OCR\uff09"
                               : L"Local (Windows OCR)";
@@ -360,7 +366,7 @@ std::wstring CompactOcrRouteLabel(const std::wstring& route) {
     if (route == L"current") {
         return S::IsChinese() ? L"\u5f53\u524d\u8bbe\u7f6e" : L"Current settings";
     }
-    return FriendlyOcrProviderLabelImpl(route);
+    return FriendlyOcrProviderLabel(route);
 }
 
 std::wstring OcrRouteButtonLabel(const std::wstring& route) {
@@ -594,10 +600,6 @@ LRESULT CALLBACK TranslationChildKeyboardProc(HWND hwnd, UINT message,
 
 } // namespace
 
-std::wstring FriendlyOcrProviderLabel(const std::wstring& provider) {
-    return FriendlyOcrProviderLabelImpl(provider);
-}
-
 const wchar_t* TranslationResultWindow::ClassName() {
     return L"ZenCrop.TranslationResultWindow";
 }
@@ -625,14 +627,28 @@ TranslationResultWindow::TranslationResultWindow(
     RegisterClass();
     createdChinese_ = S::IsChinese();
     const TranslationSettings initialSettings = LoadTranslationSettings();
-    sourcePreviewZoomFactor_ = (std::clamp)(initialSettings.sourcePreviewZoomFactor,
-        kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
-    translationPreviewZoomFactor_ = (std::clamp)(
-        initialSettings.translationPreviewZoomFactor,
-        kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
-    sourceFontSize_ = (std::clamp)(initialSettings.sourceFontSize,
-        kTranslationSourceFontSizeMin, kTranslationSourceFontSizeMax);
-    sourceEditFontSize_ = sourceFontSize_;
+    const bool ocrReview = sourceMode_ == TranslationSourceMode::OcrReview;
+    if (ocrReview) {
+        // 144 DPI design baseline, shared with the dashboard and this window:
+        // the quick OCR card follows the OCR font and zoom preferences, not
+        // the translation ones (translation zoom stays on its own setting).
+        const OcrSettings ocrSettings = LoadOcrSettings();
+        sourceFontSize_ = (std::clamp)(ocrSettings.ocrFontSize, 8, 32);
+        sourceEditFontSize_ = ocrSettings.resultEditFontSize > 0
+            ? (std::clamp)(ocrSettings.resultEditFontSize, 8, 32)
+            : sourceFontSize_;
+        sourcePreviewZoomFactor_ = (std::clamp)(ocrSettings.resultPreviewZoomFactor,
+            kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
+    } else {
+        sourcePreviewZoomFactor_ = (std::clamp)(initialSettings.sourcePreviewZoomFactor,
+            kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
+        translationPreviewZoomFactor_ = (std::clamp)(
+            initialSettings.translationPreviewZoomFactor,
+            kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
+        sourceFontSize_ = (std::clamp)(initialSettings.sourceFontSize,
+            kTranslationSourceFontSizeMin, kTranslationSourceFontSizeMax);
+        sourceEditFontSize_ = sourceFontSize_;
+    }
     // The window opens on the monitor that hosts the source rect, so the layout
     // DPI must be known before the one automatic-size model can be asked for a
     // size; content-driven metrics only arrive after the previews exist.
@@ -644,10 +660,7 @@ TranslationResultWindow::TranslationResultWindow(
         // durable application window as its owner.
         WS_EX_APPWINDOW,
         ClassName(),
-        sourceMode_ == TranslationSourceMode::SelectedText
-            ? (S::IsChinese() ? L"ZenCrop \u5212\u8bcd\u7ffb\u8bd1" :
-                L"ZenCrop Selection Translate")
-            : (S::IsChinese() ? L"ZenCrop \u7ffb\u8bd1" : L"ZenCrop Translate"),
+        WindowTitleText().c_str(),
         // A frameless popup needs these styles for standard taskbar
         // click-to-minimize behavior.
         WS_POPUP | WS_THICKFRAME | WS_CLIPCHILDREN | WS_SYSMENU | WS_MINIMIZEBOX,
@@ -657,287 +670,18 @@ TranslationResultWindow::TranslationResultWindow(
         SetLayoutDpi(NativeWindowDpi(window_));
         ApplyDarkWindowChrome();
         CreateControls(request);
-        const auto persistPreviewZoomFactor = [this](bool sourcePreview,
-                                                       double zoomFactor) {
-            if (!std::isfinite(zoomFactor)) return;
-            zoomFactor = (std::clamp)(zoomFactor,
-                kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
-            double& currentZoomFactor = sourcePreview
-                ? sourcePreviewZoomFactor_
-                : translationPreviewZoomFactor_;
-            if (std::abs(currentZoomFactor - zoomFactor) < 0.001) return;
-            currentZoomFactor = zoomFactor;
-            TranslationSettings settings = LoadTranslationSettings();
-            if (!settings.schemaSupported) return;
-            if (sourcePreview) {
-                settings.sourcePreviewZoomFactor = zoomFactor;
-            } else {
-                settings.translationPreviewZoomFactor = zoomFactor;
-            }
-            SaveTranslationSettings(settings);
-        };
-        const auto handlePreviewAccelerator = [this](UINT virtualKey, bool ctrlDown) {
-            if (!ctrlDown || virtualKey != L'W' || !window_ || !IsWindow(window_)) {
-                return false;
-            }
-            SendMessageW(window_, WM_CLOSE, 0, 0);
-            return true;
-        };
-        // Both OCR and selected-text launches use the same source preview.
-        // Selected text still keeps the editable Source mode so users can
-        // correct the text before translating again.
-        {
-            sourcePreview_ = std::make_unique<OcrMarkdownPreviewHost>();
-            OcrMarkdownPreviewHost::Callbacks sourcePreviewCallbacks;
-            sourcePreviewCallbacks.onAcceleratorKey = handlePreviewAccelerator;
-            sourcePreviewCallbacks.onZoomFactorChanged =
-                [persistPreviewZoomFactor, this](double zoomFactor) {
-                    persistPreviewZoomFactor(true, zoomFactor);
-                    // Zoom changes what the preview needs, so it has to move the
-                    // window the same way the Source editor's Ctrl+wheel does
-                    // after switching its font. The preview re-measures itself
-                    // at the new scale and reports the new content height.
-                    ResizeToAutomaticWindowSize();
-                };
-            sourcePreviewCallbacks.onPreviewEditorState = [this](
-                const OcrMarkdownPreviewHost::PreviewEditorState& state) {
-                if (hiddenRetained_) return;
-                sourcePreviewEditorActive_ = state.active;
-                sourcePreviewEditorContentUnits_ = state.contentUtf16Units;
-                sourcePreviewEditorHasText_ = state.hasNonWhitespace;
-                UpdateSourceModeButton();
-                UpdateSourceEditorFooterActions();
-                UpdateActionAvailability();
-                if (!state.active) CompleteTextEntryAfterEditorClose();
-            };
-            sourcePreviewCallbacks.onReady = [this]() {
-                if (hiddenRetained_) return;
-                sourcePreviewFailed_ = false;
-                if (sourcePreview_) {
-                    sourcePreview_->SetBounds(sourceContentRect_);
-                    sourcePreview_->RenderMarkdown(-1, sourceMarkdownText_, true);
-                }
-                UpdateSourceModeButton();
-                UpdateSourcePreviewVisibility();
-            };
-            sourcePreviewCallbacks.onContentMetrics = [this](
-                const OcrMarkdownPreviewHost::PreviewContentMetrics& metrics) {
-                if (hiddenRetained_ || !showSourceText_) return;
-                sourcePreviewMetricsValid_ = true;
-                sourcePreviewContentHeight_ = metrics.scrollHeight;
-                if (!sourcePreviewRenderReady_) {
-                    sourcePreviewRenderReady_ = true;
-                    UpdateSourcePreviewVisibility();
-                    StartPendingTextEntry();
-                }
-                // Every metrics pass is a content change (a re-render, a zoom
-                // step, a resize); the automatic model itself decides whether
-                // the requested size actually moved, so this cannot loop.
-                if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-            };
-            sourcePreviewCallbacks.onUnavailable = [this](const std::wstring&) {
-                sourcePreviewFailed_ = true;
-                sourcePreviewMetricsValid_ = false;
-                sourcePreviewRenderReady_ = false;
-                sourceDisplayMode_ = SourceDisplayMode::Source;
-                manualEntryPending_ = false;
-                UpdateSourceModeButton();
-                UpdateSourcePreviewVisibility();
-                if (manualEntryMode_ && sourceEdit_) SetFocus(sourceEdit_);
-                if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-            };
-            sourcePreviewCallbacks.onRenderError = [this](int, const std::wstring&) {
-                sourcePreviewFailed_ = true;
-                sourcePreviewMetricsValid_ = false;
-                sourcePreviewRenderReady_ = false;
-                sourceDisplayMode_ = SourceDisplayMode::Source;
-                manualEntryPending_ = false;
-                UpdateSourceModeButton();
-                UpdateSourcePreviewVisibility();
-                if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-            };
-            sourcePreviewCallbacks.onProcessFailed = [this]() {
-                sourcePreviewFailed_ = true;
-                sourcePreviewMetricsValid_ = false;
-                sourcePreviewRenderReady_ = false;
-                sourceDisplayMode_ = SourceDisplayMode::Source;
-                manualEntryPending_ = false;
-                UpdateSourceModeButton();
-                UpdateSourcePreviewVisibility();
-                if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-            };
-            sourcePreviewCallbacks.onPreviewDocumentEdit = [this](bool sourceRequired) {
-                if (busy_ || hiddenRetained_) return;
-                if (manualEntryMode_ && SourceText().empty()) {
-                    sourcePreview_->StartDocumentEditing(false);
-                } else if (sourceRequired) {
-                    SetSourceDisplayMode(SourceDisplayMode::Source, true);
-                } else if (sourcePreview_ && sourceDisplayMode_ == SourceDisplayMode::Preview) {
-                    sourcePreview_->StartDocumentEditing();
-                }
-            };
-            sourcePreviewCallbacks.onPreviewDocumentSave = [this](
-                const std::wstring& content,
-                const std::wstring& renderToken) {
-                if (!sourcePreview_ || hiddenRetained_) return;
-                if (busy_) {
-                    switchToSourceAfterDocumentSave_ = false;
-                    sourcePreview_->PostPreviewDocumentSaveResult(renderToken, false, L"busy");
-                    return;
-                }
-                const std::wstring normalized = NormalizeCardTextForWrap(content);
-                if (manualEntryMode_ &&
-                    !selection::HasNonWhitespace(normalized)) {
-                    sourcePreview_->PostPreviewDocumentSaveResult(
-                        renderToken, false, L"empty_text");
-                    return;
-                }
-                if (manualEntryMode_ &&
-                    (normalized.size() > selection::kMaxSelectionTextUnits ||
-                     !selection::IsValidSelectionUtf16(normalized))) {
-                    sourcePreview_->PostPreviewDocumentSaveResult(
-                        renderToken, false, L"too_large");
-                    return;
-                }
-                const bool translateAfterSave =
-                    manualEntryMode_ && !switchToSourceAfterDocumentSave_;
-                if (translateAfterSave) {
-                    translateAfterEditorClose_ = true;
-                    translateEntryGeneration_ = manualEntryGeneration_;
-                }
-                sourceMarkdownText_ = normalized;
-                suppressCommands_ = true;
-                SetControlText(sourceEdit_, normalized);
-                suppressCommands_ = false;
-                SetControlText(sourceCountLabel_, CharacterCountText(normalized));
-                UpdateActionAvailability();
-                MarkDirty();
-                sourcePreview_->PostPreviewDocumentSaveResult(renderToken, true);
-
-                const bool switchMode = switchToSourceAfterDocumentSave_;
-                switchToSourceAfterDocumentSave_ = false;
-                if (switchMode) {
-                    resolvingDocumentEditorSwitch_ = true;
-                    SetSourceDisplayMode(SourceDisplayMode::Source, true);
-                    resolvingDocumentEditorSwitch_ = false;
-                } else if (!translateAfterSave) {
-                    sourcePreviewMetricsValid_ = false;
-                    sourcePreviewRenderReady_ = false;
-                    sourcePreview_->RenderMarkdown(-1, sourceMarkdownText_, true);
-                }
-                ResizeToAutomaticWindowSize();
-            };
-            sourcePreviewCallbacks.onPreviewDocumentCancel = [this]() {
-                switchToSourceAfterDocumentSave_ = false;
-                if (cancelManualEditorRequested_) {
-                    cancelManualEditorRequested_ = false;
-                    translateAfterEditorClose_ = false;
-                    if (manualEntryMode_ && !SourceText().empty()) EndTextEntry();
-                }
-                UpdateSourceEditorFooterActions();
-            };
-            sourcePreviewCallbacks.onPreviewSelectionState =
-                [this](bool hasSelection, uint64_t generation) {
-                    UpdatePreviewSelectionState(
-                        PreviewSelectionHost::Source,
-                        hasSelection, generation);
-                };
-            sourcePreviewCallbacks.onStructuredSelectionPrepared =
-                [this](const std::wstring& token, uint64_t generation,
-                       bool success, const std::wstring& planJson,
-                       const std::wstring& errorCode) {
-                    HandleStructuredSelectionPrepared(
-                        PreviewSelectionHost::Source, token, generation,
-                        success, planJson, errorCode);
-                };
-            if (!sourcePreview_->Create(window_, sourceContentRect_,
-                std::move(sourcePreviewCallbacks))) {
-                sourcePreviewFailed_ = true;
-                sourceDisplayMode_ = SourceDisplayMode::Source;
-                sourcePreview_.reset();
-            } else {
-                sourcePreview_->SetZoomFactor(sourcePreviewZoomFactor_);
-                sourcePreview_->SetTextFontSize(sourceFontSize_);
-                sourcePreview_->Show(false);
-            }
+        if (!ocrReview) {
+            // Both OCR and selected-text launches use the same source preview.
+            // Selected text still keeps the editable Source mode so users can
+            // correct the text before translating again.
+            CreateSourcePreviewHost();
+            UpdateSourceModeButton();
+            CreateTranslationPreviewHost();
         }
+        // The quick OCR review creates both hosts on demand instead: a plain
+        // text result never spins up WebView2 for the original, and the
+        // translation host waits for the first translation to pass pre-flight.
         UpdateSourceModeButton();
-        translationPreview_ = std::make_unique<OcrMarkdownPreviewHost>();
-        OcrMarkdownPreviewHost::Callbacks previewCallbacks;
-        previewCallbacks.onAcceleratorKey = handlePreviewAccelerator;
-        previewCallbacks.onZoomFactorChanged =
-            [persistPreviewZoomFactor, this](double zoomFactor) {
-                persistPreviewZoomFactor(false, zoomFactor);
-                ResizeToAutomaticWindowSize();
-            };
-        previewCallbacks.onReady = [this]() {
-            if (hiddenRetained_) return;
-            translationPreviewFailed_ = false;
-            if (translationPreview_) {
-                translationPreview_->SetBounds(translationContentRect_);
-                translationPreview_->RenderMarkdown(-1, translationMarkdownText_, true);
-                UpdateTranslationPreviewVisibility();
-            }
-        };
-        previewCallbacks.onContentMetrics = [this](
-            const OcrMarkdownPreviewHost::PreviewContentMetrics& metrics) {
-            if (hiddenRetained_) return;
-            translationPreviewMetricsValid_ = true;
-            translationPreviewContentHeight_ = metrics.scrollHeight;
-            if (!translationPreviewRenderReady_) {
-                translationPreviewRenderReady_ = true;
-                UpdateTranslationPreviewVisibility();
-            }
-            if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-        };
-        previewCallbacks.onUnavailable = [this](const std::wstring&) {
-            translationPreviewFailed_ = true;
-            translationPreviewMetricsValid_ = false;
-            translationPreviewRenderReady_ = false;
-            UpdateTranslationPreviewVisibility();
-            if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-        };
-        previewCallbacks.onRenderError = [this](int, const std::wstring&) {
-            translationPreviewFailed_ = true;
-            translationPreviewMetricsValid_ = false;
-            translationPreviewRenderReady_ = false;
-            UpdateTranslationPreviewVisibility();
-            if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-        };
-        previewCallbacks.onProcessFailed = [this]() {
-            translationPreviewFailed_ = true;
-            translationPreviewMetricsValid_ = false;
-            translationPreviewRenderReady_ = false;
-            UpdateTranslationPreviewVisibility();
-            if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
-        };
-        previewCallbacks.onPreviewSelectionState =
-            [this](bool hasSelection, uint64_t generation) {
-                UpdatePreviewSelectionState(
-                    PreviewSelectionHost::Translation,
-                    hasSelection, generation);
-            };
-        previewCallbacks.onStructuredSelectionPrepared =
-            [this](const std::wstring& token, uint64_t generation,
-                   bool success, const std::wstring& planJson,
-                   const std::wstring& errorCode) {
-                HandleStructuredSelectionPrepared(
-                    PreviewSelectionHost::Translation, token, generation,
-                    success, planJson, errorCode);
-            };
-        if (!translationPreview_->Create(window_, translationContentRect_,
-            std::move(previewCallbacks))) {
-            translationPreviewFailed_ = true;
-            translationPreview_.reset();
-        } else {
-            translationPreview_->SetZoomFactor(translationPreviewZoomFactor_);
-            // The translation preview renders at the same font the native
-            // fallback edit measures with, otherwise the automatic height mixes
-            // two different typographies (the source preview has always done
-            // this; the translation side was left at the host default).
-            translationPreview_->SetTextFontSize(textFontSize_);
-            translationPreview_->Show(false);
-        }
         const SIZE layoutSize = CalculateAutomaticWindowSize();
         RECT currentRect = {};
         if (GetWindowRect(window_, &currentRect) &&
@@ -951,10 +695,384 @@ TranslationResultWindow::TranslationResultWindow(
     }
 }
 
+std::wstring TranslationResultWindow::WindowTitleText() const {
+    const bool zh = S::IsChinese();
+    switch (sourceMode_) {
+    case TranslationSourceMode::SelectedText:
+        return zh ? L"ZenCrop \u5212\u8bcd\u7ffb\u8bd1" : L"ZenCrop Selection Translate";
+    case TranslationSourceMode::OcrReview:
+        return zh ? L"ZenCrop OCR" : L"ZenCrop OCR";
+    default:
+        return zh ? L"ZenCrop \u7ffb\u8bd1" : L"ZenCrop Translate";
+    }
+}
+
+void TranslationResultWindow::PersistPreviewZoomFactor(
+    bool sourcePreview, double zoomFactor) {
+    if (!std::isfinite(zoomFactor)) return;
+    zoomFactor = (std::clamp)(zoomFactor,
+        kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
+    double& currentZoomFactor = sourcePreview
+        ? sourcePreviewZoomFactor_
+        : translationPreviewZoomFactor_;
+    if (std::abs(currentZoomFactor - zoomFactor) < 0.001) return;
+    currentZoomFactor = zoomFactor;
+    if (sourcePreview && sourceMode_ == TranslationSourceMode::OcrReview) {
+        // The quick OCR preview has its own persisted zoom, written as one
+        // field under the settings write lock.
+        UpdateOcrResultPreviewZoomFactor(zoomFactor);
+        return;
+    }
+    TranslationSettings settings = LoadTranslationSettings();
+    if (!settings.schemaSupported) return;
+    if (sourcePreview) {
+        settings.sourcePreviewZoomFactor = zoomFactor;
+    } else {
+        settings.translationPreviewZoomFactor = zoomFactor;
+    }
+    SaveTranslationSettings(settings);
+}
+
+bool TranslationResultWindow::HandlePreviewAccelerator(UINT virtualKey, bool ctrlDown) {
+    if (!ctrlDown || virtualKey != L'W' || !window_ || !IsWindow(window_)) {
+        return false;
+    }
+    SendMessageW(window_, WM_CLOSE, 0, 0);
+    return true;
+}
+
+bool TranslationResultWindow::CreateSourcePreviewHost() {
+    if (sourcePreview_) return !sourcePreviewFailed_;
+    if (!window_ || !IsWindow(window_)) return false;
+    sourcePreview_ = std::make_unique<OcrMarkdownPreviewHost>();
+    OcrMarkdownPreviewHost::Callbacks sourcePreviewCallbacks;
+    sourcePreviewCallbacks.onAcceleratorKey = [this](UINT virtualKey, bool ctrlDown) {
+        return HandlePreviewAccelerator(virtualKey, ctrlDown);
+    };
+    sourcePreviewCallbacks.onZoomFactorChanged =
+        [this](double zoomFactor) {
+            PersistPreviewZoomFactor(true, zoomFactor);
+            // Zoom changes what the preview needs, so it has to move the
+            // window the same way the Source editor's Ctrl+wheel does
+            // after switching its font. The preview re-measures itself
+            // at the new scale and reports the new content height.
+            ResizeToAutomaticWindowSize();
+        };
+    sourcePreviewCallbacks.onPreviewEditorState = [this](
+        const OcrMarkdownPreviewHost::PreviewEditorState& state) {
+        if (hiddenRetained_) return;
+        sourcePreviewEditorActive_ = state.active;
+        sourcePreviewEditorContentUnits_ = state.contentUtf16Units;
+        sourcePreviewEditorHasText_ = state.hasNonWhitespace;
+        UpdateSourceModeButton();
+        UpdateSourceEditorFooterActions();
+        UpdateActionAvailability();
+        if (!state.active) CompleteTextEntryAfterEditorClose();
+    };
+    sourcePreviewCallbacks.onReady = [this]() {
+        if (hiddenRetained_) return;
+        sourcePreviewFailed_ = false;
+        if (sourcePreview_) {
+            sourcePreview_->SetBounds(sourceContentRect_);
+            sourcePreview_->RenderMarkdown(-1, sourceMarkdownText_, true);
+        }
+        UpdateSourceModeButton();
+        UpdateSourcePreviewVisibility();
+    };
+    sourcePreviewCallbacks.onContentMetrics = [this](
+        const OcrMarkdownPreviewHost::PreviewContentMetrics& metrics) {
+        if (hiddenRetained_ || !showSourceText_) return;
+        sourcePreviewMetricsValid_ = true;
+        sourcePreviewContentHeight_ = metrics.scrollHeight;
+        if (!sourcePreviewRenderReady_) {
+            sourcePreviewRenderReady_ = true;
+            UpdateSourcePreviewVisibility();
+            StartPendingTextEntry();
+        }
+        // Every metrics pass is a content change (a re-render, a zoom
+        // step, a resize); the automatic model itself decides whether
+        // the requested size actually moved, so this cannot loop.
+        if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    sourcePreviewCallbacks.onUnavailable = [this](const std::wstring&) {
+        sourcePreviewFailed_ = true;
+        sourcePreviewMetricsValid_ = false;
+        sourcePreviewRenderReady_ = false;
+        sourceDisplayMode_ = SourceDisplayMode::Source;
+        manualEntryPending_ = false;
+        UpdateSourceModeButton();
+        UpdateSourcePreviewVisibility();
+        if (manualEntryMode_ && sourceEdit_) SetFocus(sourceEdit_);
+        if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    sourcePreviewCallbacks.onRenderError = [this](int, const std::wstring&) {
+        sourcePreviewFailed_ = true;
+        sourcePreviewMetricsValid_ = false;
+        sourcePreviewRenderReady_ = false;
+        sourceDisplayMode_ = SourceDisplayMode::Source;
+        manualEntryPending_ = false;
+        UpdateSourceModeButton();
+        UpdateSourcePreviewVisibility();
+        if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    sourcePreviewCallbacks.onProcessFailed = [this]() {
+        sourcePreviewFailed_ = true;
+        sourcePreviewMetricsValid_ = false;
+        sourcePreviewRenderReady_ = false;
+        sourceDisplayMode_ = SourceDisplayMode::Source;
+        manualEntryPending_ = false;
+        UpdateSourceModeButton();
+        UpdateSourcePreviewVisibility();
+        if (!sourceMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    sourcePreviewCallbacks.onPreviewDocumentEdit = [this](bool sourceRequired) {
+        if (busy_ || hiddenRetained_) return;
+        if (manualEntryMode_ && SourceText().empty()) {
+            sourcePreview_->StartDocumentEditing(false);
+        } else if (sourceRequired) {
+            SetSourceDisplayMode(SourceDisplayMode::Source, true);
+        } else if (sourcePreview_ && sourceDisplayMode_ == SourceDisplayMode::Preview) {
+            sourcePreview_->StartDocumentEditing();
+        }
+    };
+    sourcePreviewCallbacks.onPreviewDocumentSave = [this](
+        const std::wstring& content,
+        const std::wstring& renderToken) {
+        if (!sourcePreview_ || hiddenRetained_) return;
+        if (busy_) {
+            switchToSourceAfterDocumentSave_ = false;
+            sourcePreview_->PostPreviewDocumentSaveResult(renderToken, false, L"busy");
+            return;
+        }
+        const std::wstring normalized = NormalizeCardTextForWrap(content);
+        if (manualEntryMode_ &&
+            !selection::HasNonWhitespace(normalized)) {
+            sourcePreview_->PostPreviewDocumentSaveResult(
+                renderToken, false, L"empty_text");
+            return;
+        }
+        if (manualEntryMode_ &&
+            (normalized.size() > selection::kMaxSelectionTextUnits ||
+             !selection::IsValidSelectionUtf16(normalized))) {
+            sourcePreview_->PostPreviewDocumentSaveResult(
+                renderToken, false, L"too_large");
+            return;
+        }
+        const bool translateAfterSave =
+            manualEntryMode_ && !switchToSourceAfterDocumentSave_;
+        if (translateAfterSave) {
+            translateAfterEditorClose_ = true;
+            translateEntryGeneration_ = manualEntryGeneration_;
+        }
+        sourceMarkdownText_ = normalized;
+        suppressCommands_ = true;
+        SetControlText(sourceEdit_, normalized);
+        suppressCommands_ = false;
+        SetControlText(sourceCountLabel_, CharacterCountText(normalized));
+        UpdateActionAvailability();
+        MarkDirty();
+        sourcePreview_->PostPreviewDocumentSaveResult(renderToken, true);
+
+        const bool switchMode = switchToSourceAfterDocumentSave_;
+        switchToSourceAfterDocumentSave_ = false;
+        if (switchMode) {
+            resolvingDocumentEditorSwitch_ = true;
+            SetSourceDisplayMode(SourceDisplayMode::Source, true);
+            resolvingDocumentEditorSwitch_ = false;
+        } else if (!translateAfterSave) {
+            sourcePreviewMetricsValid_ = false;
+            sourcePreviewRenderReady_ = false;
+            sourcePreview_->RenderMarkdown(-1, sourceMarkdownText_, true);
+        }
+        ResizeToAutomaticWindowSize();
+    };
+    sourcePreviewCallbacks.onPreviewDocumentCancel = [this]() {
+        switchToSourceAfterDocumentSave_ = false;
+        if (cancelManualEditorRequested_) {
+            cancelManualEditorRequested_ = false;
+            translateAfterEditorClose_ = false;
+            if (manualEntryMode_ && !SourceText().empty()) EndTextEntry();
+        }
+        UpdateSourceEditorFooterActions();
+    };
+    sourcePreviewCallbacks.onPreviewSelectionState =
+        [this](bool hasSelection, uint64_t generation) {
+            UpdatePreviewSelectionState(
+                PreviewSelectionHost::Source,
+                hasSelection, generation);
+        };
+    sourcePreviewCallbacks.onStructuredSelectionPrepared =
+        [this](const std::wstring& token, uint64_t generation,
+               bool success, const std::wstring& planJson,
+               const std::wstring& errorCode) {
+            HandleStructuredSelectionPrepared(
+                PreviewSelectionHost::Source, token, generation,
+                success, planJson, errorCode);
+        };
+    if (!sourcePreview_->Create(window_, sourceContentRect_,
+        std::move(sourcePreviewCallbacks))) {
+        sourcePreviewFailed_ = true;
+        sourceDisplayMode_ = SourceDisplayMode::Source;
+        sourcePreview_.reset();
+        return false;
+    }
+    sourcePreviewFailed_ = false;
+    sourcePreview_->SetZoomFactor(sourcePreviewZoomFactor_);
+    sourcePreview_->SetTextFontSize(sourceFontSize_);
+    sourcePreview_->Show(false);
+    return true;
+}
+
+bool TranslationResultWindow::CreateTranslationPreviewHost() {
+    if (translationPreview_) return !translationPreviewFailed_;
+    if (!window_ || !IsWindow(window_)) return false;
+    translationPreview_ = std::make_unique<OcrMarkdownPreviewHost>();
+    OcrMarkdownPreviewHost::Callbacks previewCallbacks;
+    previewCallbacks.onAcceleratorKey = [this](UINT virtualKey, bool ctrlDown) {
+        return HandlePreviewAccelerator(virtualKey, ctrlDown);
+    };
+    previewCallbacks.onZoomFactorChanged =
+        [this](double zoomFactor) {
+            PersistPreviewZoomFactor(false, zoomFactor);
+            ResizeToAutomaticWindowSize();
+        };
+    previewCallbacks.onReady = [this]() {
+        if (hiddenRetained_) return;
+        translationPreviewFailed_ = false;
+        if (translationPreview_) {
+            translationPreview_->SetBounds(translationContentRect_);
+            translationPreview_->RenderMarkdown(-1, translationMarkdownText_, true);
+            UpdateTranslationPreviewVisibility();
+        }
+    };
+    previewCallbacks.onContentMetrics = [this](
+        const OcrMarkdownPreviewHost::PreviewContentMetrics& metrics) {
+        if (hiddenRetained_) return;
+        translationPreviewMetricsValid_ = true;
+        translationPreviewContentHeight_ = metrics.scrollHeight;
+        if (!translationPreviewRenderReady_) {
+            translationPreviewRenderReady_ = true;
+            UpdateTranslationPreviewVisibility();
+        }
+        if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    previewCallbacks.onUnavailable = [this](const std::wstring&) {
+        translationPreviewFailed_ = true;
+        translationPreviewMetricsValid_ = false;
+        translationPreviewRenderReady_ = false;
+        UpdateTranslationPreviewVisibility();
+        if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    previewCallbacks.onRenderError = [this](int, const std::wstring&) {
+        translationPreviewFailed_ = true;
+        translationPreviewMetricsValid_ = false;
+        translationPreviewRenderReady_ = false;
+        UpdateTranslationPreviewVisibility();
+        if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    previewCallbacks.onProcessFailed = [this]() {
+        translationPreviewFailed_ = true;
+        translationPreviewMetricsValid_ = false;
+        translationPreviewRenderReady_ = false;
+        UpdateTranslationPreviewVisibility();
+        if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
+    };
+    previewCallbacks.onPreviewSelectionState =
+        [this](bool hasSelection, uint64_t generation) {
+            UpdatePreviewSelectionState(
+                PreviewSelectionHost::Translation,
+                hasSelection, generation);
+        };
+    previewCallbacks.onStructuredSelectionPrepared =
+        [this](const std::wstring& token, uint64_t generation,
+               bool success, const std::wstring& planJson,
+               const std::wstring& errorCode) {
+            HandleStructuredSelectionPrepared(
+                PreviewSelectionHost::Translation, token, generation,
+                success, planJson, errorCode);
+        };
+    if (!translationPreview_->Create(window_, translationContentRect_,
+        std::move(previewCallbacks))) {
+        translationPreviewFailed_ = true;
+        translationPreview_.reset();
+        return false;
+    }
+    translationPreviewFailed_ = false;
+    translationPreview_->SetZoomFactor(translationPreviewZoomFactor_);
+    // The translation preview renders at the same font the native
+    // fallback edit measures with, otherwise the automatic height mixes
+    // two different typographies (the source preview has always done
+    // this; the translation side was left at the host default).
+    translationPreview_->SetTextFontSize(textFontSize_);
+    translationPreview_->Show(false);
+    return true;
+}
+
+bool TranslationResultWindow::EnsureSourcePreviewHost() {
+    if (!CreateSourcePreviewHost()) return false;
+    UpdateSourceModeButton();
+    LayoutControls();
+    return true;
+}
+
+bool TranslationResultWindow::EnsureTranslationPreviewHost() {
+    if (!CreateTranslationPreviewHost()) return false;
+    UpdateTranslationPreviewVisibility();
+    return true;
+}
+
+void TranslationResultWindow::ApplyOcrReviewRecognition(
+    const std::wstring& text, OcrResultInitialView view,
+    DWORD elapsedMs, bool autoCopied) {
+    ocrElapsedMs_ = elapsedMs;
+    ocrAutoCopied_ = autoCopied;
+    if (view == OcrResultInitialView::MarkdownPreview) {
+        EnsureSourcePreviewHost();
+    }
+    SetSourceText(text);
+    const auto displayMode = view == OcrResultInitialView::MarkdownPreview
+        ? SourceDisplayMode::Preview : SourceDisplayMode::Source;
+    if (displayMode != sourceDisplayMode_) SetSourceDisplayMode(displayMode);
+    UpdateOcrReviewStatus();
+    UpdateActionAvailability();
+    ResizeToAutomaticWindowSize();
+}
+
+void TranslationResultWindow::BeginOcrReviewTranslation() {
+    if (!IsOcrReviewSingleCard()) return;
+    // The translation preview host is created only now, when the first
+    // translation passed its pre-flight; a WebView2 failure falls back to the
+    // native translation edit.
+    EnsureTranslationPreviewHost();
+    hasTranslationStarted_ = true;
+    // The original is visible on the first expansion whatever the saved
+    // show-source preference says; the toggle is live from here on.
+    showSourceText_ = true;
+    SetControlVisible(translateButton_, false);
+    InvalidateRect(window_, nullptr, TRUE);
+    LayoutControls();
+    ResizeToAutomaticWindowSize();
+}
+
+void TranslationResultWindow::UpdateOcrReviewStatus() {
+    if (!sourceStatusLabel_) return;
+    const bool zh = S::IsChinese();
+    const wchar_t* copyStatus = ocrAutoCopied_
+        ? (zh ? L"\u2713 \u5df2\u81ea\u52a8\u590d\u5236" : L"\u2713 Auto-copied")
+        : (zh ? L"\u590d\u5236\u5931\u8d25" : L"Copy failed");
+    std::wstring text = copyStatus;
+    if (ocrElapsedMs_ > 0) {
+        // OWN-113: pure seconds label (WideStringUtils). Both locales use %.1fs.
+        text += L" \u00b7 " + WideFormatSeconds1(ocrElapsedMs_ / 1000.0);
+    }
+    SetControlText(sourceStatusLabel_, text);
+}
+
 bool TranslationResultWindow::PostAsyncError(
     HWND window, uint64_t workflowGeneration,
     const std::wstring& message, bool retryOcr) {
-    if (!window || !IsWindow(window)) return false;
+    std::lock_guard lock(g_asyncErrorDeliveryMutex);
+    if (!window || GetWindowLongPtrW(window, GWLP_USERDATA) == 0) return false;
     AsyncErrorPayload* payload = nullptr;
     try {
         payload = new AsyncErrorPayload{workflowGeneration, message, retryOcr};
@@ -983,25 +1101,6 @@ TranslationResultWindow::~TranslationResultWindow() {
     if (windowHandle && IsWindow(windowHandle)) {
         KillTimer(windowHandle, kResizeAnimationTimer);
     }
-    const auto drainAsyncErrors = [](HWND filter) {
-        MSG message = {};
-        while (PeekMessageW(&message, filter,
-            kAsyncErrorMessage, kAsyncErrorMessage, PM_REMOVE)) {
-            delete reinterpret_cast<AsyncErrorPayload*>(message.lParam);
-        }
-    };
-    // A coordinator failure can enqueue an async error immediately before the
-    // result window is closed. Remove those heap payloads on the UI thread so
-    // DestroyWindow cannot leave an undelivered lParam behind.
-    {
-        // Prefer an HWND-filtered drain. After WM_NCDESTROY the handle is no
-        // longer usable, but this message id is private to result windows and
-        // its payload type is uniform, so a thread-queue drain still closes
-        // the ownership gap without touching unrelated application messages.
-        const HWND filter = (windowHandle && IsWindow(windowHandle))
-            ? windowHandle : nullptr;
-        drainAsyncErrors(filter);
-    }
     if (translationPreview_) {
         translationPreview_->Destroy();
         translationPreview_.reset();
@@ -1013,11 +1112,6 @@ TranslationResultWindow::~TranslationResultWindow() {
     if (pinToolTip_ && IsWindow(pinToolTip_)) DestroyWindow(pinToolTip_);
     pinToolTip_ = nullptr;
     if (windowHandle && IsWindow(windowHandle)) DestroyWindow(windowHandle);
-    // A callback can race the first drain while DestroyWindow is dispatching
-    // WM_DESTROY/WM_NCDESTROY. Once the handle is gone, private result-window
-    // messages have no receiver; drain them from this UI thread as the final
-    // ownership boundary.
-    drainAsyncErrors(nullptr);
     font_.reset();
     compactFont_.reset();
     titleFont_.reset();
@@ -1055,7 +1149,8 @@ void TranslationResultWindow::RebuildLocalizedMenuModels() {
     AddLanguage(targetLanguages_, L"\u65e5\u672c\u8a9e", L"ja");
     AddLanguage(targetLanguages_, L"\ud55c\uad6d\uc5b4", L"ko");
 
-    if (sourceMode_ == TranslationSourceMode::OcrImage) {
+    if (sourceMode_ == TranslationSourceMode::OcrImage ||
+        sourceMode_ == TranslationSourceMode::OcrReview) {
         // Mirrors Settings > OCR "Mode" (same wording, same order). The local
         // PaddleOCR entry is the PaddleOCR-VL 1.6 document-parsing route; there
         // is no separate image entry, so the window cannot silently drop the
@@ -1092,10 +1187,11 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
     stageLabel_ = create(0, L"STATIC",
         sourceMode_ == TranslationSourceMode::SelectedText
             ? (S::IsChinese() ? L"\u6b63\u5728\u7ffb\u8bd1\u2026" : L"Translating...")
+            : sourceMode_ == TranslationSourceMode::OcrReview ? L""
             : (S::IsChinese() ? L"\u6b63\u5728\u8bc6\u522b\u6587\u5b57\u2026" :
                 L"Recognizing text..."),
         staticStyle, kStageLabel);
-    if (sourceMode_ == TranslationSourceMode::OcrImage) {
+    if (ShowsOcrControls()) {
         engineLabel_ = create(0, L"BUTTON", L"", buttonStyle, kEngineLabel);
     }
     targetLabel_ = create(0, L"STATIC", L"\u2192", staticStyle | SS_CENTER,
@@ -1149,7 +1245,7 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
         S::IsChinese() ? L"\u4fdd\u5b58" : L"Save", buttonStyle, kSourceEditorSave);
     ShowWindow(sourceEditorCancelButton_, SW_HIDE);
     ShowWindow(sourceEditorSaveButton_, SW_HIDE);
-    if (sourceMode_ == TranslationSourceMode::OcrImage) {
+    if (ShowsOcrControls()) {
         recognizeButton_ = create(0, L"BUTTON",
             S::IsChinese() ? L"\u91cd\u65b0\u8bc6\u522b" : L"Recognize again",
             buttonStyle, kRecognizeAgain);
@@ -1159,6 +1255,21 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
         buttonStyle, kRetranslate);
     cancelButton_ = create(0, L"BUTTON",
         S::IsChinese() ? L"\u53d6\u6d88" : L"Cancel", buttonStyle, kCancel);
+    const bool ocrReview = sourceMode_ == TranslationSourceMode::OcrReview;
+    if (ocrReview) {
+        // The single card's primary action and its footer status line.
+        translateButton_ = create(0, L"BUTTON",
+            S::IsChinese() ? L"\u7ffb\u8bd1" : L"Translate", buttonStyle, kTranslate);
+        sourceStatusLabel_ = create(0, L"STATIC", L"", staticStyle, kSourceStatus);
+        if (sourceStatusLabel_ && font_) {
+            SendMessageW(sourceStatusLabel_, WM_SETFONT,
+                reinterpret_cast<WPARAM>(font_.get()), TRUE);
+        }
+        if (translateButton_ && compactFont_) {
+            SendMessageW(translateButton_, WM_SETFONT,
+                reinterpret_cast<WPARAM>(compactFont_.get()), TRUE);
+        }
+    }
     pinButton_ = create(0, L"BUTTON", L"", buttonStyle, kPin);
     sourceModeButton_ = create(0, L"BUTTON",
         S::IsChinese() ? L"\u539f\u6587" : L"Source", buttonStyle,
@@ -1172,7 +1283,8 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
                           targetCombo_, providerCombo_, modelCombo_, copySourceButton_, copyTranslationButton_,
                           sourceEditorCancelButton_, sourceEditorSaveButton_, recognizeButton_,
                           retranslateButton_, cancelButton_, pinButton_,
-                          sourceModeButton_, minimizeButton_, closeButton_}) {
+                          sourceModeButton_, minimizeButton_, closeButton_,
+                          translateButton_}) {
         if (control) {
             SetWindowSubclass(control, TranslationChildKeyboardProc,
                 kTranslationChildKeyboardSubclass, 0);
@@ -1301,7 +1413,7 @@ void TranslationResultWindow::AddOcrRoute(const wchar_t* label, const wchar_t* v
 }
 
 void TranslationResultWindow::ShowOcrRouteMenu() {
-    if (sourceMode_ != TranslationSourceMode::OcrImage ||
+    if (!ShowsOcrControls() ||
         !engineLabel_ || ocrRoutes_.empty() || busy_) return;
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
@@ -1327,9 +1439,7 @@ void TranslationResultWindow::ShowOcrRouteMenu() {
         index >= static_cast<int>(ocrRoutes_.size())) return;
     if (index == ocrRouteIndex_) return;
     ocrRouteIndex_ = index;
-    const std::wstring label = OcrRouteButtonLabel(ocrRoutes_[ocrRouteIndex_].value);
-    SetWindowTextW(engineLabel_, label.c_str());
-    InvalidateRect(engineLabel_, nullptr, TRUE);
+    SetOcrEngineRoute(ocrRoutes_[ocrRouteIndex_].value);
     SetStage(S::IsChinese()
         ? L"OCR 已更改，请点击重新识别"
         : L"OCR changed; click Recognize again");
@@ -1471,7 +1581,10 @@ void TranslationResultWindow::RefreshModelOptions() {
     modelOptions_.clear();
     modelLabels_.clear();
     modelIndex_ = -1;
-    const TranslationSettings settings = LoadTranslationSettings();
+    TranslationSettings settings = LoadTranslationSettings();
+    if (sourceMode_ == TranslationSourceMode::OcrReview) {
+        settings.activeProviderId = SelectedProvider();
+    }
     const auto* profile = FindActiveTranslationProvider(settings);
     if (!profile) {
         if (modelCombo_) {
@@ -1706,7 +1819,7 @@ void TranslationResultWindow::FitToMonitorWorkArea(HMONITOR monitor, UINT target
     const UINT dpi = targetDpi ? targetDpi : LayoutDpi();
     const int gap = ScaleForDpi(10, dpi);
     const int minimumWidth = MinimumWindowWidth(dpi, monitor);
-    const int minimumHeight = ScaleForDpi(420, dpi);
+    const int minimumHeight = MinimumWindowHeight(dpi);
     const int workWidth = static_cast<int>(info.rcWork.right - info.rcWork.left);
     const int workHeight = static_cast<int>(info.rcWork.bottom - info.rcWork.top);
     const int availableWidth = (std::max)(0, workWidth - gap * 2);
@@ -1750,11 +1863,11 @@ SIZE TranslationResultWindow::CalculateAutomaticWindowSize() const {
     HMONITOR monitor = MonitorFromRect(&sourceRect_, MONITOR_DEFAULTTONEAREST);
     MONITORINFO monitorInfo = { sizeof(monitorInfo) };
     if (!monitor || !GetMonitorInfoW(monitor, &monitorInfo)) {
-        return { MinimumWindowWidth(dpi), ScaleForDpi(680, dpi) };
+        return { MinimumWindowWidth(dpi), MinimumWindowHeight(dpi) };
     }
 
     const int minWidth = MinimumWindowWidth(dpi, monitor);
-    const int minHeight = ScaleForDpi(420, dpi);
+    const int minHeight = MinimumWindowHeight(dpi);
     // A preview renders at its own zoom factor while the proxy measurements run
     // on the native font, so the zoom belongs in the width requirement too:
     // otherwise the one control the preview mode offers would move the height
@@ -1872,8 +1985,13 @@ SIZE TranslationResultWindow::CalculateAutomaticWindowSize() const {
     const int minimumSourceHeight = ScaleForDpi(kTranslationSourceMinHeight, dpi);
     const int minimumTranslationHeight = ScaleForDpi(
         kTranslationTranslationMinHeight, dpi);
-    int desiredBodyHeight = (std::max)(minimumBodyHeight, cropHeightHint);
-    if (showSourceText_) {
+    int desiredBodyHeight = (std::max)(minimumBodyHeight,
+        IsOcrReviewSingleCard() ? 0 : cropHeightHint);
+    if (IsOcrReviewSingleCard()) {
+        // One card, sized to its own content: a one-line result stays compact,
+        // a long text grows until the work area caps it.
+        desiredBodyHeight = (std::max)(desiredBodyHeight, sourceDesiredHeight);
+    } else if (showSourceText_) {
         desiredBodyHeight = (std::max)(desiredBodyHeight,
             sourceDesiredHeight + minimumTranslationHeight);
     } else {
@@ -2081,11 +2199,15 @@ void TranslationResultWindow::SetStage(const std::wstring& stage) {
         // Let the existing layout pass place the elapsed label before showing
         // it. In the bordered variant it may not have received geometry yet.
         LayoutControls();
+    } else if (IsOcrReviewSingleCard()) {
+        // The single card shares one footer slot between the stage and the
+        // copy status, so the swap has to re-run the layout.
+        LayoutControls();
     }
 }
 
 void TranslationResultWindow::BeginOcrElapsed() {
-    if (sourceMode_ != TranslationSourceMode::OcrImage ||
+    if (!ShowsOcrControls() ||
         !window_ || !IsWindow(window_)) return;
     showOcrElapsed_ = true;
     ocrStartedTick_ = GetTickCount64();
@@ -2094,7 +2216,7 @@ void TranslationResultWindow::BeginOcrElapsed() {
 }
 
 void TranslationResultWindow::EndOcrElapsed() {
-    if (sourceMode_ != TranslationSourceMode::OcrImage) return;
+    if (!ShowsOcrControls()) return;
     showOcrElapsed_ = false;
     ocrStartedTick_ = 0;
     if (window_ && IsWindow(window_)) KillTimer(window_, kOcrElapsedTimer);
@@ -2146,22 +2268,16 @@ void TranslationResultWindow::UpdateTranslationElapsedStage() {
         (lastStageText_ + L" " + WideFormatSeconds1(elapsed)).c_str());
 }
 
-void TranslationResultWindow::SetOcrEngineLabel(const std::wstring& label) {
-    if (sourceMode_ != TranslationSourceMode::OcrImage) return;
-    // A pending route change temporarily shows the selected route here;
-    // recognition restores the actual engine label supplied by the coordinator.
+void TranslationResultWindow::SetOcrEngineRoute(const std::wstring& route) {
     if (!engineLabel_) return;
-    wchar_t current[128] = {};
-    GetWindowTextW(engineLabel_, current, static_cast<int>(std::size(current)));
-    if (std::wstring(current) == label) return;
-    SetWindowTextW(engineLabel_, label.c_str());
+    displayedOcrEngineRoute_ = route;
     // The route combo is measured from this text, so a longer badge has to widen
     // the shared combo width now rather than at the next unrelated layout pass.
-    LayoutControls();
+    if (SetControlText(engineLabel_, OcrRouteButtonLabel(route))) LayoutControls();
 }
 
 void TranslationResultWindow::SetOcrRouteSelection(const std::wstring& route) {
-    if (sourceMode_ != TranslationSourceMode::OcrImage) return;
+    if (!ShowsOcrControls()) return;
     for (size_t index = 0; index < ocrRoutes_.size(); ++index) {
         if (ocrRoutes_[index].value == route) {
             ocrRouteIndex_ = static_cast<int>(index);
@@ -2183,7 +2299,10 @@ void TranslationResultWindow::SetSourceText(const std::wstring& text) {
     sourceMarkdownText_ = displayText;
     sourceDisplayMode_ = waitForPreview
         ? SourceDisplayMode::Preview : SourceDisplayMode::Source;
-    sourcePreviewFailed_ = !waitForPreview;
+    // A missing host means "not created yet" only for the quick OCR review
+    // (its preview is created on demand); everywhere else it is a failure.
+    sourcePreviewFailed_ = sourcePreview_ ? !waitForPreview
+        : sourceMode_ != TranslationSourceMode::OcrReview;
     sourcePreviewMetricsValid_ = false;
     sourcePreviewRenderReady_ = false;
     sourcePreviewContentHeight_ = 0;
@@ -2281,6 +2400,11 @@ void TranslationResultWindow::SetBusy(bool busy) {
     UpdateActionAvailability();
     SetControlVisible(retranslateButton_, !busy_ && !retryOcrMode_);
     SetControlVisible(cancelButton_, busy_);
+    // The single quick OCR card swaps its primary action for Cancel while busy;
+    // once the translation card exists, Cancel lives in that card's footer.
+    if (translateButton_) {
+        SetControlVisible(translateButton_, IsOcrReviewSingleCard() && !busy_);
+    }
 }
 
 void TranslationResultWindow::SetSourceDisplayMode(
@@ -2317,8 +2441,12 @@ void TranslationResultWindow::UpdateSourceModeButton() {
         sourceDisplayMode_ == SourceDisplayMode::Preview
             ? (S::IsChinese() ? L"\u539f\u6587" : L"Source")
             : (S::IsChinese() ? L"\u9884\u89c8" : L"Preview"));
-    const bool available = !busy_ && showSourceText_ && sourcePreview_ &&
-        !sourcePreviewFailed_ && !sourcePreview_->IsEditorActionPending();
+    // Without a host the button is available only for the quick OCR review,
+    // whose preview is created on demand; a failed host keeps it disabled.
+    const bool previewUsable = sourcePreview_
+        ? (!sourcePreviewFailed_ && !sourcePreview_->IsEditorActionPending())
+        : (sourceMode_ == TranslationSourceMode::OcrReview && !sourcePreviewFailed_);
+    const bool available = !busy_ && showSourceText_ && previewUsable;
     const bool enabledChanged = (IsWindowEnabled(sourceModeButton_) != FALSE) != available;
     if (enabledChanged) EnableWindow(sourceModeButton_, available);
     if (textChanged || enabledChanged) InvalidateRect(sourceModeButton_, nullptr, TRUE);
@@ -2357,7 +2485,7 @@ bool TranslationResultWindow::ResolveDocumentEditorBeforeSourceMode() {
 }
 
 void TranslationResultWindow::UpdateSourcePreviewVisibility() {
-    const bool previewReady = !busy_ && showSourceText_ &&
+    const bool previewReady = (!busy_ || sourceMode_ == TranslationSourceMode::OcrReview) && showSourceText_ &&
         sourceDisplayMode_ == SourceDisplayMode::Preview &&
         sourcePreview_ && sourcePreview_->IsReady() &&
         sourcePreviewRenderReady_ && !sourcePreviewFailed_ &&
@@ -2397,10 +2525,13 @@ void TranslationResultWindow::CancelSourceDocumentEditor() {
 }
 
 void TranslationResultWindow::UpdateTranslationPreviewVisibility() {
-    const bool previewReady = translationPreview_ &&
+    // The translation card does not exist on the single quick OCR card, so
+    // neither its native edit nor its preview may show there.
+    const bool cardVisible = !IsOcrReviewSingleCard();
+    const bool previewReady = cardVisible && translationPreview_ &&
         translationPreview_->IsReady() && !translationPreviewFailed_ &&
         translationPreviewRenderReady_ && !translationMarkdownText_.empty();
-    SetControlVisible(translationEdit_, !previewReady);
+    SetControlVisible(translationEdit_, cardVisible && !previewReady);
     if (translationPreview_) {
         translationPreview_->Show(presentationActive_ && !hiddenRetained_ && !IsIconic(window_) && previewReady);
         translationPreview_->SetBounds(translationContentRect_);
@@ -2434,6 +2565,9 @@ void TranslationResultWindow::SetShowWindowBorder(bool show) {
 }
 
 void TranslationResultWindow::SetShowSourceText(bool show) {
+    // The single quick OCR card always shows the original: the preference is
+    // consulted from the first expansion on.
+    if (IsOcrReviewSingleCard()) return;
     if (showSourceText_ == show) return;
     if (!show && sourceSplitterDragging_) {
         sourceSplitterDragging_ = false;
@@ -2464,7 +2598,9 @@ void TranslationResultWindow::SetShowSourceText(bool show) {
             sourcePreviewMetricsValid_ = false;
             sourcePreviewContentHeight_ = 0;
             sourcePreviewRenderReady_ = false;
-            if (sourceDisplayMode_ == SourceDisplayMode::Preview) {
+            if (sourceDisplayMode_ == SourceDisplayMode::Preview && sourcePreview_) {
+                // Give the preview real bounds before it measures the new render.
+                LayoutControls();
                 sourcePreview_->RenderMarkdown(-1, sourceMarkdownText_, true);
             }
         }
@@ -2482,6 +2618,8 @@ void TranslationResultWindow::SetShowSourceText(bool show) {
 }
 
 void TranslationResultWindow::SetRetryOcrMode(bool retryOcr) {
+    // The quick OCR review never enters retry mode: a failed or cancelled
+    // re-recognition keeps the previous text, which stays translatable.
     const bool next = sourceMode_ == TranslationSourceMode::OcrImage && retryOcr;
     if (retryOcrMode_ == next) return;
     retryOcrMode_ = next;
@@ -2572,6 +2710,9 @@ void TranslationResultWindow::CopyControlText(HWND control) {
 }
 
 void TranslationResultWindow::MarkDirty() {
+    // The single card has no previous translation to update: the Translate
+    // action simply becomes available and the status line stays.
+    if (IsOcrReviewSingleCard()) return;
     if (busy_ || suppressCommands_) return;
     SetStage(S::IsChinese()
         ? L"\u5df2\u4fee\u6539\uff0c\u70b9\u51fb\u91cd\u65b0\u7ffb\u8bd1\u4ee5\u66f4\u65b0"
@@ -2586,6 +2727,9 @@ void TranslationResultWindow::UpdateActionAvailability() {
         selection::IsValidSelectionUtf16(source) && !sourcePreviewEditorActive_;
     if (retranslateButton_) {
         EnableWindow(retranslateButton_, !busy_ && !retryOcrMode_ && hasSource);
+    }
+    if (translateButton_) {
+        EnableWindow(translateButton_, !busy_ && hasSource);
     }
     if (cancelButton_) {
         EnableWindow(cancelButton_, busy_);
@@ -2628,11 +2772,12 @@ void TranslationResultWindow::InvokeCommandSafely(Command command) noexcept {
 }
 
 void TranslationResultWindow::FocusRelative(HWND current, bool previous) {
-    const std::array<HWND, 17> controls = {
+    const std::array<HWND, 18> controls = {
         showSourceToggle_, providerCombo_, modelCombo_, sourceCombo_, targetCombo_, sourceEdit_,
         copySourceButton_, sourceEditorCancelButton_, sourceEditorSaveButton_,
         translationEdit_, copyTranslationButton_, retranslateButton_, cancelButton_,
         sourceModeButton_, pinButton_, minimizeButton_, closeButton_,
+        translateButton_,
     };
     std::vector<HWND> focusable;
     focusable.reserve(controls.size());
@@ -2670,7 +2815,17 @@ void TranslationResultWindow::HandleChildKey(HWND child, WPARAM key) {
     if (virtualKey == L'W' && (key & kTranslationChildKeyControl) != 0) {
         SendMessageW(window_, WM_CLOSE, 0, 0);
     } else if (virtualKey == VK_ESCAPE) {
-        if (!busy_ && sourcePreview_ && sourcePreview_->HasActiveEditor()) {
+        if (sourceMode_ == TranslationSourceMode::OcrReview) {
+            // Busy first (cancel the OCR/translation in flight), then leave
+            // an active editor, then close. Ctrl+W always closes.
+            if (busy_) {
+                HandleEscape();
+            } else if (sourcePreview_ && sourcePreview_->HasActiveEditor()) {
+                CancelSourceDocumentEditor();
+            } else {
+                HandleEscape();
+            }
+        } else if (!busy_ && sourcePreview_ && sourcePreview_->HasActiveEditor()) {
             CancelSourceDocumentEditor();
         } else {
             HandleEscape();
@@ -2725,10 +2880,19 @@ void TranslationResultWindow::RefreshFontForLayoutDpi() {
 }
 
 void TranslationResultWindow::AdjustSourceEditFontSize(int step, bool reset) {
+    if (reset && sourceMode_ == TranslationSourceMode::OcrReview) {
+        sourceFontSize_ = LoadOcrSettings().ocrFontSize;
+    }
     const int next = reset
         ? sourceFontSize_
         : (std::clamp)(sourceEditFontSize_ + step,
             kTranslationSourceFontSizeMin, kTranslationSourceFontSizeMax);
+    if (sourceMode_ == TranslationSourceMode::OcrReview &&
+        (reset || next != sourceEditFontSize_)) {
+        // The quick OCR editor size is its own runtime field: Ctrl+0 always
+        // writes "follow the OCR font", a step writes the new size.
+        UpdateOcrResultEditFontSize(reset ? 0 : next);
+    }
     if (next == sourceEditFontSize_) return;
     zencrop::ScopedHFONT replacement(TextFont(next, LayoutDpi()));
     if (!replacement) return;
@@ -2741,12 +2905,20 @@ void TranslationResultWindow::AdjustSourceEditFontSize(int step, bool reset) {
     ResizeToAutomaticWindowSize();
 }
 
+int TranslationResultWindow::MinimumWindowHeight(UINT dpi) const {
+    return ScaleForDpi(IsOcrReviewSingleCard()
+        ? kTranslationOcrReviewSingleMinimumHeight : 420, dpi);
+}
+
 int TranslationResultWindow::MinimumWindowWidth(UINT dpi, HMONITOR monitor) const {
-    const bool compactOcr = !showWindowBorder_ &&
-        sourceMode_ == TranslationSourceMode::OcrImage;
+    const bool compactOcr = !showWindowBorder_ && ShowsOcrControls();
+    // The single quick OCR card has no Source toggle, so it needs less than the
+    // compact OCR header; the expanded card keeps the OCR minimum.
     const int designMinimum = ScaleForDpi(
-        compactOcr ? kTranslationCompactOcrMinimumWidth
-                   : kTranslationAutomaticMinimumWidth, dpi);
+        !compactOcr ? kTranslationAutomaticMinimumWidth
+            : IsOcrReviewSingleCard() ? kTranslationOcrReviewSingleMinimumWidth
+                                      : kTranslationCompactOcrMinimumWidth,
+        dpi);
     if (!compactOcr) return designMinimum;
     // A small monitor at a high scale factor can offer less than the one-row
     // header wants. Cap the requirement by the work area (never below the shared
@@ -2811,21 +2983,25 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
 
     const int closeX = clientWidth - headerIconInset - headerButtonWidth;
     const int minimizeX = closeX - headerButtonGap - headerButtonWidth;
-    const int pinX = compactHeader
-        ? closeX - headerButtonGap - headerButtonWidth
-        : minimizeX - headerButtonGap - headerButtonWidth;
+    // The compact header normally hides Minimize (pin + close only); the
+    // quick OCR review is a standalone popup and keeps it.
+    const bool singleCard = IsOcrReviewSingleCard();
+    const bool showMinimize = !compactHeader ||
+        sourceMode_ == TranslationSourceMode::OcrReview;
+    const int pinX = showMinimize
+        ? minimizeX - headerButtonGap - headerButtonWidth
+        : closeX - headerButtonGap - headerButtonWidth;
     move(pinButton_, pinX, headerButtonTop,
         headerButtonWidth, headerButtonWidth);
-    if (redraw) SetControlVisible(minimizeButton_, !compactHeader);
-    if (!compactHeader) {
+    if (redraw) SetControlVisible(minimizeButton_, showMinimize);
+    if (showMinimize) {
         move(minimizeButton_, minimizeX, headerButtonTop,
             headerButtonWidth, headerButtonWidth);
     }
     move(closeButton_, closeX, headerButtonTop,
         headerButtonWidth, headerButtonWidth);
 
-    const bool showOcrControls =
-        sourceMode_ == TranslationSourceMode::OcrImage;
+    const bool showOcrControls = ShowsOcrControls();
     const bool compactOcrHeader = compactHeader && showOcrControls;
     const bool selectorsInHeader = SelectorsInCompactHeader();
     const bool showSourceInHeader = compactHeader;
@@ -2980,8 +3156,10 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
     if (compactHeader) {
         // One row: Source | selectors | [OCR route | recognize]. Controls give
         // way cheapest-loss-first: route label, model, provider, then source
-        // and target language.
-        const int rowLeft = toggleX + showSourceWidth + rowGap;
+        // and target language. The single card has no Source toggle, so the
+        // row starts at the left margin.
+        const int rowLeft = singleCard
+            ? toggleX : toggleX + showSourceWidth + rowGap;
         const int rowRight = pinX - rowGap;
         const int currentClusterWidth = providerWidth + (showModel ? modelWidth : 0) +
             sourceComboWidth + targetComboWidth + arrowWidth + selectorClusterGaps;
@@ -3090,11 +3268,14 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
         move(sourceModeButton_, sourceModeX, sourceModeTop,
             sourceModeWidth, sourceModeHeight);
     }
-    if (showSourceInHeader) {
+    // The Source toggle is hidden on the single card (the original is always
+    // shown there) and in the bordered layout it sits on the selector row.
+    if (showSourceInHeader && !singleCard) {
         move(showSourceToggle_, toggleX,
             (headerHeight - controlRowHeight) / 2,
             showSourceWidth, controlRowHeight);
     }
+    if (redraw) SetControlVisible(showSourceToggle_, !singleCard);
     if (showOcrControls) {
         move(recognizeButton_, recognizeX, recognizeTop,
             recognizeWidth, recognizeHeight);
@@ -3117,7 +3298,13 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
     const int betweenCardsHeight = selectorsInHeader
         ? controlRowGap
         : controlRowHeight + controlRowGap * 2;
-    if (showSourceText_) {
+    if (singleCard) {
+        // One card: the original takes the whole body, the translation card
+        // and the splitter do not exist yet.
+        sourceCardRect_ = { margin, cardsTop, clientWidth - margin, clientHeight - margin };
+        sourceSplitterRect_ = {};
+        translationCardRect_ = {};
+    } else if (showSourceText_) {
         const int cardSpace = (std::max)(ScaleForDpi(200, dpi),
             clientHeight - cardsTop - betweenCardsHeight - margin);
         const int minSourceHeight = ScaleForDpi(kTranslationSourceMinHeight, dpi);
@@ -3263,6 +3450,38 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
                 sourceEditorActionWidth, actionHeight);
             move(sourceEditorSaveButton_, sourceSaveX, footerButtonTop,
                 sourceEditorActionWidth, actionHeight);
+            if (singleCard) {
+                // Single card footer: Copy | Preview/Source | Characters |
+                // copy result + OCR time, and the primary action on the right
+                // (Translate, or Cancel while busy). A stage that needs
+                // showing (a pre-flight error above all) takes the status slot
+                // and drops the character count rather than being hidden.
+                move(translateButton_, sourceSaveX, footerButtonTop,
+                    sourceEditorActionWidth, actionHeight);
+                move(cancelButton_, sourceSaveX, footerButtonTop,
+                    sourceEditorActionWidth, actionHeight);
+                const int statusAfterCount = countX + countWidth + rowGap;
+                const int statusAfterMode = card.left + cardPadding + copyWidth +
+                    rowGap + (compactHeader && showSourceMode ? sourceModeWidth + rowGap : 0);
+                const int statusAvailable = sourceSaveX - rowGap - statusAfterCount;
+                const bool showStage = StageLabelNeedsPresentation(stageLabel_);
+                const bool dropCount = showStage && statusAvailable < ScaleForDpi(40, dpi);
+                const int statusX = dropCount ? statusAfterMode : statusAfterCount;
+                const int statusWidth = (std::max)(0, sourceSaveX - rowGap - statusX);
+                if (dropCount) {
+                    move(count, statusX, footerTop, 0, cardFooterHeight);
+                }
+                move(sourceStatusLabel_, statusX, footerTop, statusWidth, cardFooterHeight);
+                move(stageLabel_, statusX, footerTop, statusWidth, cardFooterHeight);
+                if (redraw) {
+                    SetControlVisible(sourceCountLabel_, !dropCount);
+                    SetControlVisible(stageLabel_, showStage);
+                    SetControlVisible(sourceStatusLabel_, !showStage);
+                    SetControlVisible(translationElapsedLabel_, false);
+                    SetControlVisible(translateButton_, !busy_);
+                    SetControlVisible(cancelButton_, busy_);
+                }
+            }
         }
         if (edit == translationEdit_) {
             // Translate again / Cancel share one slot at the footer's right
@@ -3303,11 +3522,30 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
         }
     };
 
-    if (showSourceText_) {
+    if (singleCard) {
+        // Only the original card exists. The translation card's controls are
+        // hidden here and UpdateTranslationPreviewVisibility keeps the edit
+        // and the preview hidden for as long as the single card lasts.
         layoutCard(sourceCardRect_, sourceEdit_, sourceCountLabel_, copySourceButton_);
+        if (redraw) {
+            SetControlVisible(copyTranslationButton_, false);
+            SetControlVisible(translationCountLabel_, false);
+            SetControlVisible(retranslateButton_, false);
+        }
+        SetControlVisible(translationEdit_, false);
+    } else {
+        if (redraw) {
+            SetControlVisible(sourceStatusLabel_, false);
+            SetControlVisible(sourceCountLabel_, showSourceText_);
+            SetControlVisible(copyTranslationButton_, true);
+            SetControlVisible(translationCountLabel_, true);
+        }
+        if (showSourceText_) {
+            layoutCard(sourceCardRect_, sourceEdit_, sourceCountLabel_, copySourceButton_);
+        }
+        layoutCard(translationCardRect_, translationEdit_, translationCountLabel_,
+            copyTranslationButton_);
     }
-    layoutCard(translationCardRect_, translationEdit_, translationCountLabel_,
-        copyTranslationButton_);
     if (redraw) {
         if (translationPreview_) {
             translationPreview_->SetBounds(translationContentRect_);
@@ -3370,11 +3608,8 @@ void TranslationResultWindow::Paint() {
         SetTextColor(hdc, kTextPrimary);
         RECT titleRect = { logoRect.right + ScaleForDpi(8, dpi), titleTop,
             client.right - headerIconInset - ScaleForDpi(76, dpi), titleTop + titleHeight };
-        const wchar_t* title = sourceMode_ == TranslationSourceMode::SelectedText
-            ? (S::IsChinese() ? L"ZenCrop \u5212\u8bcd\u7ffb\u8bd1" :
-                L"ZenCrop Selection Translate")
-            : (S::IsChinese() ? L"ZenCrop \u7ffb\u8bd1" : L"ZenCrop Translate");
-        DrawTextW(hdc, title, -1,
+        const std::wstring title = WindowTitleText();
+        DrawTextW(hdc, title.c_str(), -1,
             &titleRect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
         if (oldFont) SelectObject(hdc, oldFont);
     }
@@ -3469,8 +3704,7 @@ void TranslationResultWindow::DrawOwnerDrawControl(const DRAWITEMSTRUCT& draw) {
         // text width, so the name -- the only part that identifies the model
         // actually in use -- was the piece that got ellipsized.
         const bool compactHeader = !showWindowBorder_;
-        const bool compactOcr = compactHeader &&
-            sourceMode_ == TranslationSourceMode::OcrImage;
+        const bool compactOcr = compactHeader && ShowsOcrControls();
         if (compactOcr && id == kEngineLabel) {
             const wchar_t* separator = wcschr(label, L':');
             if (!separator) separator = wcschr(label, L'\uff1a');
@@ -3584,7 +3818,8 @@ void TranslationResultWindow::DrawOwnerDrawControl(const DRAWITEMSTRUCT& draw) {
     const bool usesHeaderUnderlay = id == kSourceMode ||
         (id == kRecognizeAgain && !showWindowBorder_);
     const bool isCopyButton = id == kCopySource || id == kCopyTranslation;
-    const bool isPrimary = id == kRetranslate || id == kSourceEditorSave;
+    const bool isPrimary = id == kRetranslate || id == kSourceEditorSave ||
+        id == kTranslate;
     COLORREF background = isHeaderButton ? kWindowBackground :
         (isPrimary ? (pressed ? kAccentPressed : hot ? kAccentHover : kAccent)
                    : (pressed ? kControlPressed : hot ? kControlHover : kControlBackground));
@@ -3686,11 +3921,10 @@ void TranslationResultWindow::RefreshLocalizedTexts() {
     const int routeIndex = routeToken.empty() ? -1 : restoreIndex(ocrRoutes_, routeToken);
     if (routeIndex >= 0) {
         ocrRouteIndex_ = routeIndex;
-        SetWindowTextW(engineLabel_, OcrRouteButtonLabel(ocrRoutes_[routeIndex].value).c_str());
+        const auto& displayedRoute = displayedOcrEngineRoute_.empty() ? routeToken : displayedOcrEngineRoute_;
+        SetControlText(engineLabel_, OcrRouteButtonLabel(displayedRoute));
     }
-    SetWindowTextW(window_, sourceMode_ == TranslationSourceMode::SelectedText
-        ? (zh ? L"ZenCrop \u5212\u8bcd\u7ffb\u8bd1" : L"ZenCrop Selection Translate")
-        : (zh ? L"ZenCrop \u7ffb\u8bd1" : L"ZenCrop Translate"));
+    SetWindowTextW(window_, WindowTitleText().c_str());
     auto setText = [](HWND control, const wchar_t* text) {
         if (control) SetWindowTextW(control, text);
     };
@@ -3702,6 +3936,12 @@ void TranslationResultWindow::RefreshLocalizedTexts() {
     setText(recognizeButton_, zh ? L"\u91cd\u65b0\u8bc6\u522b" : L"Recognize again");
     setText(retranslateButton_, zh ? L"\u91cd\u65b0\u7ffb\u8bd1" : L"Translate again");
     setText(cancelButton_, zh ? L"\u53d6\u6d88" : L"Cancel");
+    // Quick OCR single card: the primary action and the footer status follow
+    // the language too (the status text itself is language-dependent).
+    setText(translateButton_, zh ? L"\u7ffb\u8bd1" : L"Translate");
+    SetControlText(sourceCountLabel_, CharacterCountText(SourceText()));
+    SetControlText(translationCountLabel_, CharacterCountText(translationMarkdownText_));
+    UpdateOcrReviewStatus();
     // 文案取决于当前显示模式（预览/原文），不能无条件写成“原文”。
     UpdateSourceModeButton();
     setText(minimizeButton_, zh ? L"\u6700\u5c0f\u5316" : L"Minimize");
@@ -3709,7 +3949,7 @@ void TranslationResultWindow::RefreshLocalizedTexts() {
     // 预览宿主不随按钮文案重绘，单独下发语言（命令名/分组名仍保持英文）。
     if (sourcePreview_) sourcePreview_->SetLanguage(zh);
     if (translationPreview_) translationPreview_->SetLanguage(zh);
-    InvalidateRect(window_, nullptr, TRUE);
+    LayoutControls();
 }
 
 LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -3873,6 +4113,7 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
         HWND control = reinterpret_cast<HWND>(lParam);
         const bool onCard = control == sourceCountLabel_ || control == translationCountLabel_ ||
             control == translationElapsedLabel_ || control == translationEdit_ ||
+            control == sourceStatusLabel_ ||
             (control == stageLabel_ && !showWindowBorder_);
         SetBkColor(hdc, onCard ? kCardBackground : kWindowBackground);
         SetTextColor(hdc, control == targetLabel_ ||
@@ -3954,10 +4195,16 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
         }
         if (wParam == kOcrElapsedTimer) {
             UpdateOcrElapsedStage();
+            if (sourceMode_ == TranslationSourceMode::OcrReview && busy_) {
+                InvokeCommandSafely(Command::CheckOcrReviewDelivery);
+            }
             return 0;
         }
         if (wParam == kTranslationElapsedTimer) {
             UpdateTranslationElapsedStage();
+            if (sourceMode_ == TranslationSourceMode::OcrReview && busy_) {
+                InvokeCommandSafely(Command::CheckOcrReviewDelivery);
+            }
             return 0;
         }
         if (wParam == kStructuredSelectionTimer) {
@@ -3986,7 +4233,7 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
         auto* info = reinterpret_cast<MINMAXINFO*>(lParam);
         const UINT dpi = LayoutDpi();
         info->ptMinTrackSize.x = MinimumWindowWidth(dpi);
-        info->ptMinTrackSize.y = ScaleForDpi(420, dpi);
+        info->ptMinTrackSize.y = MinimumWindowHeight(dpi);
         return 0;
     }
     case WM_COMMAND:
@@ -3998,6 +4245,15 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
             return 0;
         }
         if (LOWORD(wParam) == kSourceMode && HIWORD(wParam) == BN_CLICKED) {
+            if (sourceMode_ == TranslationSourceMode::OcrReview &&
+                sourceDisplayMode_ == SourceDisplayMode::Source && !sourcePreview_) {
+                // Switching a plain-text card to the preview creates the
+                // WebView2 host on demand; a runtime failure keeps the editor.
+                if (!EnsureSourcePreviewHost()) {
+                    MessageBeep(MB_ICONWARNING);
+                    return 0;
+                }
+            }
             SetSourceDisplayMode(
                 sourceDisplayMode_ == SourceDisplayMode::Preview
                     ? SourceDisplayMode::Source
@@ -4013,7 +4269,7 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
             ShowLanguageMenu(targetCombo_, false);
             return 0;
         }
-        if (sourceMode_ == TranslationSourceMode::OcrImage &&
+        if (ShowsOcrControls() &&
             LOWORD(wParam) == kEngineLabel && HIWORD(wParam) == BN_CLICKED) {
             ShowOcrRouteMenu();
             return 0;
@@ -4053,13 +4309,17 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
             CopyControlText(translationEdit_);
             return 0;
         }
-        if (sourceMode_ == TranslationSourceMode::OcrImage &&
+        if (ShowsOcrControls() &&
             LOWORD(wParam) == kRecognizeAgain && HIWORD(wParam) == BN_CLICKED) {
             InvokeCommandSafely(Command::RecognizeAgain);
             return 0;
         }
         if (LOWORD(wParam) == kRetranslate && HIWORD(wParam) == BN_CLICKED) {
             InvokeCommandSafely(Command::Retranslate);
+            return 0;
+        }
+        if (LOWORD(wParam) == kTranslate && HIWORD(wParam) == BN_CLICKED) {
+            InvokeCommandSafely(Command::Translate);
             return 0;
         }
         if (LOWORD(wParam) == kCancel && HIWORD(wParam) == BN_CLICKED) {
@@ -4079,8 +4339,16 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
             return 0;
         }
         if (LOWORD(wParam) == kSourceEdit && HIWORD(wParam) == EN_CHANGE) {
+            const std::wstring source = SourceText();
+            if (sourceMode_ == TranslationSourceMode::OcrReview) {
+                // A late first render must not replace text edited in the fallback control.
+                sourceMarkdownText_ = source;
+                if (sourceDisplayMode_ == SourceDisplayMode::Preview && !sourcePreviewRenderReady_) {
+                    SetSourceDisplayMode(SourceDisplayMode::Source);
+                }
+            }
             if (sourceCountLabel_) {
-                const std::wstring count = CharacterCountText(SourceText());
+                const std::wstring count = CharacterCountText(source);
                 SetWindowTextW(sourceCountLabel_, count.c_str());
             }
             ResizeToAutomaticWindowSize();
@@ -4095,7 +4363,16 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
             return 0;
         }
         if (wParam == VK_ESCAPE) {
-            if (!busy_ && sourcePreview_ && sourcePreview_->HasActiveEditor()) {
+            if (sourceMode_ == TranslationSourceMode::OcrReview) {
+                // Same order as the child-key path: busy, then editor, then close.
+                if (busy_) {
+                    HandleEscape();
+                } else if (sourcePreview_ && sourcePreview_->HasActiveEditor()) {
+                    CancelSourceDocumentEditor();
+                } else {
+                    HandleEscape();
+                }
+            } else if (!busy_ && sourcePreview_ && sourcePreview_->HasActiveEditor()) {
                 CancelSourceDocumentEditor();
             } else {
                 HandleEscape();
@@ -4129,9 +4406,19 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
         alwaysOnTop_ = false;
         NotifyClose();
         return 0;
-    case WM_NCDESTROY:
+    case WM_NCDESTROY: {
+        // Close delivery before draining this HWND's queued payloads.
+        {
+            std::lock_guard lock(g_asyncErrorDeliveryMutex);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        }
+        MSG message = {};
+        while (PeekMessageW(&message, hwnd, kAsyncErrorMessage, kAsyncErrorMessage, PM_REMOVE)) {
+            delete reinterpret_cast<AsyncErrorPayload*>(message.lParam);
+        }
         window_ = nullptr;
         return 0;
+    }
     }
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }

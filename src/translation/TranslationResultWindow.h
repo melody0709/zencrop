@@ -19,7 +19,6 @@ namespace translation {
 
 // Presentation label for a concrete OCR provider id. The special "current"
 // route is intentionally handled by the route selector, not this helper.
-std::wstring FriendlyOcrProviderLabel(const std::wstring& provider);
 
 class TranslationResultWindow {
 public:
@@ -43,6 +42,9 @@ public:
         Cancel,
         ToggleAlwaysOnTop,
         ToggleShowSource,
+        // Quick OCR review: the single card's primary "Translate" action.
+        Translate,
+        CheckOcrReviewDelivery,
         Close
     };
     using CommandCallback = std::function<void(Command)>;
@@ -73,7 +75,7 @@ public:
     void PrepareForReuse(const RECT& sourceRect);
     void BeginTextEntry(ManualEntryReason reason);
     void SetStage(const std::wstring& stage);
-    void SetOcrEngineLabel(const std::wstring& label);
+    void SetOcrEngineRoute(const std::wstring& route);
     void SetSourceText(const std::wstring& text);
     void SetTranslationText(const std::wstring& text);
     void SetTranslationElapsed(DWORD elapsedMs);
@@ -114,6 +116,33 @@ public:
     bool RequestPreviewSelection(
         uint64_t generation,
         StructuredSelectionCallback callback);
+
+    // ---- Quick OCR review (TranslationSourceMode::OcrReview) ----
+    // True while the window shows the single original-text card, i.e. until
+    // the first translation passes its pre-flight. The same predicate drives
+    // LayoutControls, CalculateAutomaticWindowSize and WM_GETMINMAXINFO.
+    bool IsOcrReviewSingleCard() const {
+        return sourceMode_ == TranslationSourceMode::OcrReview && !hasTranslationStarted_;
+    }
+    // Publishes the initial single card: the source in the view the display
+    // policy chose (the source preview host is created only for MarkdownPreview,
+    // never for plain text), plus the OCR elapsed time and the real copy
+    // outcome shown in the card footer.
+    // Applies a re-recognition to the open card. The view follows the policy for
+    // the new text: a rich result creates the preview on demand, a plain one
+    // returns to the native editor.
+    void ApplyOcrReviewRecognition(
+        const std::wstring& text, OcrResultInitialView view,
+        DWORD elapsedMs, bool autoCopied);
+    // The first translation passed its pre-flight: the translation card (and
+    // its preview host) joins the layout from now on and the primary action
+    // moves to the translation card.
+    void BeginOcrReviewTranslation();
+    bool HasTranslationStarted() const { return hasTranslationStarted_; }
+    // On-demand WebView2 hosts. Each returns false when the runtime is not
+    // available; the native editor, copy and translate entries then remain.
+    bool EnsureSourcePreviewHost();
+    bool EnsureTranslationPreviewHost();
 
 private:
     enum class SourceDisplayMode {
@@ -161,6 +190,9 @@ private:
     HWND recognizeButton_ = nullptr;
     HWND retranslateButton_ = nullptr;
     HWND cancelButton_ = nullptr;
+    // Quick OCR review: the single card's primary action and its footer status.
+    HWND translateButton_ = nullptr;
+    HWND sourceStatusLabel_ = nullptr;
     HWND pinButton_ = nullptr;
     HWND sourceModeButton_ = nullptr;
     HWND minimizeButton_ = nullptr;
@@ -191,6 +223,7 @@ private:
     int sourceLanguageIndex_ = -1;
     int targetLanguageIndex_ = -1;
     int ocrRouteIndex_ = -1;
+    std::wstring displayedOcrEngineRoute_;
     int providerIndex_ = -1;
     int modelIndex_ = -1;
     int textFontSize_ = 18;
@@ -198,6 +231,12 @@ private:
     int sourceEditFontSize_ = 14;
     double sourcePreviewZoomFactor_ = 1.0;
     double translationPreviewZoomFactor_ = 1.0;
+    // Quick OCR review: the single card is shown until the first translation
+    // passes its pre-flight; the OCR elapsed time and copy outcome come from
+    // the recognition that produced the current text.
+    bool hasTranslationStarted_ = false;
+    DWORD ocrElapsedMs_ = 0;
+    bool ocrAutoCopied_ = false;
     bool showTranslationElapsed_ = false;
     bool showOcrElapsed_ = false;
     ULONGLONG ocrStartedTick_ = 0;
@@ -319,6 +358,8 @@ private:
     static constexpr int kRecognizeAgain = 3121;
     static constexpr int kProviderCombo = 3122;
     static constexpr int kModelCombo = 3125;
+    static constexpr int kTranslate = 3126;
+    static constexpr int kSourceStatus = 3127;
     static constexpr UINT_PTR kOcrElapsedTimer = 1;
     static constexpr UINT_PTR kResizeAnimationTimer = 2;
     static constexpr UINT_PTR kStructuredSelectionTimer = 3;
@@ -335,6 +376,27 @@ private:
     UINT LayoutDpi() const;
     void SetLayoutDpi(UINT dpi);
     void CreateControls(const TranslationRequest& request);
+    // WebView2 hosts, created eagerly for the existing modes and on demand for
+    // the quick OCR review. Each wires its callbacks; a creation failure resets
+    // the host and reports it through the preview-failed flag.
+    bool CreateSourcePreviewHost();
+    bool CreateTranslationPreviewHost();
+    // OCR engine controls (route menu, recognize button, engine badge) belong to
+    // the screenshot workflow and to the quick OCR review alike.
+    bool ShowsOcrControls() const {
+        return sourceMode_ == TranslationSourceMode::OcrImage ||
+            sourceMode_ == TranslationSourceMode::OcrReview;
+    }
+    // Footer status of the single card: real copy outcome plus OCR time.
+    void UpdateOcrReviewStatus();
+    std::wstring WindowTitleText() const;
+    // Persisted zoom: the translation preferences, or the OCR runtime field for
+    // the quick OCR source preview.
+    void PersistPreviewZoomFactor(bool sourcePreview, double zoomFactor);
+    bool HandlePreviewAccelerator(UINT virtualKey, bool ctrlDown);
+    // Narrowest height this window may take: the single quick OCR card is far
+    // shorter than the two-card layout.
+    int MinimumWindowHeight(UINT dpi) const;
     // I18N: 语言变化时重设窗口标题与静态按钮文案（不动状态相关文本）。
     void RefreshLocalizedTexts();
     // I18N: 按当前语言重建语言/OCR 路由菜单项（显示名随语言，值 token 不变）。

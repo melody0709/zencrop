@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.5.1)
+project(ZenCrop VERSION 3.6.0)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -235,6 +235,7 @@ target_link_libraries(zencrop_platform PUBLIC
 # ── L2 OCR Domain static library ───────────────────────────────────────────
 add_library(zencrop_ocr STATIC
     src/ocr/OcrUtils.h src/ocr/OcrUtils.cpp
+    src/ocr/OcrResultDisplayPolicy.h src/ocr/OcrResultDisplayPolicy.cpp
     src/ocr/OcrTextGeometry.h src/ocr/OcrTextGeometry.cpp
     src/ocr/QrCodeDetector.h src/ocr/QrCodeDetector.cpp
     src/ocr/AutoRedactDetector.h src/ocr/AutoRedactDetector.cpp

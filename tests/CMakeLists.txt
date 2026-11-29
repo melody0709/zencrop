@@ -197,6 +197,15 @@ zencrop_add_simple_hermetic(test_local_raster_contract
     INCLUDES ${CMAKE_SOURCE_DIR}/src/ocr ${CMAKE_SOURCE_DIR}/src/ocr/batch
     LIBS zencrop_build_flags zencrop_ocr gdiplus gdi32 user32
 )
+# Two recognition rounds over one screenshot must not overwrite the images the
+# earlier round's history record still references.
+zencrop_add_simple_hermetic(test_ocr_transient_asset_rounds_contract
+    INCLUDES ${CMAKE_SOURCE_DIR}/src ${CMAKE_SOURCE_DIR}/src/core
+             ${CMAKE_SOURCE_DIR}/src/image
+             ${CMAKE_SOURCE_DIR}/src/ocr ${CMAKE_SOURCE_DIR}/src/ocr/batch
+    LIBS zencrop_build_flags zencrop_ocr zencrop_platform zencrop_core
+         gdiplus gdi32 user32 ole32 shell32 ws2_32
+)
 zencrop_add_simple_hermetic(test_paddle_doc_layout_postprocess
     INCLUDES
         ${CMAKE_SOURCE_DIR}/src/ocr/layout
@@ -519,6 +528,7 @@ add_custom_target(zencrop_test_web_assets_fixture
 add_dependencies(zencrop_test_web_assets_fixture zencrop_web_assets_manifest)
 add_dependencies(test_webview2_preview_contract zencrop_web_assets_manifest)
 add_dependencies(test_webview2_preview_contract zencrop_test_web_assets_fixture)
+add_dependencies(test_translation_contract zencrop_test_web_assets_fixture)
 set_tests_properties(test_webview2_preview_contract PROPERTIES
     ENVIRONMENT "ZENCROP_RUN_RUNTIME_TESTS=1")
 

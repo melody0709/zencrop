@@ -523,7 +523,8 @@ inline bool WideJsonParseBoolOrNull(const std::wstring& raw, bool fallback = fal
 // Extract top-level object field value (key must be at depth 1).
 inline std::wstring WideJsonFindTopLevelValue(
     const std::wstring& json,
-    const std::wstring& key)
+    const std::wstring& key,
+    bool keepStringQuotes = false)
 {
     size_t pos = WideSkipJsonWhitespaceBom(json, 0);
     if (pos >= json.size() || json[pos] != L'{') return L"";
@@ -568,7 +569,7 @@ inline std::wstring WideJsonFindTopLevelValue(
         }
 
         if (currentKey == key) {
-            if (json[pos] == L'"' && valueEnd > pos + 1) {
+            if (!keepStringQuotes && json[pos] == L'"' && valueEnd > pos + 1) {
                 return json.substr(pos + 1, valueEnd - pos - 2);
             }
             return json.substr(pos, valueEnd - pos);

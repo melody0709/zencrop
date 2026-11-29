@@ -405,6 +405,14 @@ struct OcrSettings {
     bool docUsePhysicalSorting = false;
     int ocrFontSize = 18;
     bool resultOnTop = false;
+    // Quick OCR result window (Shift+X / Shift+Alt+X) runtime fields. They are
+    // written by the window itself (Ctrl+wheel, Ctrl+/-/0), not by the settings
+    // page, and live in the `external` group of the OCR table so a whole-section
+    // SaveOcrSettings from a stale struct can never revert them.
+    // Preview zoom of the original-text WebView2 preview, 0.25 ~ 5.0.
+    double resultPreviewZoomFactor = 1.0;
+    // Native source editor size: 0 = follow ocrFontSize, otherwise 8 ~ 32.
+    int resultEditFontSize = 0;
 
     std::wstring ppocrv6ModelDir;
     std::wstring ppocrv6Variant = L"small";
@@ -615,7 +623,21 @@ bool SaveHotkeySettings(
     const HotkeySettings& settings,
     std::wstring* error = nullptr);
 OcrSettings LoadOcrSettings();
+// Writes the whole OCR section. The two quick-OCR runtime fields
+// (resultPreviewZoomFactor / resultEditFontSize) are re-read from the file and
+// preserved, so a stale in-memory struct cannot revert them; use the
+// UpdateOcrResult* writers below to change them.
 void SaveOcrSettings(const OcrSettings& settings);
+// Single-field writers for the quick OCR result window: each call takes the
+// write lock, loads the latest file, changes exactly one field and saves it, so
+// two windows changing different fields never overwrite each other.
+void UpdateOcrResultPreviewZoomFactor(double zoomFactor);
+void UpdateOcrResultEditFontSize(int fontSize);
+void UpdateOcrResultOnTop(bool resultOnTop);
+// Range and default of the quick-OCR preview zoom, shared by the loader and
+// the window so both clamp identically.
+constexpr double kOcrResultPreviewZoomMin = 0.25;
+constexpr double kOcrResultPreviewZoomMax = 5.0;
 TranslationSettings LoadTranslationSettings();
 bool SaveTranslationSettings(
     const TranslationSettings& settings,

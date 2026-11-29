@@ -20,6 +20,7 @@
 #include "translation/TranslationSettingsCodec.h"
 #include "translation/TranslationComboUtils.h"
 #include "translation/TranslationCredentialRollback.h"
+#include "translation/TranslationCredentialStore.h"
 #include "translation/TranslationTextUtils.h"
 #include "translation/TranslationDiagnostics.h"
 #include "translation/TranslationProviderSettingsPage.h"
@@ -27,6 +28,7 @@
 #include "translation/TranslationReasoningWire.h"
 #include "window/AlwaysOnTop.h"
 #include "ocr/LocalRaster.h"
+#include "ocr/OcrResultDisplayPolicy.h"
 #include "ocr/engine/OcrEngine.h"
 
 #include <gdiplus.h>
@@ -72,6 +74,39 @@ HWND g_translationTestMainWindow = nullptr;
 ULONGLONG g_translationProbeTick = 0;
 constexpr UINT kTranslationUiProbe = WM_APP + 999;
 
+// Quick OCR review sessions of the current test, keyed by the process-unique id
+// the coordinator assigns. The window procedure below plays the composition
+// root: it looks the session up and rejects a stale generation.
+std::vector<std::pair<uint64_t, translation::TranslationCoordinator*>>
+    g_ocrReviewSessions;
+
+translation::TranslationCoordinator* FindOcrReviewTestSession(uint64_t sessionId) {
+    for (const auto& entry : g_ocrReviewSessions) {
+        if (entry.first == sessionId) return entry.second;
+    }
+    return nullptr;
+}
+
+BOOL CALLBACK DetectWebViewChildProc(HWND hwnd, LPARAM parameter) {
+    wchar_t className[128] = {};
+    GetClassNameW(hwnd, className, ARRAYSIZE(className));
+    const std::wstring name(className);
+    if (name.find(L"WebView2") != std::wstring::npos ||
+        name.find(L"Chrome_WidgetWin") != std::wstring::npos ||
+        name.find(L"Chrome_RenderWidgetHost") != std::wstring::npos) {
+        *reinterpret_cast<bool*>(parameter) = true;
+        return FALSE;
+    }
+    return TRUE;
+}
+
+bool HasWebViewChild(HWND window) {
+    bool found = false;
+    EnumChildWindows(window, DetectWebViewChildProc,
+        reinterpret_cast<LPARAM>(&found));
+    return found;
+}
+
 class EmbeddedSink final : public translation::ITranslationEmbeddedSink {
 public:
     int started = 0;
@@ -98,6 +133,15 @@ public:
 HWND GetAppMainHwnd() {
     return g_translationTestMainWindow;
 }
+
+// L5 facades the coordinator calls for a re-recognition's progress feedback.
+uint64_t ShowAppOcrProgress(
+    const std::wstring&, const RECT*, int, const std::wstring&, bool) {
+    return 0;
+}
+void CloseAppOcrProgress(uint64_t) {}
+
+void ShowAppCopyToast(const std::wstring&) {}
 
 std::wstring GetOcrImageDir() {
     wchar_t root[32768] = {};
@@ -581,10 +625,15 @@ class FakeOcrEngine final : public IOcrEngine {
 public:
     std::atomic<bool> failNext{false};
     std::atomic<int> recognizeCount{0};
+    std::atomic<LONG> lastRasterWidth{0};
 
     void Recognize(HBITMAP bitmap, std::function<void(OcrOutput)> callback) override {
         recognizeCount.fetch_add(1, std::memory_order_relaxed);
-        if (bitmap) DeleteObject(bitmap);
+        if (bitmap) {
+            BITMAP info{};
+            if (GetObjectW(bitmap, sizeof(info), &info)) lastRasterWidth = info.bmWidth;
+            DeleteObject(bitmap);
+        }
         OcrOutput result;
         if (failNext.exchange(false)) {
             result.error = L"fake OCR failure";
@@ -1020,6 +1069,37 @@ LRESULT CALLBACK TranslationTestWindowProc(
         g_coordinator->HandleTranslationDone(
             static_cast<uint64_t>(wParam),
             reinterpret_cast<translation::TranslationResult*>(lParam));
+        return 0;
+    }
+    if (message == WM_APP_OCR_REVIEW_OCR_DONE) {
+        // Composition root: route by session id, reject a stale generation, and
+        // (outside this test) publish assets/copy/history in between.
+        std::unique_ptr<translation::OcrReviewOcrCompletion> completion(
+            reinterpret_cast<translation::OcrReviewOcrCompletion*>(lParam));
+        if (!completion) return 0;
+        auto* session = FindOcrReviewTestSession(completion->sessionId);
+        if (!session) return 0;
+        if (!session->BeginOcrReviewOcrResult(completion->generation)) return 0;
+        if (!completion->result.success) {
+            session->FailOcrReviewRecognition(completion->result.error);
+            return 0;
+        }
+        translation::OcrReviewRecognition recognition;
+        recognition.generation = completion->generation;
+        recognition.text = completion->result.text;
+        recognition.engineRoute = session->OcrDisplayLabel();
+        recognition.elapsedMs = completion->result.elapsedMs;
+        session->ApplyOcrReviewRecognition(recognition);
+        return 0;
+    }
+    if (message == WM_APP_OCR_REVIEW_TRANSLATION_DONE) {
+        std::unique_ptr<translation::OcrReviewTranslationCompletion> completion(
+            reinterpret_cast<translation::OcrReviewTranslationCompletion*>(lParam));
+        if (!completion) return 0;
+        auto* session = FindOcrReviewTestSession(completion->sessionId);
+        if (!session) return 0;
+        auto* heap = new translation::TranslationResult(std::move(completion->result));
+        session->HandleTranslationDone(completion->generation, heap);
         return 0;
     }
     return DefWindowProcW(hwnd, message, wParam, lParam);
@@ -2365,7 +2445,7 @@ int TestCoordinatorMessageChain() {
             return 104;
         }
         localizedWindow.Show(nullptr);
-        localizedWindow.SetOcrEngineLabel(L"OCR: fake");
+        localizedWindow.SetOcrEngineRoute(L"fake");
         localizedWindow.SetSourceText(L"\x4F60\x597D\r\n\x4E16\x754C");
         localizedWindow.SetTranslationText(L"Hello\r\nWorld");
         localizedWindow.SetBusy(false);
@@ -2689,7 +2769,7 @@ int TestResultWindowLayoutContract() {
         }
     }
 
-    window.SetOcrEngineLabel(L"OCR: local");
+    window.SetOcrEngineRoute(L"local");
     std::wstring source = OptionalOcrFixtureText();
     if (source.empty()) source = L"Hello \x4E16\x754C \U0001F30D";
     window.SetSourceText(source);
@@ -8391,6 +8471,521 @@ int TestResultWindowPreShowVisibilityContract() {
     return 0;
 }
 
+// Quick OCR review contract (Shift+X / Shift+Alt+X popup).
+//
+// Covers the parts that are testable without a real capture: the display
+// policy, the single card, translation created on request only, the request
+// carrying a stripped copy while the window keeps the full text, per-window
+// selections, session routing/recycling and stale results.
+namespace {
+
+bool ReadClipboardWideText(std::wstring& text) {
+    text.clear();
+    if (!OpenClipboard(nullptr)) return false;
+    HANDLE data = GetClipboardData(CF_UNICODETEXT);
+    if (data) {
+        const wchar_t* raw = static_cast<const wchar_t*>(GlobalLock(data));
+        if (raw) {
+            text = raw;
+            GlobalUnlock(data);
+        }
+    }
+    CloseClipboard();
+    return !text.empty();
+}
+
+constexpr int kOcrReviewFixtureWidth = 5000;
+
+bool WriteOcrReviewBmp(const std::wstring& path) {
+    constexpr int width = kOcrReviewFixtureWidth;
+    constexpr int height = 2;
+    constexpr int bpp = 24;
+    const int rowSize = ((width * bpp + 31) / 32) * 4;
+    const int imageSize = rowSize * height;
+    BITMAPFILEHEADER fileHeader = {};
+    BITMAPINFOHEADER infoHeader = {};
+    fileHeader.bfType = 0x4D42;
+    fileHeader.bfOffBits = sizeof(BITMAPFILEHEADER) + sizeof(BITMAPINFOHEADER);
+    fileHeader.bfSize = fileHeader.bfOffBits + imageSize;
+    infoHeader.biSize = sizeof(BITMAPINFOHEADER);
+    infoHeader.biWidth = width;
+    infoHeader.biHeight = height;
+    infoHeader.biPlanes = 1;
+    infoHeader.biBitCount = bpp;
+    infoHeader.biCompression = BI_RGB;
+    infoHeader.biSizeImage = imageSize;
+    std::vector<unsigned char> pixels(static_cast<size_t>(imageSize), 0x40);
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    if (!file.is_open()) return false;
+    file.write(reinterpret_cast<const char*>(&fileHeader), sizeof(fileHeader));
+    file.write(reinterpret_cast<const char*>(&infoHeader), sizeof(infoHeader));
+    file.write(reinterpret_cast<const char*>(pixels.data()),
+        static_cast<std::streamsize>(pixels.size()));
+    return file.good();
+}
+
+bool StyleVisible(HWND window, int id) {
+    HWND control = GetDlgItem(window, id);
+    return control != nullptr &&
+        (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) != 0;
+}
+
+bool WaitForOcrReviewTranslation(HWND window, int delays = 60) {
+    for (int attempt = 0; attempt < delays; ++attempt) {
+        if (ControlText(window, 3102).find(L"[fake]") != std::wstring::npos) return true;
+        PumpTranslationMessages(50);
+    }
+    return false;
+}
+
+bool RequestTouchesLocalAsset(
+    const std::vector<translation::TranslationSegment>& segments) {
+    for (const auto& segment : segments) {
+        if (segment.text.find(L"127.0.0.1") != std::wstring::npos) return true;
+        if (segment.text.find(L"! [") != std::wstring::npos) return true;
+        if (segment.text.find(L"![") != std::wstring::npos) return true;
+        if (segment.text.find(L"zencrop-asset://") != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+int TestOcrReviewContract() {
+    using namespace translation;
+    const std::wstring dataDirectory = MakeTempDirectory();
+    if (dataDirectory.empty()) return 700;
+    SetEnvironmentVariableW(L"ZENCROP_DATA_DIR", dataDirectory.c_str());
+    S::SetLanguage(false);
+
+    const wchar_t* kImageEnvironment = L"ZENCROP_TEST_OUTPUT_ROOT";
+    wchar_t outputRoot[32768] = {};
+    std::wstring imagePath;
+    if (GetEnvironmentVariableW(kImageEnvironment, outputRoot, ARRAYSIZE(outputRoot))) {
+        imagePath = std::wstring(outputRoot) + L"\\ocr_review_contract_" +
+            std::to_wstring(GetCurrentProcessId()) + L".bmp";
+        if (!WriteOcrReviewBmp(imagePath)) return 700;
+    }
+
+    HWND messageWindow = CreateTranslationTestMessageWindow();
+    if (!messageWindow) return 701;
+    g_translationTestMainWindow = messageWindow;
+    g_ocrReviewSessions.clear();
+
+    // ---- Policy: what opens as the native editor and what opens the preview.
+    {
+        struct PolicyCase {
+            const wchar_t* text;
+            bool expectsPreview;
+        };
+        const PolicyCase kCases[] = {
+            { L"plain text from a screenshot", false },
+            { L"$100 and #123 stay plain", false },
+            { L"price is $5 or $10", true }, // mirrors markdown.js: paired $...$
+            { L"escaped \\$5 stays plain", false },
+            { L"$x^2$", true },
+            { L"$$a+b$$", true },
+            { L"\\[ a = b \\]", true },
+            { L"\\( a / b \\)", true },
+            { L"```\ncode\n```", true },
+            { L"| a | b |\n| --- | --- |", true },
+            { L"# Heading", true },
+            { L"#1 is a number", false },
+            { L"see [docs](https://example.com)", true },
+            { L"![shot](https://example.com/a.png)", true },
+            { L"<table><tr><td>x</td></tr></table>", true },
+        };
+        for (const PolicyCase& item : kCases) {
+            if (ContainsRichMarkdownOrMathSignals(item.text) != item.expectsPreview) {
+                return 702;
+            }
+        }
+        if (ResolveOcrResultInitialView({L"paddle_local_doc", L"plain", false}) !=
+                OcrResultInitialView::MarkdownPreview ||
+            ResolveOcrResultInitialView({L"paddle_local", L"plain", false}) !=
+                OcrResultInitialView::MarkdownPreview ||
+            ResolveOcrResultInitialView({L"paddle_cloud", L"plain", false}) !=
+                OcrResultInitialView::MarkdownPreview ||
+            ResolveOcrResultInitialView({L"ppocrv6_onnx", L"plain", false}) !=
+                OcrResultInitialView::SourceEdit ||
+            ResolveOcrResultInitialView({L"local", L"plain", true}) !=
+                OcrResultInitialView::MarkdownPreview ||
+            ResolveOcrResultInitialView({L"ppocrv6_onnx", L"$x$", false}) !=
+                OcrResultInitialView::MarkdownPreview) {
+            return 703;
+        }
+    }
+
+    // ---- Asset stripping: only this round's local images are removed.
+    {
+        const std::vector<std::wstring> references = {
+            L"zencrop-asset://page-local/asset_1.png",
+            L"C:\\ocr-cache\\shot_r7_asset_001.png",
+        };
+        if (!IsOcrLocalAssetTarget(L"zencrop-asset://page-local/asset_1.png", references) ||
+            !IsOcrLocalAssetTarget(
+                L"http://127.0.0.1:28080/?path=C%3A%5Cocr-cache%5Cshot_r7_asset_001.png",
+                references) ||
+            !IsOcrLocalAssetTarget(
+                L"https://zencrop-ocr-images.invalid/ocr-cache%2Fshot_r7_asset_001.png",
+                references) ||
+            IsOcrLocalAssetTarget(L"https://example.com/a.png", references) ||
+            IsOcrLocalAssetTarget(L"C:\\ocr-cache\\other_r7_asset_001.png", references)) {
+            return 704;
+        }
+        const std::wstring placeholderText =
+            L"before\n![a](zencrop-asset://page-local/asset_1.png)\nafter";
+        if (RemoveOcrLocalAssetMarkup(placeholderText, references) != L"before\nafter") {
+            return 705;
+        }
+        const std::wstring localhostText =
+            L"before\n![a](http://127.0.0.1:28080/?path=C%3A%5Cocr-cache%5Cshot_r7_asset_001.png)\nafter";
+        if (RemoveOcrLocalAssetMarkup(localhostText, references) != L"before\nafter") {
+            return 706;
+        }
+        const std::wstring htmlText =
+            L"before\n<div style=\"text-align: center;\"><img src=\"https://zencrop-ocr-images.invalid/ocr-cache%2Fshot_r7_asset_001.png\"></div>\nafter";
+        if (RemoveOcrLocalAssetMarkup(htmlText, references) != L"before\nafter") {
+            return 707;
+        }
+        const std::wstring editedText = L"<div style=\"text-align: center;\">keep "
+            L"<img src=\"zencrop-asset://page-local/asset_1.png\"> this</div>\n"
+            L"![a](<zencrop-asset://page-local/asset_1.png> \"caption\")";
+        if (RemoveOcrLocalAssetMarkup(editedText, references) !=
+            L"<div style=\"text-align: center;\">keep  this</div>\n") return 710;
+        const std::wstring keptText =
+            L"keep [link](https://example.com/x) and ![remote](https://example.com/a.png)";
+        if (RemoveOcrLocalAssetMarkup(keptText, references) != keptText) {
+            return 708;
+        }
+        const std::wstring onlyAsset =
+            L"![a](http://127.0.0.1:28080/?path=C%3A%5Cocr-cache%5Cshot_r7_asset_001.png)";
+        if (!RemoveOcrLocalAssetMarkup(onlyAsset, references).empty()) {
+            return 709;
+        }
+    }
+
+    // ---- Single card with an unusable translation configuration: it opens,
+    // copies, and reports the reason only when translation is requested.
+    {
+        // A translation section written by a newer build: opening must not
+        // depend on it, and the request has to be refused before any engine is
+        // created (so no network call can happen here).
+        const std::wstring settingsPath = ZenCropAppDataFilePath(L"settings.json");
+        WriteUtf8(settingsPath,
+            "{\n  \"translation\": {\n    \"schemaVersion\": 999\n  }\n}");
+        if (LoadTranslationSettings().schemaSupported) return 726;
+
+        TranslationCoordinator coordinator;
+        OcrReviewLaunch launch;
+        launch.text = L"Hello OCR line";
+        launch.engineRoute = L"local";
+        launch.routeOption = L"current";
+        launch.sourceImagePath = imagePath;
+        launch.elapsedMs = 1200;
+        launch.autoCopied = true;
+        launch.initialView = OcrResultInitialView::SourceEdit;
+        if (!coordinator.OpenOcrReview(messageWindow, launch)) return 710;
+        g_ocrReviewSessions.push_back({coordinator.SessionId(), &coordinator});
+        if (coordinator.SessionId() == 0) return 711;
+        HWND window = coordinator.ResultWindowHandle();
+        if (!window || !IsWindow(window)) return 712;
+        if (ControlText(window, 3101) != L"Hello OCR line") return 713;
+        if (!StyleVisible(window, 3101)) return 714;
+        if (StyleVisible(window, 3102) || StyleVisible(window, 3115)) return 715;
+        if (!StyleVisible(window, 3126) || !StyleVisible(window, 3112)) return 716;
+        if (StyleVisible(window, 3116)) return 717; // no Source toggle on the card
+        if (!StyleVisible(window, 3120)) return 718;
+        if (ControlText(window, 3127).find(L"Auto-copied") == std::wstring::npos) {
+            return 719;
+        }
+        S::SetLanguage(true);
+        SendMessageW(window, WM_APP_LANGUAGE_CHANGED, 0, 0);
+        const bool localized = ControlText(window, 3114).find(L"Windows OCR") != std::wstring::npos &&
+            ControlText(window, 3112) == L"\u5b57\u7b26: 14";
+        S::SetLanguage(false);
+        SendMessageW(window, WM_APP_LANGUAGE_CHANGED, 0, 0);
+        if (!localized || ControlText(window, 3114) != L"OCR: Local (Windows OCR)") {
+            std::cerr << "Quick OCR language refresh lost the resolved engine or character count.\n";
+            return 727;
+        }
+        if (HasWebViewChild(window)) return 720; // plain text must not start WebView2
+        MINMAXINFO minMax = {};
+        SendMessageW(window, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&minMax));
+        if (minMax.ptMinTrackSize.y >= 300 || minMax.ptMinTrackSize.x >= 1000) {
+            return 721; // the single card is shorter and narrower than two cards
+        }
+        // Copy keeps the full text.
+        std::wstring copied;
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(3106, BN_CLICKED),
+            reinterpret_cast<LPARAM>(GetDlgItem(window, 3106)));
+        if (!ReadClipboardWideText(copied) || copied != L"Hello OCR line") {
+            return 722;
+        }
+        // Translation with an unusable configuration: the reason is shown and
+        // the card stays single (no engine is created, no request is sent).
+        {
+            SendMessageW(window, WM_COMMAND, MAKEWPARAM(3126, BN_CLICKED),
+                reinterpret_cast<LPARAM>(GetDlgItem(window, 3126)));
+            PumpTranslationMessages(250);
+            if (StyleVisible(window, 3102)) return 723;
+            if (ControlText(window, 3105).empty()) return 724;
+        }
+        // Leaving the card via Esc closes it (nothing is busy).
+        SendMessageW(window, WM_KEYDOWN, VK_ESCAPE, 0);
+        PumpTranslationMessages(100);
+        if (coordinator.HasResultWindow()) return 725;
+        g_ocrReviewSessions.clear();
+        coordinator.Shutdown();
+    }
+
+    // ---- Translation on request: stripped send copy, full text kept, and the
+    // window's own language selection drives the request.
+    {
+        auto ocr = std::make_shared<FakeOcrEngine>();
+        auto translator = std::make_shared<FakeTranslationEngine>();
+        translator->delayMs.store(20);
+        TranslationCoordinator::Dependencies dependencies;
+        dependencies.ocrEngine = ocr;
+        dependencies.translationEngine = translator;
+
+        TranslationSettings settings;
+        settings.enabled = true;
+        settings.sourceLanguage = L"auto";
+        settings.targetLanguage = L"auto";
+        settings.providerProfiles.push_back(WireProfile(L"siliconflow", L"deepseek-ai/DeepSeek-V4-Flash"));
+        settings.providerProfiles.front().enabled = true;
+        settings.activeProviderId = settings.providerProfiles.front().id;
+        std::wstring saveError;
+        if (!WriteUtf8(ZenCropAppDataFilePath(L"settings.json"), "{}") ||
+            !SaveTranslationSettings(settings, &saveError)) {
+            std::wcerr << L"Quick OCR translation fixture setup failed: " << saveError << L'\n';
+            return 730;
+        }
+
+        TranslationCoordinator coordinator(dependencies);
+        OcrReviewLaunch launch;
+        launch.text =
+            L"Intro line\n![shot](http://127.0.0.1:28080/?path=C%3A%5Cocr-cache%5Cshot_r7_asset_001.png)\nOutro line";
+        launch.engineRoute = L"ppocrv6_onnx";
+        launch.routeOption = L"ppocrv6_onnx";
+        launch.sourceImagePath = imagePath;
+        launch.localAssetReferences = { L"C:\\ocr-cache\\shot_r7_asset_001.png" };
+        launch.autoCopied = true;
+        launch.elapsedMs = 300;
+        launch.initialView = OcrResultInitialView::SourceEdit;
+        if (!coordinator.OpenOcrReview(messageWindow, launch)) return 730;
+        g_ocrReviewSessions.push_back({coordinator.SessionId(), &coordinator});
+        HWND window = coordinator.ResultWindowHandle();
+        if (!window || !IsWindow(window)) return 731;
+        if (!translator->RequestHistory().empty()) return 732;
+
+        if (!StyleVisible(window, 3127) ||
+            ControlText(window, 3127).find(L"Auto-copied") == std::wstring::npos) return 733;
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(3126, BN_CLICKED),
+            reinterpret_cast<LPARAM>(GetDlgItem(window, 3126)));
+        if (StyleVisible(window, 3127)) {
+            std::cerr << "Quick OCR copy status is still visible after expanding the translation card.\n";
+            return 735;
+        }
+        if (!WaitForOcrReviewTranslation(window)) return 734;
+        if (StyleVisible(window, 3127)) return 735;
+        SendMessageW(window, WM_APP_LANGUAGE_CHANGED, 0, 0);
+        if (StyleVisible(window, 3127)) return 735;
+        if (StyleVisible(window, 3116) == false) return 736; // Source toggle returns
+        if (!StyleVisible(window, 3102)) return 737;
+        if (translator->RequestHistory().size() != 1) return 738;
+        const auto request = translator->LastRequestSegments();
+        if (request.empty() || RequestTouchesLocalAsset(request)) return 739;
+        std::wstring requestText;
+        for (const auto& segment : request) {
+            if (!requestText.empty()) requestText += L"\n";
+            requestText += segment.text;
+        }
+        if (requestText.find(L"Intro line") == std::wstring::npos ||
+            requestText.find(L"Outro line") == std::wstring::npos) {
+            return 740;
+        }
+        // The window keeps the full text with its local image.
+        if (ControlText(window, 3101).find(L"127.0.0.1") == std::wstring::npos) {
+            return 741;
+        }
+        // A retranslation uses the same stripped entry.
+        SendMessageW(window, WM_COMMAND, MAKEWPARAM(3108, BN_CLICKED),
+            reinterpret_cast<LPARAM>(GetDlgItem(window, 3108)));
+        if (!WaitForOcrReviewTranslation(window)) return 742;
+        if (translator->RequestHistory().size() < 2) return 743;
+        if (RequestTouchesLocalAsset(translator->LastRequestSegments())) return 744;
+        // Closing invalidates the session without touching other windows.
+        SendMessageW(window, WM_CLOSE, 0, 0);
+        PumpTranslationMessages(100);
+        if (coordinator.HasResultWindow()) return 745;
+        g_ocrReviewSessions.clear();
+        coordinator.Shutdown();
+    }
+
+    // ---- Only local assets: no request, reason shown, still single.
+    {
+        auto ocr = std::make_shared<FakeOcrEngine>();
+        auto translator = std::make_shared<FakeTranslationEngine>();
+        TranslationCoordinator::Dependencies dependencies;
+        dependencies.ocrEngine = ocr;
+        dependencies.translationEngine = translator;
+        TranslationCoordinator coordinator(dependencies);
+        OcrReviewLaunch launch;
+        launch.text =
+            L"![a](http://127.0.0.1:28080/?path=C%3A%5Cocr-cache%5Cshot_r7_asset_001.png)";
+        launch.engineRoute = L"paddle_cloud";
+        launch.routeOption = L"paddle_cloud";
+        launch.localAssetReferences = { L"C:\\ocr-cache\\shot_r7_asset_001.png" };
+        launch.initialView = OcrResultInitialView::SourceEdit;
+        if (!coordinator.OpenOcrReview(messageWindow, launch)) return 750;
+        g_ocrReviewSessions.push_back({coordinator.SessionId(), &coordinator});
+        HWND window = coordinator.ResultWindowHandle();
+        if (!window) return 751;
+        if (coordinator.StartOcrReviewTranslation()) return 752;
+        if (!translator->RequestHistory().empty()) return 753;
+        if (!StyleVisible(window, 3126)) return 754;
+        if (StyleVisible(window, 3102)) return 755;
+        if (ControlText(window, 3105).empty()) return 756;
+        g_ocrReviewSessions.clear();
+        coordinator.Shutdown();
+    }
+
+    // ---- Re-recognition: single card first, then automatic retranslation once
+    // a translation had started; a stale result never touches the text.
+    {
+        auto ocr = std::make_shared<FakeOcrEngine>();
+        auto translator = std::make_shared<FakeTranslationEngine>();
+        translator->delayMs.store(20);
+        TranslationCoordinator::Dependencies dependencies;
+        dependencies.ocrEngine = ocr;
+        dependencies.translationEngine = translator;
+        TranslationCoordinator coordinator(dependencies);
+        OcrReviewLaunch launch;
+        launch.text = L"First recognition";
+        launch.engineRoute = L"ppocrv6_onnx";
+        launch.routeOption = L"ppocrv6_onnx";
+        launch.sourceImagePath = imagePath;
+        launch.initialView = OcrResultInitialView::SourceEdit;
+        if (!coordinator.OpenOcrReview(messageWindow, launch)) return 760;
+        g_ocrReviewSessions.push_back({coordinator.SessionId(), &coordinator});
+        HWND window = coordinator.ResultWindowHandle();
+        if (!window) return 761;
+        if (imagePath.empty() ||
+            GetFileAttributesW(imagePath.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            return 762;
+        }
+
+        coordinator.StartOcrReviewRecognition();
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            if (ControlText(window, 3101) == L"Hello\r\nWorld") break;
+            PumpTranslationMessages(50);
+        }
+        if (ControlText(window, 3101) != L"Hello\r\nWorld") return 763;
+        if (StyleVisible(window, 3102)) return 764; // still single card
+        if (!translator->RequestHistory().empty()) return 765; // no auto translation yet
+        if (ocr->recognizeCount.load() < 1) return 766;
+        if (ocr->lastRasterWidth.load() != kOcrReviewFixtureWidth) return 766;
+
+        // A stale generation is rejected instead of overwriting the text.
+        OcrReviewRecognition stale;
+        stale.generation = 999999;
+        stale.text = L"stale text";
+        coordinator.ApplyOcrReviewRecognition(stale);
+        if (ControlText(window, 3101) != L"Hello\r\nWorld") return 767;
+        if (coordinator.BeginOcrReviewOcrResult(999999)) return 768;
+
+        // Now start a translation, then re-recognize: the old translation is
+        // cleared and the new text is translated automatically.
+        if (!coordinator.StartOcrReviewTranslation()) return 769;
+        if (!WaitForOcrReviewTranslation(window)) return 770;
+        const size_t requestsBefore = translator->RequestHistory().size();
+        coordinator.StartOcrReviewRecognition();
+        for (int attempt = 0; attempt < 80; ++attempt) {
+            if (translator->RequestHistory().size() > requestsBefore &&
+                ControlText(window, 3102).find(L"[fake]") != std::wstring::npos) {
+                break;
+            }
+            PumpTranslationMessages(50);
+        }
+        if (translator->RequestHistory().size() <= requestsBefore) return 771;
+        if (ControlText(window, 3101) != L"Hello\r\nWorld") return 772;
+        if (ControlText(window, 3102).find(L"[fake]") == std::wstring::npos) return 773;
+        g_ocrReviewSessions.clear();
+        coordinator.Shutdown();
+    }
+
+    // ---- Two independent sessions: closing the busy one leaves the other
+    // working, and its late completion is dropped by the session lookup.
+    {
+        auto ocr = std::make_shared<FakeOcrEngine>();
+        auto translator = std::make_shared<FakeTranslationEngine>();
+        translator->delayMs.store(250);
+        TranslationCoordinator::Dependencies dependencies;
+        dependencies.ocrEngine = ocr;
+        dependencies.translationEngine = translator;
+        TranslationCoordinator first(dependencies);
+        TranslationCoordinator second(dependencies);
+        OcrReviewLaunch launch;
+        launch.text = L"Window A text";
+        launch.engineRoute = L"local";
+        launch.routeOption = L"current";
+        launch.initialView = OcrResultInitialView::SourceEdit;
+        if (!first.OpenOcrReview(messageWindow, launch)) return 780;
+        launch.text = L"Window B text";
+        if (!second.OpenOcrReview(messageWindow, launch)) return 781;
+        g_ocrReviewSessions.push_back({first.SessionId(), &first});
+        g_ocrReviewSessions.push_back({second.SessionId(), &second});
+        if (first.SessionId() == second.SessionId()) return 782;
+        HWND firstWindow = first.ResultWindowHandle();
+        HWND secondWindow = second.ResultWindowHandle();
+        if (!firstWindow || !secondWindow || firstWindow == secondWindow) return 783;
+        if (!first.StartOcrReviewTranslation()) return 784;
+        if (!second.StartOcrReviewTranslation()) return 785;
+        // Close the first window while its request is in flight.
+        SendMessageW(firstWindow, WM_CLOSE, 0, 0);
+        PumpTranslationMessages(100);
+        if (first.HasResultWindow()) return 786;
+        if (!second.HasResultWindow()) return 787;
+        for (int attempt = 0; attempt < 80; ++attempt) {
+            if (ControlText(secondWindow, 3102).find(L"[fake]") != std::wstring::npos) break;
+            PumpTranslationMessages(50);
+        }
+        if (ControlText(secondWindow, 3102).find(L"[fake]") == std::wstring::npos) {
+            return 788;
+        }
+        // A queued error for the surviving window still arrives after the other
+        // session was destroyed.
+        if (!TranslationResultWindow::PostAsyncError(secondWindow, L"late error", false)) return 789;
+        first.Shutdown();
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            if (ControlText(secondWindow, 3105) == L"late error") break;
+            PumpTranslationMessages(50);
+        }
+        if (ControlText(secondWindow, 3105) != L"late error") return 789;
+        // A failed PostMessage must leave the elapsed timer and busy state recoverable.
+        g_translationTestMainWindow = nullptr;
+        if (!second.StartOcrReviewTranslation()) return 790;
+        for (int attempt = 0; attempt < 40; ++attempt) {
+            if (ControlText(secondWindow, 3105).find(L"could not be delivered") != std::wstring::npos) break;
+            PumpTranslationMessages(50);
+        }
+        g_translationTestMainWindow = messageWindow;
+        if (ControlText(secondWindow, 3105).find(L"could not be delivered") == std::wstring::npos) return 790;
+        g_ocrReviewSessions.clear();
+        second.Shutdown();
+    }
+
+    g_ocrReviewSessions.clear();
+    g_translationTestMainWindow = nullptr;
+    DestroyWindow(messageWindow);
+    DeleteFileW(imagePath.c_str());
+    DeleteFileW(ZenCropAppDataFilePath(L"settings.json").c_str());
+    return 0;
+}
+
+
 // Bounded automatic retry contract (coordinator level).
 //
 // The coordinator is the single retry owner: transport-class failures get one
@@ -8444,6 +9039,7 @@ int TestTranslationAutomaticRetryContract() {
     const auto finish = [&]() {
         g_coordinator = nullptr;
         g_translationTestMainWindow = nullptr;
+        g_ocrReviewSessions.clear();
         coordinator.Shutdown();
         DestroyWindow(messageWindow);
         SaveTranslationSettings(previousSettings);
@@ -10991,6 +11587,14 @@ int main() {
         std::cerr << "pre-show visibility contract failed: "
                   << preShowVisibilityResult << "\n";
         return preShowVisibilityResult;
+    }
+    // Before the coordinator contract: that one has a pre-existing,
+    // environment-dependent flaky failure, and an abort there must not skip the
+    // quick OCR review coverage.
+    const int ocrReviewResult = TestOcrReviewContract();
+    if (ocrReviewResult != 0) {
+        std::cerr << "quick OCR review contract failed: " << ocrReviewResult << "\n";
+        return ocrReviewResult;
     }
     const int coordinatorResult = TestCoordinatorMessageChain();
     if (coordinatorResult != 0) {

@@ -14,6 +14,7 @@
 #include <commdlg.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <cmath>
 #include <cwctype>
 #include <span>
 #include <stdexcept>
@@ -713,11 +714,12 @@ struct TransformField {
     // explicitly empty -- and owns that case, because a few fields must resolve to
     // a value even without a token.
     void (*readValue)(const std::wstring& raw, Struct&);
+    bool readRawToken;
 
     TransformField(const wchar_t* key, std::wstring (*valueText)(const Struct&),
         MergeOutcome (*merge)(const Struct&, const Struct&, Struct&, bool),
-        void (*readValue)(const std::wstring&, Struct&))
-        : key(key), valueText(valueText), merge(merge), readValue(readValue) {}
+        void (*readValue)(const std::wstring&, Struct&), bool readRawToken = false)
+        : key(key), valueText(valueText), merge(merge), readValue(readValue), readRawToken(readRawToken) {}
 };
 
 // A literal the section carries for older builds. Written, never merged and
@@ -952,7 +954,8 @@ void ReadOneField(const std::wstring& section, const Field& field, Struct& s) {
     } else {
         static_assert(std::is_same_v<Field, TransformField<Struct>>,
             "ReadOneField has no rule for this field kind");
-        field.readValue(FindJsonValue(section, field.key), s);
+        field.readValue(field.readRawToken ? WideJsonFindTopLevelValue(section, field.key, true)
+                                          : FindJsonValue(section, field.key), s);
     }
 }
 
@@ -1326,11 +1329,55 @@ const ConstantField<OcrSettings> kOcrOwnedConstants[] = {
     { L"ppocrv6Provider", L"\"cpu\"" },
 };
 
+// Quick OCR result window runtime fields (§2.1 of the WebView2 plan). They sit
+// in the external group: serialized and loaded like every other row, but never
+// merged by the settings page, whose draft does not own them. The window writes
+// them through the UpdateOcrResult* single-field writers.
+std::wstring FormatResultZoom(double value) {
+    return std::format(L"{:.6g}", value);
+}
+
+// 0 is kept verbatim; a positive size is clamped to the editor font range, and
+// a missing, negative or non-integer token reads as 0 (follow ocrFontSize).
+int NormalizeOcrResultEditFontSize(int value) {
+    if (value <= 0) return 0;
+    return ClampSettingsInt(value, 8, 32);
+}
+
+constexpr wchar_t kResultPreviewZoomKey[] = L"resultPreviewZoomFactor";
+constexpr wchar_t kResultEditFontSizeKey[] = L"resultEditFontSize";
+
+const TransformField<OcrSettings> kOcrExternalTransforms[] = {
+    { kResultPreviewZoomKey,
+      [](const OcrSettings& s) -> std::wstring {
+          return FormatResultZoom((std::clamp)(s.resultPreviewZoomFactor,
+              kOcrResultPreviewZoomMin, kOcrResultPreviewZoomMax));
+      },
+      &MergeMember<&OcrSettings::resultPreviewZoomFactor, OcrSettings>,
+      // A missing or invalid token reads as the neutral zoom.
+      [](const std::wstring& raw, OcrSettings& s) {
+          const auto token = nlohmann::json::parse(raw, nullptr, false);
+          const double value = token.is_number() ? token.get<double>() : 1.0;
+          s.resultPreviewZoomFactor = (std::clamp)(value,
+              kOcrResultPreviewZoomMin, kOcrResultPreviewZoomMax);
+      }, true },
+    { kResultEditFontSizeKey,
+      [](const OcrSettings& s) -> std::wstring {
+          return std::to_wstring(NormalizeOcrResultEditFontSize(s.resultEditFontSize));
+      },
+      &MergeMember<&OcrSettings::resultEditFontSize, OcrSettings>,
+      [](const std::wstring& raw, OcrSettings& s) {
+          int parsed = 0;
+          s.resultEditFontSize = WideTryParseJsonIntToken(raw, parsed)
+              ? NormalizeOcrResultEditFontSize(parsed) : 0;
+      }, true },
+};
+
 const SectionTable<OcrSettings> kOcrTable = {
     L"ocr",
     { kOcrOwnedBools, kOcrOwnedInts, kOcrOwnedStrings, {},
       {}, kOcrOwnedTransforms, kOcrOwnedConstants },
-    {},
+    { {}, {}, {}, {}, {}, kOcrExternalTransforms, {} },
 };
 
 // What a per-field rule cannot express: the legacy inverted key is consulted only
@@ -1502,16 +1549,61 @@ static std::wstring BuildOcrSectionJson(const OcrSettings& settings) {
     return BuildSectionJson(kOcrTable, settings);
 }
 
+// Writes the whole OCR section but re-reads the two quick-OCR runtime fields from
+// the file first, so a struct loaded before the result window changed them cannot
+// revert the user's zoom or editor size.
 void SaveOcrSettings(const OcrSettings& settings) {
     std::lock_guard<std::mutex> settingsLock(SettingsWriteMutex());
     std::wstring path = GetSettingsFilePath();
     std::wstring json = ReadFileToString(path);
 
-    const std::wstring ocrJson = BuildOcrSectionJson(settings);
+    OcrSettings copy = settings;
+    const std::wstring ocrSection = FindTopLevelJsonValue(json, L"ocr");
+    if (!ocrSection.empty()) {
+        ReadFieldGroup(ocrSection,
+            std::span<const TransformField<OcrSettings>>(kOcrExternalTransforms),
+            copy);
+    }
+
+    const std::wstring ocrJson = BuildOcrSectionJson(copy);
 
     SettingsSections sections;
     sections.ocr = ocrJson;
     WriteStringToFile(path, AssembleSettingsJson(json, sections));
+}
+
+namespace {
+
+bool ReplaceTopLevelJsonField(std::wstring& objStr, const std::wstring& key, const std::wstring& newValue);
+
+void UpdateOcrSettingsField(const wchar_t* key, const std::wstring& value) {
+    std::lock_guard<std::mutex> settingsLock(SettingsWriteMutex());
+    const std::wstring path = GetSettingsFilePath();
+    const std::wstring json = ReadFileToString(path);
+    std::wstring section = FindTopLevelJsonValue(json, L"ocr");
+    if (!section.starts_with(L'{') || !section.ends_with(L'}')) section = L"{}";
+    if (!ReplaceTopLevelJsonField(section, key, value)) return;
+    SettingsSections sections;
+    sections.ocr = L"  \"ocr\": " + section;
+    WriteStringToFile(path, AssembleSettingsJson(json, sections));
+}
+
+} // namespace
+
+void UpdateOcrResultPreviewZoomFactor(double zoomFactor) {
+    if (!std::isfinite(zoomFactor)) return;
+    const double clamped = (std::clamp)(zoomFactor,
+        kOcrResultPreviewZoomMin, kOcrResultPreviewZoomMax);
+    UpdateOcrSettingsField(kResultPreviewZoomKey, FormatResultZoom(clamped));
+}
+
+void UpdateOcrResultEditFontSize(int fontSize) {
+    UpdateOcrSettingsField(kResultEditFontSizeKey,
+        std::to_wstring(NormalizeOcrResultEditFontSize(fontSize)));
+}
+
+void UpdateOcrResultOnTop(bool resultOnTop) {
+    UpdateOcrSettingsField(L"resultOnTop", WideJsonBoolLiteral(resultOnTop));
 }
 
 

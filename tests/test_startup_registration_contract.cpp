@@ -4,7 +4,9 @@
 #include "core/AppDataPaths.h"
 
 #include <windows.h>
+#include <cmath>
 #include <iostream>
+#include <limits>
 #include <string>
 
 namespace {
@@ -1394,6 +1396,113 @@ void TestSectionJsonShape() {
         "overlay section keeps its exact JSON shape");
 }
 
+// The two runtime fields of the quick OCR result window live in the external
+// group of the OCR section: the window writes them one at a time, and neither
+// the settings page nor the dashboard's whole-section writer may revert them.
+void TestOcrResultRuntimeFields() {
+    ScopedIsolatedSettingsFile env;
+
+    Expect(LoadOcrSettings().resultPreviewZoomFactor == 1.0,
+        "the result preview zoom defaults to 1.0 without a settings file");
+    Expect(LoadOcrSettings().resultEditFontSize == 0,
+        "the result editor size defaults to following ocrFontSize");
+
+    const auto loadOcrFields = [&env](const std::wstring& fields) {
+        env.Write(L"{\n  \"ocr\": {\n    " + fields + L"\n  }\n}");
+        return LoadOcrSettings();
+    };
+    Expect(loadOcrFields(L"\"resultPreviewZoomFactor\": 1.5").resultPreviewZoomFactor == 1.5,
+        "the result preview zoom reads a finite JSON number");
+    Expect(loadOcrFields(L"\"resultPreviewZoomFactor\": 0.1").resultPreviewZoomFactor ==
+            kOcrResultPreviewZoomMin,
+        "a zoom below its floor reads as that floor");
+    Expect(loadOcrFields(L"\"resultPreviewZoomFactor\": 99").resultPreviewZoomFactor ==
+            kOcrResultPreviewZoomMax,
+        "a zoom above its ceiling reads as that ceiling");
+    Expect(loadOcrFields(L"\"resultPreviewZoomFactor\": \"abc\"").resultPreviewZoomFactor == 1.0,
+        "an unreadable zoom reads as the neutral 1.0");
+    Expect(loadOcrFields(L"\"resultPreviewZoomFactor\": true").resultPreviewZoomFactor == 1.0,
+        "a boolean is not a zoom");
+    const auto quoted = loadOcrFields(L"\"resultPreviewZoomFactor\": \"1.5\", \"resultEditFontSize\": \"21\"");
+    Expect(quoted.resultPreviewZoomFactor == 1.0 && quoted.resultEditFontSize == 0,
+        "quoted numbers are not result preferences");
+    Expect(loadOcrFields(L"\"resultEditFontSize\": 0").resultEditFontSize == 0,
+        "a zero editor size is preserved");
+    Expect(loadOcrFields(L"\"resultEditFontSize\": 4").resultEditFontSize == 8,
+        "an editor size below its floor reads as that floor");
+    Expect(loadOcrFields(L"\"resultEditFontSize\": 40").resultEditFontSize == 32,
+        "an editor size above its ceiling reads as that ceiling");
+    Expect(loadOcrFields(L"\"resultEditFontSize\": -5").resultEditFontSize == 0,
+        "a negative editor size reads as 0");
+    Expect(loadOcrFields(L"\"resultEditFontSize\": 1.5").resultEditFontSize == 0,
+        "a non-integer editor size reads as 0");
+
+    // A window writes one field per call, under the settings write lock.
+    env.Write(L"{\n  \"ocr\": {\"futureOcrOption\": {\"resultEditFontSize\": 99}}\n}");
+    UpdateOcrResultPreviewZoomFactor(2.0);
+    UpdateOcrResultEditFontSize(24);
+    Expect(LoadOcrSettings().resultPreviewZoomFactor == 2.0,
+        "a zoom write is persisted");
+    Expect(LoadOcrSettings().resultEditFontSize == 24,
+        "an editor size write is persisted");
+    UpdateOcrResultPreviewZoomFactor(3.25);
+    Expect(LoadOcrSettings().resultPreviewZoomFactor == 3.25,
+        "a second zoom write is persisted");
+    Expect(LoadOcrSettings().resultEditFontSize == 24,
+        "a zoom write keeps the editor size another window set");
+    Expect(env.Read().find(L"\"futureOcrOption\": {\"resultEditFontSize\": 99}") != std::wstring::npos,
+        "result preferences preserve unknown OCR options and their nested values");
+    UpdateOcrResultEditFontSize(0);
+    Expect(LoadOcrSettings().resultEditFontSize == 0,
+        "Ctrl+0 persists the follow-ocrFontSize value");
+    UpdateOcrResultPreviewZoomFactor(0.01);
+    Expect(LoadOcrSettings().resultPreviewZoomFactor == kOcrResultPreviewZoomMin,
+        "the zoom writer clamps to its floor");
+    UpdateOcrResultPreviewZoomFactor(std::numeric_limits<double>::quiet_NaN());
+    Expect(LoadOcrSettings().resultPreviewZoomFactor == kOcrResultPreviewZoomMin,
+        "a non-finite zoom write is ignored");
+    UpdateOcrResultEditFontSize(3);
+    Expect(LoadOcrSettings().resultEditFontSize == 8,
+        "the editor size writer clamps to its floor");
+    // Start from a complete file so the commit below runs against the same
+    // sections every settings Apply sees.
+    SeedDefaultSettingsFile();
+    UpdateOcrResultEditFontSize(20);
+    UpdateOcrResultPreviewZoomFactor(2.5);
+
+    // Settings page Apply merges only the fields it owns.
+    {
+        SettingsDraft draft;
+        draft.ocrBaseline = LoadOcrSettings();
+        draft.ocrPending = draft.ocrBaseline;
+        draft.ocrPending.ocrFontSize = 22;
+        const SettingsCommitResult result = CommitSettingsPatch(draft);
+        Expect(result.status == SettingsCommitStatus::Success,
+            "an OCR patch commits next to the runtime fields");
+    }
+    Expect(LoadOcrSettings().ocrFontSize == 22, "the OCR patch applies its own field");
+    Expect(LoadOcrSettings().resultPreviewZoomFactor == 2.5,
+        "CommitSettingsPatch preserves the result preview zoom");
+    Expect(LoadOcrSettings().resultEditFontSize == 20,
+        "CommitSettingsPatch preserves the result editor size");
+
+    // The dashboard still saves the whole OCR section from a struct it loaded
+    // earlier; that must not revert what the result window wrote meanwhile.
+    {
+        OcrSettings stale;
+        stale.mode = L"ppocrv6_onnx";
+        SaveOcrSettings(stale);
+    }
+    Expect(LoadOcrSettings().mode == L"ppocrv6_onnx",
+        "the whole-section writer applies the field it was given");
+    Expect(LoadOcrSettings().resultPreviewZoomFactor == 2.5,
+        "SaveOcrSettings preserves the result preview zoom");
+    Expect(LoadOcrSettings().resultEditFontSize == 20,
+        "SaveOcrSettings preserves the result editor size");
+    Expect(LoadOcrSettings().ocrFontSize == 18,
+        "SaveOcrSettings still writes the fields its struct carries");
+}
+
 } // namespace
 
 int main() {
@@ -1425,6 +1534,7 @@ int main() {
     TestReadHotkeyShapes();
     TestReadOcrAliasesAndPresetNormalization();
     TestReadScreenshotMigrationsAndClampSplit();
+    TestOcrResultRuntimeFields();
     TestEveryFieldSurvivesSaveAndLoad();
     TestEveryFieldIsMergedByCommit();
     TestCommitPreservesUneditedScreenshotFields();

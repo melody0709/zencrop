@@ -36,6 +36,11 @@ inline constexpr UINT WM_APP_OVERLAY_INPLACE_OCR_READY       = WM_APP + 17;
 inline constexpr UINT WM_APP_OVERLAY_QR_READY                = WM_APP + 18;
 inline constexpr UINT WM_APP_OVERLAY_AUTOMOSAIC_READY        = WM_APP + 19;
 inline constexpr UINT WM_APP_PIN_RECOVER_LAYERED             = WM_APP + 20;
+// Quick OCR review sessions (one coordinator per result window). wParam: session
+// id; lParam: heap payload owned by the composition root. Payload types live in
+// translation/TranslationOcrReviewSession.h.
+inline constexpr UINT WM_APP_OCR_REVIEW_OCR_DONE            = WM_APP + 21;
+inline constexpr UINT WM_APP_OCR_REVIEW_TRANSLATION_DONE    = WM_APP + 22;
 inline constexpr UINT WM_APP_SETTINGS_SHEET_SHOW_WINDOW      = WM_APP + 101;
 inline constexpr UINT WM_APP_SETTINGS_SHEET_INIT_LAYOUT      = WM_APP + 102;
 

@@ -10,11 +10,14 @@
 #include "AppMessages.h"
 #include "Settings.h"
 #include "Strings.h"
+#include "image/BitmapCodec.h"
 #include "ocr/LocalRaster.h"
+#include "ocr/OcrResultDisplayPolicy.h"
 #include "ocr/engine/OcrEngine.h"
 #include "ocr/OcrUtils.h"
 #include "core/Utils.h"
 #include "core/WideTextOps.h"
+#include "core/GdiHandles.h"
 #include "selection/SelectionTypes.h"
 
 #include <algorithm>
@@ -25,6 +28,7 @@
 #include <limits>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 #include <icu.h>
 
@@ -242,7 +246,8 @@ OcrDeliveryStatus PostOcrResult(
     const std::shared_ptr<OcrDeliveryGate>& gate,
     uint64_t generation,
     OcrOutput result,
-    UINT completionMessage) {
+    UINT completionMessage,
+    uint64_t sessionId = 0) {
     if (!gate) return OcrDeliveryStatus::Failed;
     std::lock_guard<std::mutex> lock(gate->mutex);
     if (gate->closed) return OcrDeliveryStatus::Closed;
@@ -255,14 +260,26 @@ OcrDeliveryStatus PostOcrResult(
     if (!mainWindow || !IsWindow(mainWindow)) {
         return OcrDeliveryStatus::Failed;
     }
+    // A quick OCR review session carries its session id in the payload so the
+    // composition root can route it to the owning window; the shared messages
+    // keep their generation-only shape.
+    const bool sessionScoped = completionMessage == WM_APP_OCR_REVIEW_OCR_DONE;
+    OcrReviewOcrCompletion* sessionHeap = nullptr;
     OcrOutput* heap = nullptr;
     try {
-        heap = new OcrOutput(std::move(result));
+        if (sessionScoped) {
+            sessionHeap = new OcrReviewOcrCompletion{
+                sessionId, generation, std::move(result)};
+        } else {
+            heap = new OcrOutput(std::move(result));
+        }
     } catch (...) {
         return OcrDeliveryStatus::Failed;
     }
     if (!completionMessage || !PostMessageW(mainWindow, completionMessage,
-                      static_cast<WPARAM>(generation), reinterpret_cast<LPARAM>(heap))) {
+            static_cast<WPARAM>(sessionScoped ? sessionId : generation),
+            reinterpret_cast<LPARAM>(sessionScoped ? static_cast<void*>(sessionHeap) : static_cast<void*>(heap)))) {
+        delete sessionHeap;
         delete heap;
         return OcrDeliveryStatus::Failed;
     }
@@ -272,17 +289,26 @@ OcrDeliveryStatus PostOcrResult(
 bool PostTranslationResult(
     uint64_t generation,
     TranslationResult result,
-    UINT completionMessage) {
+    UINT completionMessage,
+    uint64_t sessionId = 0) {
     const HWND mainWindow = GetAppMainHwnd();
     if (!mainWindow || !IsWindow(mainWindow)) return false;
+    const bool sessionScoped = completionMessage == WM_APP_OCR_REVIEW_TRANSLATION_DONE;
+    OcrReviewTranslationCompletion* sessionHeap = nullptr;
     TranslationResult* heap = nullptr;
     try {
-        heap = new TranslationResult(std::move(result));
+        if (sessionScoped) {
+            sessionHeap = new OcrReviewTranslationCompletion{sessionId, generation, std::move(result)};
+        } else {
+            heap = new TranslationResult(std::move(result));
+        }
     } catch (...) {
         return false;
     }
     if (!completionMessage || !PostMessageW(mainWindow, completionMessage,
-                      static_cast<WPARAM>(generation), reinterpret_cast<LPARAM>(heap))) {
+            static_cast<WPARAM>(sessionScoped ? sessionId : generation),
+            reinterpret_cast<LPARAM>(sessionScoped ? static_cast<void*>(sessionHeap) : static_cast<void*>(heap)))) {
+        delete sessionHeap;
         delete heap;
         return false;
     }
@@ -291,7 +317,12 @@ bool PostTranslationResult(
 
 void ReportResultWindowDeliveryFailure(
     HWND resultWindow, uint64_t workflowGeneration,
-    const std::wstring& message, bool retryOcr) {
+    const std::wstring& message, bool retryOcr,
+    const std::shared_ptr<std::atomic_bool>& reviewDeliveryFailed) {
+    if (reviewDeliveryFailed) {
+        reviewDeliveryFailed->store(true);
+        return;
+    }
     try {
         if (!TranslationResultWindow::PostAsyncError(
                 resultWindow, workflowGeneration, message, retryOcr)) {
@@ -452,8 +483,7 @@ bool TranslationCoordinator::Start(HWND owner, RECT sourceRect, HBITMAP hBitmap)
     resultWindow_->SetSourceLanguage(request_.sourceLanguage);
     resultWindow_->SetTargetLanguage(request_.targetLanguage);
     resultWindow_->SetProviderSelection(settings_.activeProviderId);
-    resultWindow_->SetOcrEngineLabel(
-        StageText(L"OCR：" , L"OCR: ") + FriendlyOcrProviderLabel(ocrDisplayLabel_));
+    resultWindow_->SetOcrEngineRoute(ocrDisplayLabel_);
     resultWindow_->SetOcrRouteSelection(settings_.ocrRoute);
     resultWindow_->SetAlwaysOnTop(settings_.resultOnTop);
     resultWindow_->SetShowWindowBorder(settings_.showWindowBorder);
@@ -1069,7 +1099,9 @@ bool TranslationCoordinator::StartOcrRecognition(uint64_t generation) {
         ocrInFlight_ = false;
         return false;
     }
-    HBITMAP copy = DuplicateHBitmap(ocrSourceBitmap_);
+    const bool ocrReview = sourceMode_ == TranslationSourceMode::OcrReview;
+    // Review crops are materialized from the saved original, so the engine must see that raster.
+    HBITMAP copy = ocrReview ? std::exchange(ocrSourceBitmap_, nullptr) : DuplicateHBitmap(ocrSourceBitmap_);
     if (!copy) {
         ocrInFlight_ = false;
         if (resultWindow_ && resultWindow_->IsValid()) {
@@ -1078,7 +1110,7 @@ bool TranslationCoordinator::StartOcrRecognition(uint64_t generation) {
         ShowError(StageText(L"无法准备截图供 OCR 使用。", L"Failed to prepare the screenshot for OCR."));
         return false;
     }
-    if (ocrDisplayLabel_ != L"paddle_cloud") {
+    if (!ocrReview && ocrDisplayLabel_ != L"paddle_cloud") {
         const OcrSettings ocrSettings = LoadOcrSettings();
         LocalRasterLimits limits;
         limits.maxPixelEdge = ocrSettings.localRasterMaxPixelEdge;
@@ -1118,7 +1150,11 @@ bool TranslationCoordinator::StartOcrRecognition(uint64_t generation) {
         static_cast<DWORD>((std::min)(
             watchdogWithGrace,
             static_cast<ULONGLONG>((std::numeric_limits<DWORD>::max)()))));
-    const HWND resultWindow = resultWindow_ ? resultWindow_->WindowHandle() : nullptr;
+    // A review session never posts an owned payload to its result window: the
+    // composition root routes by session id, so there is no HWND fallback here.
+    const HWND resultWindow = ocrReview
+        ? nullptr : (resultWindow_ ? resultWindow_->WindowHandle() : nullptr);
+    const auto reviewDeliveryFailed = ocrReview ? ocrReviewDeliveryFailed_ : nullptr;
     ocrWatchdog_ = AsyncHttpRequest::StartTask(
         [watchdogMs](const std::atomic<bool>& cancelled) {
             const ULONGLONG deadline = GetTickCount64() + watchdogMs;
@@ -1130,30 +1166,34 @@ bool TranslationCoordinator::StartOcrRecognition(uint64_t generation) {
             else response.error = L"Request cancelled.";
             return response;
         },
-        [deliveryGate, generation, resultWindow,
-         completionMessage = completionOcrMessage_](HttpResponse response) {
+        [deliveryGate, generation, resultWindow, reviewDeliveryFailed,
+         completionMessage = completionOcrMessage_,
+         sessionId = sessionId_](HttpResponse response) {
             if (response.error != L"OCR watchdog timeout.") return;
             OcrOutput timeout;
             timeout.error = L"OCR timed out. Please check the OCR provider, network, and timeout settings.";
             const OcrDeliveryStatus status = PostOcrResult(
-                deliveryGate, generation, std::move(timeout), completionMessage);
+                deliveryGate, generation, std::move(timeout), completionMessage,
+                sessionId);
             if (status == OcrDeliveryStatus::Failed) {
                 ReportResultWindowDeliveryFailure(
                     resultWindow, generation,
                     L"OCR timed out, but the result window could not receive the timeout notification.",
-                    true);
+                    true, reviewDeliveryFailed);
             }
         });
     try {
-        engine->Recognize(copy, [engine, deliveryGate, generation, resultWindow,
-                                 completionMessage = completionOcrMessage_](OcrOutput result) {
+        engine->Recognize(copy, [engine, deliveryGate, generation, resultWindow, reviewDeliveryFailed,
+                                 completionMessage = completionOcrMessage_,
+                                 sessionId = sessionId_](OcrOutput result) {
             const OcrDeliveryStatus status = PostOcrResult(
-                deliveryGate, generation, std::move(result), completionMessage);
+                deliveryGate, generation, std::move(result), completionMessage,
+                sessionId);
             if (status == OcrDeliveryStatus::Failed) {
                 ReportResultWindowDeliveryFailure(
                     resultWindow, generation,
                     L"OCR completed, but the result window could not receive the OCR result.",
-                    true);
+                    true, reviewDeliveryFailed);
             }
         });
         // Once Recognize returns, the engine owns the bitmap and will release
@@ -1229,9 +1269,15 @@ void TranslationCoordinator::Shutdown() {
     // Worker callbacks may have posted a completion just before cancellation
     // joined. Drain those heap-owned payloads while the composition-root
     // window is still valid; otherwise a window teardown can discard the
-    // message without a receiver to delete its lParam.
-    DiscardPendingTranslationMessages(
-        GetAppMainHwnd(), completionOcrMessage_, completionTranslationMessage_);
+    // message without a receiver to delete its lParam. A review session must
+    // not do this: its completion ids are shared by every open review window,
+    // and draining by id would drop another window's pending result. The
+    // composition root releases a stale session payload when it finds no
+    // matching session.
+    if (sourceMode_ != TranslationSourceMode::OcrReview) {
+        DiscardPendingTranslationMessages(
+            GetAppMainHwnd(), completionOcrMessage_, completionTranslationMessage_);
+    }
     resultWindow_.reset();
     ocrEngine_.reset();
     ReleaseOcrSourceBitmap();
@@ -1310,7 +1356,9 @@ void TranslationCoordinator::ShowError(const std::wstring& message) {
         MessageBoxW(owner_, message.c_str(),
             (sourceMode_ == TranslationSourceMode::SelectedText
                 ? StageText(L"划词翻译", L"Selection translation")
-                : StageText(L"截图翻译", L"Screenshot translation")).c_str(),
+                : sourceMode_ == TranslationSourceMode::OcrReview
+                    ? StageText(L"OCR 识别", L"OCR")
+                    : StageText(L"截图翻译", L"Screenshot translation")).c_str(),
             MB_OK | MB_ICONERROR);
     }
 }
@@ -1538,7 +1586,11 @@ void TranslationCoordinator::IssueTranslationBatch(TranslationRequest batch) {
     auto engine = translationEngine_;
     if (!engine) return;
     const uint64_t generation = generation_;
-    const HWND resultWindow = resultWindow_ ? resultWindow_->WindowHandle() : nullptr;
+    // See StartOcrRecognition: a review session has no HWND fallback either.
+    const HWND resultWindow = sourceMode_ == TranslationSourceMode::OcrReview
+        ? nullptr : (resultWindow_ ? resultWindow_->WindowHandle() : nullptr);
+    const auto reviewDeliveryFailed = sourceMode_ == TranslationSourceMode::OcrReview
+        ? ocrReviewDeliveryFailed_ : nullptr;
     const std::wstring batchRequestId = batch.requestId;
     // Some adapters report configuration/content failures synchronously and
     // return no operation. Track that callback explicitly so a valid
@@ -1546,8 +1598,9 @@ void TranslationCoordinator::IssueTranslationBatch(TranslationRequest batch) {
     const auto completionObserved = std::make_shared<std::atomic<bool>>(false);
     try {
         translationOperation_ = engine->Translate(batch,
-            [engine, generation, resultWindow, batchRequestId, completionObserved,
-             completionMessage = completionTranslationMessage_](
+            [engine, generation, resultWindow, batchRequestId, completionObserved, reviewDeliveryFailed,
+             completionMessage = completionTranslationMessage_,
+             sessionId = sessionId_](
                 TranslationResult result) {
             completionObserved->store(true, std::memory_order_release);
             // A few legacy/custom adapters omit requestId on errors. The
@@ -1561,15 +1614,16 @@ void TranslationCoordinator::IssueTranslationBatch(TranslationRequest batch) {
                     ReportResultWindowDeliveryFailure(
                         resultWindow, generation,
                         L"Translation result could not be associated with its batch.",
-                        false);
+                        false, reviewDeliveryFailed);
                     return;
                 }
             }
-            if (!PostTranslationResult(generation, std::move(result), completionMessage)) {
+            if (!PostTranslationResult(generation, std::move(result), completionMessage,
+                    sessionId)) {
                 ReportResultWindowDeliveryFailure(
                     resultWindow, generation,
                     L"Translation completed, but the result window could not receive the result.",
-                    false);
+                    false, reviewDeliveryFailed);
             }
         });
     } catch (const std::exception&) {
@@ -1684,11 +1738,11 @@ bool TranslationCoordinator::TryRetryFailedTranslation(
     return true;
 }
 
-void TranslationCoordinator::StartTranslationForSource(
+bool TranslationCoordinator::StartTranslationForSource(
     const std::wstring& source,
     const std::wstring& sourceLanguage,
     const std::wstring& targetLanguage) {
-    if (shuttingDown_) return;
+    if (shuttingDown_) return false;
     structuredPlan_.reset();
     structuredTranslationMode_ = StructuredTranslationMode::None;
     structuredBlockLeaves_.clear();
@@ -1701,7 +1755,7 @@ void TranslationCoordinator::StartTranslationForSource(
     const SourceSplitPlan sourcePlan = SplitSourceText(normalizedText, settings_.preserveParagraphs);
     if (sourcePlan.chunks.empty()) {
         ShowError(StageText(L"请输入要翻译的文字。", L"Enter text to translate."));
-        return;
+        return false;
     }
 
     const std::wstring resolvedTarget = ResolveTargetLanguageForText(
@@ -1709,7 +1763,7 @@ void TranslationCoordinator::StartTranslationForSource(
     if (normalizedSource != L"auto" && normalizedSource == resolvedTarget) {
         ShowError(StageText(L"源语言和目标语言不能相同。",
                             L"Source and target languages must be different."));
-        return;
+        return false;
     }
 
     ++generation_;
@@ -1735,13 +1789,21 @@ void TranslationCoordinator::StartTranslationForSource(
     }
     RefreshUntranslatableSegments();
     if (resultWindow_ && resultWindow_->IsValid()) {
+        if (sourceMode_ == TranslationSourceMode::OcrReview) {
+            ocrReviewDeliveryFailed_ = std::make_shared<std::atomic_bool>(false);
+            resultWindow_->BeginOcrReviewTranslation();
+        }
         resultWindow_->SetTranslationText(L"");
         resultWindow_->ClearTranslationElapsed();
         resultWindow_->SetBusy(true);
         resultWindow_->SetStage(StageText(L"正在翻译…", L"Translating..."));
-        resultWindow_->SetSourceText(normalizedText);
+        // The quick OCR review sends a stripped copy of its source: the window,
+        // the clipboard and the preview keep the full text with its images, so
+        // the source control must not be overwritten with that copy.
+        if (sourceMode_ != TranslationSourceMode::OcrReview) resultWindow_->SetSourceText(normalizedText);
     }
     BeginTranslation(generation_);
+    return true;
 }
 
 bool TranslationCoordinator::StartWindowTextTranslation() {
@@ -1752,24 +1814,7 @@ bool TranslationCoordinator::StartWindowTextTranslation() {
     const TranslationStartError preflight = ValidateTranslationPreflight(
         latest, dependencies_.translationEngine != nullptr, false);
     if (preflight != TranslationStartError::None) {
-        switch (preflight) {
-        case TranslationStartError::ProviderUnavailable:
-            ShowError(StageText(L"请先配置可用的翻译 Provider。",
-                                L"Configure an enabled translation provider."));
-            break;
-        case TranslationStartError::CredentialMissing:
-            ShowError(StageText(L"当前翻译 Provider 缺少 API Key。",
-                                L"The active translation provider is missing its API key."));
-            break;
-        case TranslationStartError::InvalidLanguages:
-            ShowError(StageText(L"源语言和目标语言不能相同。",
-                                L"Source and target languages must be different."));
-            break;
-        default:
-            ShowError(StageText(L"当前翻译设置不可用。",
-                                L"The current translation settings are unavailable."));
-            break;
-        }
+        ShowPreflightError(preflight);
         return false;
     }
     const std::wstring source = resultWindow_->SourceText();
@@ -1791,7 +1836,279 @@ bool TranslationCoordinator::StartWindowTextTranslation() {
     return true;
 }
 
+void TranslationCoordinator::ShowPreflightError(TranslationStartError error) {
+    switch (error) {
+    case TranslationStartError::ProviderUnavailable:
+        ShowError(StageText(L"请先配置可用的翻译 Provider。",
+                            L"Configure an enabled translation provider."));
+        break;
+    case TranslationStartError::CredentialMissing:
+        ShowError(StageText(L"当前翻译 Provider 缺少 API Key。",
+                            L"The active translation provider is missing its API key."));
+        break;
+    case TranslationStartError::InvalidLanguages:
+        ShowError(StageText(L"源语言和目标语言不能相同。",
+                            L"Source and target languages must be different."));
+        break;
+    default:
+        ShowError(StageText(L"当前翻译设置不可用。",
+                            L"The current translation settings are unavailable."));
+        break;
+    }
+}
+
+// ---- Quick OCR review -------------------------------------------------------
+
+namespace {
+
+// Process-wide, monotonically increasing: a session id is never reused, so a
+// completion posted for a closed window can never be mistaken for a new one.
+std::atomic<uint64_t> g_nextOcrReviewSessionId{1};
+
+} // namespace
+
+bool TranslationCoordinator::OpenOcrReview(HWND owner, const OcrReviewLaunch& launch) {
+    if (shuttingDown_) return false;
+    sessionId_ = g_nextOcrReviewSessionId.fetch_add(1, std::memory_order_relaxed);
+    CancelActiveTranslation();
+    CancelOcrWatchdog();
+    CloseOcrDeliveryGate();
+    if (resultWindow_) resultWindow_.reset();
+    ReleaseOcrSourceBitmap();
+    ClearTranslationTextState();
+    ocrEngine_.reset();
+    translationEngine_.reset();
+    ocrInFlight_ = false;
+    embeddedMode_ = false;
+    embeddedSink_ = nullptr;
+    ++generation_;
+    active_ = false;
+    owner_ = owner;
+    sourceMode_ = TranslationSourceMode::OcrReview;
+    sourceRect_ = launch.cropRect;
+    completionOcrMessage_ = WM_APP_OCR_REVIEW_OCR_DONE;
+    completionTranslationMessage_ = WM_APP_OCR_REVIEW_TRANSLATION_DONE;
+    ocrReviewImagePath_ = launch.sourceImagePath;
+    localAssetReferences_ = launch.localAssetReferences;
+    // Opening an OCR review only uses translation settings to populate its controls.
+    settings_ = LoadTranslationSettings();
+    selectedSourceLanguage_ = NormalizeLanguageCode(settings_.sourceLanguage, true);
+    selectedTargetLanguage_ = NormalizeLanguageCode(settings_.targetLanguage, false);
+    resolvedTargetLanguage_.clear();
+    request_ = {};
+    request_.sourceLanguage = selectedSourceLanguage_;
+    request_.targetLanguage = selectedTargetLanguage_;
+    request_.preserveParagraphs = settings_.preserveParagraphs;
+
+    TranslationLaunchContext launchContext;
+    launchContext.mode = TranslationSourceMode::OcrReview;
+    launchContext.anchorRect = launch.cropRect;
+    try {
+        resultWindow_ = std::make_unique<TranslationResultWindow>(
+            request_, launchContext, [this](TranslationResultWindow::Command command) {
+                OnWindowCommand(command);
+            });
+    } catch (...) {
+        resultWindow_.reset();
+        ShowError(StageText(L"无法创建 OCR 结果窗口。", L"Failed to create the OCR result window."));
+        return false;
+    }
+    if (!resultWindow_ || !resultWindow_->IsValid()) {
+        resultWindow_.reset();
+        ShowError(StageText(L"无法创建 OCR 结果窗口。", L"Failed to create the OCR result window."));
+        return false;
+    }
+    resultWindow_->SetWorkflowGeneration(generation_);
+    resultWindow_->SetSourceLanguage(request_.sourceLanguage);
+    resultWindow_->SetTargetLanguage(request_.targetLanguage);
+    resultWindow_->SetProviderSelection(settings_.activeProviderId);
+    // The badge names the engine that actually ran; the menu keeps the route
+    // option the capture started with so it can be offered for re-recognition.
+    ocrDisplayLabel_ = launch.engineRoute;
+    resultWindow_->SetOcrEngineRoute(ocrDisplayLabel_);
+    resultWindow_->SetOcrRouteSelection(launch.routeOption);
+    resultWindow_->SetAlwaysOnTop(LoadOcrSettings().resultOnTop);
+    resultWindow_->SetShowWindowBorder(false);
+    resultWindow_->SetRetryOcrMode(false);
+    resultWindow_->ApplyOcrReviewRecognition(
+        launch.text, launch.initialView, launch.elapsedMs, launch.autoCopied);
+    // Configure the dark single-card state before exposing the HWND.
+    resultWindow_->Show(GetAppMainHwnd());
+    return true;
+}
+
+void TranslationCoordinator::StartOcrReviewRecognition() {
+    if (shuttingDown_ || sourceMode_ != TranslationSourceMode::OcrReview ||
+        ocrInFlight_ || !resultWindow_ || !resultWindow_->IsValid()) {
+        return;
+    }
+    if (ocrReviewImagePath_.empty()) {
+        ShowError(StageText(L"原始截图已不可用。", L"The original screenshot is no longer available."));
+        return;
+    }
+    // The screenshot is re-loaded from disk: the session keeps no bitmap of
+    // its own between rounds, and the loaded copy has one clear owner.
+    std::wstring decodeError;
+    zencrop::ScopedHBITMAP reloaded(
+        ImageCodec::LoadHBitmapFromFile(ocrReviewImagePath_, &decodeError));
+    if (!reloaded) {
+        ShowError(decodeError.empty()
+            ? StageText(L"原始截图无法读取。", L"The original screenshot could not be loaded.")
+            : decodeError);
+        return;
+    }
+    const OcrSettings ocrSettings = LoadOcrSettings();
+    const std::wstring route = resultWindow_->OcrRoute();
+    const auto selection = dependencies_.ocrEngine
+        ? OcrEngineSelection{dependencies_.ocrEngine, dependencies_.ocrEngine->Name()}
+        : SelectOcrEngineForRoute(ocrSettings, route);
+    const bool available = selection.engine &&
+        (dependencies_.ocrEngine || selection.engine->IsAvailable() ||
+            selection.displayLabel == L"ppocrv6_onnx");
+    if (!available) {
+        // The previous result stays untouched; only the stage reports it.
+        ShowError(StageText(L"当前 OCR 引擎不可用。",
+                            L"The selected OCR engine is not available."));
+        return;
+    }
+
+    ++generation_;
+    resultWindow_->SetWorkflowGeneration(generation_);
+    active_ = true;
+    CancelActiveTranslation();
+    CancelOcrWatchdog();
+    CloseOcrDeliveryGate();
+    ocrEngine_.reset();
+    ReleaseOcrSourceBitmap();
+    ocrSourceBitmap_ = reloaded.release();
+    ocrEngine_ = selection.engine;
+    ocrDisplayLabel_ = selection.displayLabel;
+    resultWindow_->SetOcrRouteSelection(route);
+    resultWindow_->SetRetryOcrMode(false);
+    resultWindow_->SetBusy(true);
+    resultWindow_->SetStage(StageText(L"正在识别文字…", L"Recognizing text..."));
+    resultWindow_->BeginOcrElapsed();
+    ocrReviewDeliveryFailed_ = std::make_shared<std::atomic_bool>(false);
+    if (!StartOcrRecognition(generation_)) {
+        active_ = false;
+        resultWindow_->EndOcrElapsed();
+        CloseOcrDeliveryGate();
+        ReleaseOcrSourceBitmap();
+        ocrEngine_.reset();
+    }
+}
+
+bool TranslationCoordinator::BeginOcrReviewOcrResult(uint64_t generation) {
+    if (shuttingDown_ || generation != generation_ || !ocrInFlight_) return false;
+    CloseOcrDeliveryGate();
+    ocrInFlight_ = false;
+    CancelOcrWatchdog();
+    if (resultWindow_ && resultWindow_->IsValid()) resultWindow_->EndOcrElapsed();
+    ReleaseOcrSourceBitmap();
+    ocrEngine_.reset();
+    return true;
+}
+
+void TranslationCoordinator::FailOcrReviewRecognition(const std::wstring& message) {
+    active_ = false;
+    if (resultWindow_ && resultWindow_->IsValid()) {
+        resultWindow_->SetBusy(false);
+        resultWindow_->SetStage(message.empty()
+            ? StageText(L"OCR 失败，已保留上次结果。", L"OCR failed; the previous result was kept.")
+            : message);
+    }
+}
+
+void TranslationCoordinator::ApplyOcrReviewRecognition(
+    const OcrReviewRecognition& recognition) {
+    if (shuttingDown_ || recognition.generation != generation_ ||
+        !resultWindow_ || !resultWindow_->IsValid()) {
+        return;
+    }
+    localAssetReferences_ = recognition.localAssetReferences;
+    resultWindow_->SetBusy(false);
+    resultWindow_->SetOcrEngineRoute(recognition.engineRoute);
+    resultWindow_->ApplyOcrReviewRecognition(
+        recognition.text,
+        ResolveOcrResultInitialView({recognition.engineRoute, recognition.text,
+                                     recognition.hasEmbeddedAssets}),
+        recognition.elapsedMs, recognition.autoCopied);
+    if (!resultWindow_->HasTranslationStarted()) {
+        // Single card: the new original simply replaces the old one.
+        resultWindow_->SetStage(StageText(L"就绪", L"Ready"));
+        return;
+    }
+    // A translation had started: the old translation is stale for the new text,
+    // so clear it and re-translate with this window's own configuration. A
+    // failed re-translation keeps the new original and reports the reason.
+    resultWindow_->SetTranslationText(L"");
+    resultWindow_->ClearTranslationElapsed();
+    StartOcrReviewTranslation();
+}
+
+bool TranslationCoordinator::StartOcrReviewTranslation() {
+    if (shuttingDown_ || sourceMode_ != TranslationSourceMode::OcrReview ||
+        !resultWindow_ || !resultWindow_->IsValid()) {
+        return false;
+    }
+    TranslationSettings latest = LoadTranslationSettings();
+    latest.sourceLanguage = resultWindow_->SourceLanguage();
+    latest.targetLanguage = resultWindow_->TargetLanguage();
+    // The request follows what this window shows, never the global default
+    // another window may have changed since: a stale selection is reported
+    // instead of silently switching provider or model.
+    latest.activeProviderId = resultWindow_->SelectedProvider();
+    if (!latest.schemaSupported) {
+        ShowPreflightError(TranslationStartError::UnsupportedSettings);
+        return false;
+    }
+    auto* provider = FindActiveTranslationProvider(latest);
+    if (!provider || !provider->enabled) {
+        ShowError(StageText(L"所选翻译 Provider 不可用。",
+                            L"The selected translation provider is not available."));
+        return false;
+    }
+    const std::wstring model = resultWindow_->SelectedModel();
+    if (!model.empty() && model != provider->model) {
+        // In-memory only: the model is applied to the request, not saved as
+        // the global default (the menu already persisted the user's choice).
+        ApplyTranslationModelChoice(*provider, model);
+    }
+    const TranslationStartError preflight = ValidateTranslationPreflight(
+        latest, dependencies_.translationEngine != nullptr, false);
+    if (preflight != TranslationStartError::None) {
+        ShowPreflightError(preflight);
+        return false;
+    }
+    const std::wstring source = resultWindow_->SourceText();
+    if (!selection::HasNonWhitespace(source) ||
+        !selection::IsValidSelectionUtf16(source)) {
+        ShowError(StageText(L"请输入要翻译的文字。", L"Enter text to translate."));
+        return false;
+    }
+    // Derived copy: this round's local images never reach the provider; the
+    // window, clipboard and preview keep the full text.
+    const std::wstring sendText = RemoveOcrLocalAssetMarkup(source, localAssetReferences_);
+    if (!selection::HasNonWhitespace(sendText)) {
+        ShowError(StageText(L"没有可翻译的文字（仅包含本地图片）。",
+                            L"There is no text to translate (local images only)."));
+        return false;
+    }
+    settings_ = std::move(latest);
+    // Adopt the composition root's engine override (tests, future local
+    // adapters); otherwise a real engine is created lazily per batch.
+    translationEngine_ = dependencies_.translationEngine;
+    return StartTranslationForSource(sendText, settings_.sourceLanguage, settings_.targetLanguage);
+}
+
 void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command command) {
+    if (command == TranslationResultWindow::Command::CheckOcrReviewDelivery) {
+        if (ocrReviewDeliveryFailed_ && ocrReviewDeliveryFailed_->exchange(false)) {
+            OnWindowCommand(TranslationResultWindow::Command::Cancel);
+            ShowError(StageText(L"无法接收结果，请重试。", L"The result could not be delivered. Try again."));
+        }
+        return;
+    }
     if (command == TranslationResultWindow::Command::Cancel) {
         const bool retryOcr = ocrInFlight_;
         ++generation_;
@@ -1804,7 +2121,7 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
         CancelOcrWatchdog();
         CloseOcrDeliveryGate();
         translationEngine_.reset();
-        if (!retryOcr) {
+        if (!retryOcr || sourceMode_ == TranslationSourceMode::OcrReview) {
             ocrEngine_.reset();
         }
         ClearTranslationTextState();
@@ -1817,8 +2134,14 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
     }
     if (command == TranslationResultWindow::Command::ToggleAlwaysOnTop &&
         resultWindow_ && resultWindow_->IsValid()) {
+        const bool requested = !resultWindow_->IsAlwaysOnTop();
+        if (sourceMode_ == TranslationSourceMode::OcrReview) {
+            UpdateOcrResultOnTop(requested);
+            resultWindow_->SetAlwaysOnTop(requested);
+            return;
+        }
         TranslationSettings latest = LoadTranslationSettings();
-        latest.resultOnTop = !resultWindow_->IsAlwaysOnTop();
+        latest.resultOnTop = requested;
         std::wstring saveError;
         if (!SaveTranslationSettings(latest, &saveError)) {
             ShowError(saveError.empty()
@@ -1826,8 +2149,8 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
                 : saveError);
             return;
         }
-        settings_ = latest;
-        resultWindow_->SetAlwaysOnTop(latest.resultOnTop);
+        settings_ = std::move(latest);
+        resultWindow_->SetAlwaysOnTop(requested);
         return;
     }
     if (command == TranslationResultWindow::Command::ToggleShowSource &&
@@ -1846,7 +2169,8 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
         settings_ = latest;
         return;
     }
-    if (sourceMode_ == TranslationSourceMode::OcrImage &&
+    if ((sourceMode_ == TranslationSourceMode::OcrImage ||
+         sourceMode_ == TranslationSourceMode::OcrReview) &&
         command == TranslationResultWindow::Command::OcrRouteChanged &&
         resultWindow_ && resultWindow_->IsValid()) {
         const std::wstring previousRoute = settings_.ocrRoute;
@@ -1855,9 +2179,7 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
         std::wstring saveError;
         if (!SaveTranslationSettings(latest, &saveError)) {
             resultWindow_->SetOcrRouteSelection(previousRoute);
-            resultWindow_->SetOcrEngineLabel(
-                StageText(L"OCR：", L"OCR: ") +
-                FriendlyOcrProviderLabel(ocrDisplayLabel_));
+            resultWindow_->SetOcrEngineRoute(ocrDisplayLabel_);
             ShowError(saveError.empty()
                 ? StageText(L"无法保存 OCR 路由设置。", L"Failed to save the OCR route preference.")
                 : saveError);
@@ -1903,13 +2225,12 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
         const std::wstring requested = resultWindow_->SelectedModel();
         if (requested.empty()) return;
         TranslationSettings latest = LoadTranslationSettings();
-        auto* provider = FindActiveTranslationProvider(latest);
-        if (!provider) return;
+        const std::wstring providerId = resultWindow_->SelectedProvider();
+        const auto provider = std::ranges::find(
+            latest.providerProfiles, providerId, &TranslationProviderProfile::id);
+        if (provider == latest.providerProfiles.end() || !provider->enabled) return;
         if (provider->model == requested) return;
         const std::wstring previousModel = provider->model;
-        const bool previousCustomModel = provider->customModel;
-        const auto previousReasoning = provider->reasoningMode;
-        const auto previousCustomModels = provider->customModels;
 
         // Shared with the settings page: one place stores the id, derives
         // `customModel` from the catalog and maintains the FIFO pool. The flag
@@ -1924,10 +2245,6 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
 
         std::wstring saveError;
         if (!SaveTranslationSettings(latest, &saveError)) {
-            provider->model = previousModel;
-            provider->customModel = previousCustomModel;
-            provider->reasoningMode = previousReasoning;
-            provider->customModels = previousCustomModels;
             resultWindow_->SetModelSelection(previousModel);
             ShowError(saveError.empty()
                 ? StageText(L"无法保存翻译模型设置。", L"Failed to save the translation model preference.")
@@ -1954,6 +2271,19 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
         translationEngine_.reset();
         ReleaseOcrSourceBitmap();
         ClearTranslationTextState();
+        return;
+    }
+    if (sourceMode_ == TranslationSourceMode::OcrReview &&
+        command == TranslationResultWindow::Command::RecognizeAgain) {
+        StartOcrReviewRecognition();
+        return;
+    }
+    if (sourceMode_ == TranslationSourceMode::OcrReview &&
+        (command == TranslationResultWindow::Command::Translate ||
+         command == TranslationResultWindow::Command::Retranslate)) {
+        // First translation and every later one share the same entry: the
+        // displayed provider, model and languages, a stripped send copy.
+        StartOcrReviewTranslation();
         return;
     }
     if (sourceMode_ == TranslationSourceMode::OcrImage &&
@@ -1990,8 +2320,7 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
             return;
         }
 
-        resultWindow_->SetOcrEngineLabel(
-            StageText(L"OCR：", L"OCR: ") + FriendlyOcrProviderLabel(ocrDisplayLabel_));
+        resultWindow_->SetOcrEngineRoute(ocrDisplayLabel_);
         resultWindow_->SetOcrRouteSelection(route);
         resultWindow_->SetRetryOcrMode(false);
         resultWindow_->SetTranslationText(L"");

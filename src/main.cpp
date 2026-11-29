@@ -13,6 +13,7 @@
 #include "OcrEngine_PaddleOCR_Local.h"
 #include "OcrEngine_PaddleOCR_Doc.h"
 #include "OcrResultWindow.h"
+#include "ocr/OcrResultDisplayPolicy.h"
 #include "Version.generated.h"
 #include "OcrProgressWindow.h"
 #include "OcrCopyToastWindow.h"
@@ -133,6 +134,106 @@ void ShowAppCopyToast(const std::wstring& text)
 {
     if (text.empty()) return;
     OcrCopyToastWindow::Instance().ShowWithText(text);
+}
+
+// ---- Quick OCR publish flow (first round and every re-recognition) --------
+//
+// One place for "materialize embedded images, copy the full text, append one
+// OCR history record". The result window (and the dashboard, when open) only
+// ever receive what this flow published.
+
+struct QuickOcrPublishResult {
+    bool ok = false;
+    std::wstring error;
+    bool autoCopied = false;
+    std::vector<std::wstring> ownedFiles;
+    std::vector<std::wstring> localAssetReferences;
+};
+
+// Each round materializes under a stem of its own, so re-recognizing the same
+// screenshot never overwrites the images an earlier history record references.
+std::wstring QuickOcrRoundAssetStem() {
+    const std::wstring roundId = CreateBatchOcrSourceInstanceId();
+    return roundId.empty() ? std::wstring() : L"ocr_" + roundId.substr(1, roundId.size() - 2);
+}
+
+QuickOcrPublishResult PublishQuickOcrResult(HWND hwnd, OcrOutput& result) {
+    QuickOcrPublishResult published;
+    if (!result.success || WideTrim(result.text).empty()) {
+        published.error = result.error;
+        return published;
+    }
+    if (!result.embeddedAssets.empty()) {
+        const std::wstring assetStem = QuickOcrRoundAssetStem();
+        if (assetStem.empty()) {
+            published.error = S::IsChinese() ? L"无法为本轮 OCR 图片分配文件名。"
+                                             : L"Could not allocate names for this OCR round's images.";
+            return published;
+        }
+        std::vector<std::wstring> placeholders;
+        placeholders.reserve(result.embeddedAssets.size());
+        for (const auto& asset : result.embeddedAssets) {
+            placeholders.push_back(asset.placeholderUri);
+        }
+        BatchOcrImageLinkRewriteResult materialized =
+            MaterializeTransientOcrEmbeddedAssets(
+                result.text, result.imagePath, result.embeddedAssets,
+                assetStem);
+        if (!materialized.error.empty()) {
+            // Nothing is copied or recorded: the previous result and assets
+            // stay as they were.
+            published.error = materialized.error;
+            return published;
+        }
+        result.text = std::move(materialized.markdown);
+        published.localAssetReferences = CollectOcrLocalAssetReferences(
+            placeholders, materialized.ownedFiles);
+        published.ownedFiles = std::move(materialized.ownedFiles);
+    }
+    published.autoCopied = Screenshot::CopyTextToClipboard(hwnd, result.text);
+    if (published.autoCopied) {
+        OutputDebugStringA("[OCR] Copied to clipboard\n");
+    }
+    published.ok = true;
+    return published;
+}
+
+// One OCR history record per round. With the dashboard open the record merges
+// into the transient source the progress id created; otherwise it is saved for
+// the dashboard to load later.
+void AppendQuickOcrHistory(const OcrOutput& result,
+                           std::vector<std::wstring> ownedFiles,
+                           uint64_t progressId) {
+    SYSTEMTIME st;
+    GetLocalTime(&st);
+    // OWN-109: pure date/time format (WideStringUtils).
+    std::wstring timeBuf = WideFormatDateTimeParts(st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
+    OcrDashboardHistoryItem item = DashboardBuildCaptureHistoryItem(result, timeBuf);
+    item.recordKind = L"TransientPayload";
+    item.ownedCacheFiles = std::move(ownedFiles);
+    item.ownedCacheFiles.push_back(result.imagePath);
+    if (OcrDashboardWindow::IsOpen()) {
+        OcrDashboardWindow::CompleteExternalOcr(progressId, item);
+    } else {
+        // Save silently for Dashboard to load later.
+        OcrDashboardWindow::SaveToHistoryFile(item);
+    }
+}
+
+OcrResultWindow* FindOcrReviewSession(uint64_t sessionId) {
+    for (const auto& session : g_ocrResults) {
+        if (session && session->IsValid() && session->SessionId() == sessionId) {
+            return session.get();
+        }
+    }
+    return nullptr;
+}
+
+// History normalization of the engine label, shared with the capture path.
+std::wstring QuickOcrHistoryEngineMode(const std::wstring& displayLabel) {
+    return WideEqualsNoCase(displayLabel, L"paddle_local_doc")
+        ? L"paddle_local"
+        : DashboardNormalizeOcrMode(displayLabel);
 }
 
 std::wstring GetArgValue(const std::vector<std::wstring>& args, const std::wstring& name) {
@@ -453,14 +554,17 @@ void StartCrop(CropMode mode, const std::wstring& ocrRoute = L"current") {
                         true);
                     // H3 硬约束：hBmp 所有权归 engine（engine 内部 DeleteObject），调用方不要再释放。
                     // 生命周期：必须捕获 engine 保持 shared_ptr 引用，直到 Recognize 回调完成。
-                    const std::wstring historyEngineMode = WideEqualsNoCase(
-                        selection.displayLabel, L"paddle_local_doc")
-                        ? L"paddle_local"
-                        : DashboardNormalizeOcrMode(selection.displayLabel);
-                    engine->Recognize(hBmp, [engine, cropRect, destPath, progressId, historyEngineMode](OcrOutput result) {
+                    const std::wstring historyEngineMode = QuickOcrHistoryEngineMode(selection.displayLabel);
+                    // The actual route and the menu option travel with the
+                    // result: the quick OCR window shows the engine that ran
+                    // and offers the original option for re-recognition.
+                    engine->Recognize(hBmp, [engine, cropRect, destPath, progressId, historyEngineMode,
+                                             actualRoute = selection.displayLabel, route](OcrOutput result) {
                         result.cropRect = cropRect;
                         result.imagePath = destPath;
                         result.engineMode = historyEngineMode;
+                        result.actualEngineRoute = actualRoute;
+                        result.ocrRouteOption = route;
                         OcrOutput* heapResult = new OcrOutput(result);
                         // H2 硬约束：progressId 放进 wParam，主线程按 id 关闭浮层。
                         if (!PostMessage(GetAppMainHwnd(), WM_APP_OCR_RESULT, (WPARAM)progressId, (LPARAM)heapResult)) {
@@ -714,51 +818,34 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         CloseAppOcrProgress(progressId);
 
         OcrOutput* result = (OcrOutput*)lParam;
+        std::unique_ptr<OcrOutput> ownedResult(result);
+        if (!ownedResult) return 0;
 
-        std::vector<std::wstring> transientOwnedFiles;
-        if (result->success && !result->embeddedAssets.empty()) {
-            BatchOcrImageLinkRewriteResult materialized =
-                MaterializeTransientOcrEmbeddedAssets(
-                    result->text, result->imagePath, result->embeddedAssets);
-            if (!materialized.error.empty()) {
-                result->success = false;
-                result->error = materialized.error;
-            } else {
-                result->text = std::move(materialized.markdown);
-                transientOwnedFiles = std::move(materialized.ownedFiles);
-            }
-        }
+        // Materialize first; the full text is then copied and recorded.
+        QuickOcrPublishResult published = PublishQuickOcrResult(hwnd, *ownedResult);
 
         // OWN-116: pure narrow debug (NarrowStringUtils).
         OutputDebugStringA(NarrowFormatOcrResultReceived(
             result->success ? 1 : 0, result->text.length(), result->error.length()).c_str());
 
-        if (result->success && !result->text.empty()) {
-            bool autoCopied = Screenshot::CopyTextToClipboard(hwnd, result->text);
-            if (autoCopied) {
-                OutputDebugStringA("[OCR] Copied to clipboard\n");
-            }
-
-            SYSTEMTIME st;
-            GetLocalTime(&st);
-            // OWN-109: pure date/time format (WideStringUtils).
-            std::wstring timeBuf = WideFormatDateTimeParts(st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond);
-            OcrDashboardHistoryItem item =
-                DashboardBuildCaptureHistoryItem(*result, timeBuf);
-            item.recordKind = L"TransientPayload";
-            item.ownedCacheFiles = std::move(transientOwnedFiles);
-            item.ownedCacheFiles.push_back(result->imagePath);
-
-            // If Dashboard is open, add to it; otherwise show floating result window
-            if (OcrDashboardWindow::IsOpen()) {
-                OutputDebugStringA("[OCR] Adding to dashboard...\n");
-                OcrDashboardWindow::CompleteExternalOcr(progressId, item);
-            } else {
-                // Save silently for Dashboard to load later.
-                OcrDashboardWindow::SaveToHistoryFile(item);
-                OutputDebugStringA("[OCR] Creating original single result window...\n");
-                OcrSettings ocrSettings = LoadOcrSettings();
-                auto ow = std::make_shared<OcrResultWindow>(result->text, result->cropRect, autoCopied, g_showTitlebar, ocrSettings.ocrFontSize, result->elapsedMs, ocrSettings.resultOnTop);
+        if (published.ok) {
+            AppendQuickOcrHistory(*ownedResult, std::move(published.ownedFiles), progressId);
+            // If Dashboard is open the record went to it; otherwise show the
+            // quick OCR review window (single card, translation on demand).
+            if (!OcrDashboardWindow::IsOpen()) {
+                translation::OcrReviewLaunch launch;
+                launch.text = std::move(result->text);
+                launch.engineRoute = result->actualEngineRoute;
+                launch.routeOption = result->ocrRouteOption;
+                launch.sourceImagePath = result->imagePath;
+                launch.localAssetReferences = std::move(published.localAssetReferences);
+                launch.hasEmbeddedAssets = !result->embeddedAssets.empty();
+                launch.cropRect = result->cropRect;
+                launch.elapsedMs = result->elapsedMs;
+                launch.autoCopied = published.autoCopied;
+                launch.initialView = ResolveOcrResultInitialView(
+                    {launch.engineRoute, launch.text, launch.hasEmbeddedAssets});
+                auto ow = std::make_shared<OcrResultWindow>(hwnd, launch);
                 if (ow->IsValid()) {
                     g_ocrResults.push_back(ow);
                     OutputDebugStringA("[OCR] Window created successfully\n");
@@ -766,26 +853,79 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                     OutputDebugStringA("[OCR] Window creation failed!\n");
                 }
             }
-        } else if (!result->success) {
+        } else if (!ownedResult->success) {
             if (OcrDashboardWindow::IsOpen()) {
                 OcrDashboardWindow::FailExternalOcr(
                     progressId,
-                    result->error,
-                    result->elapsedMs);
+                    ownedResult->error,
+                    ownedResult->elapsedMs);
             }
             OutputDebugStringA("[OCR] OCR failed, showing error\n");
-            MessageBoxW(hwnd, result->error.c_str(), L"OCR Error", MB_OK | MB_ICONERROR);
+            MessageBoxW(hwnd, ownedResult->error.c_str(), L"OCR Error", MB_OK | MB_ICONERROR);
+        } else if (!published.error.empty()) {
+            // Materialization failed: nothing was copied or recorded and the
+            // existing assets are untouched; the error path reports it.
+            if (OcrDashboardWindow::IsOpen()) {
+                OcrDashboardWindow::FailExternalOcr(
+                    progressId, published.error, ownedResult->elapsedMs);
+            }
+            MessageBoxW(hwnd, published.error.c_str(), L"OCR Error", MB_OK | MB_ICONERROR);
         } else {
             if (OcrDashboardWindow::IsOpen()) {
                 OcrDashboardWindow::FailExternalOcr(
                     progressId,
                     L"No text recognized",
-                    result->elapsedMs);
+                    ownedResult->elapsedMs);
             }
             OutputDebugStringA("[OCR] Empty result\n");
             MessageBoxW(hwnd, L"No text recognized", L"OCR Result", MB_OK | MB_ICONINFORMATION);
         }
-        delete result;
+        return 0;
+    }
+    case WM_APP_OCR_REVIEW_OCR_DONE: {
+        // Re-recognition of an open quick OCR window. The payload belongs to
+        // one session; a missing (closed) or stale one is simply released.
+        std::unique_ptr<translation::OcrReviewOcrCompletion> completion(
+            reinterpret_cast<translation::OcrReviewOcrCompletion*>(lParam));
+        if (!completion) return 0;
+        OcrResultWindow* session = FindOcrReviewSession(completion->sessionId);
+        if (!session) return 0;
+        if (!session->BeginOcrResult(completion->generation)) return 0;
+        if (!completion->result.success) {
+            session->FailOcrRecognition(completion->result.error);
+            return 0;
+        }
+        OcrOutput& result = completion->result;
+        result.imagePath = session->SourceImagePath();
+        result.cropRect = session->CropRect();
+        result.engineMode = QuickOcrHistoryEngineMode(session->OcrDisplayLabel());
+        QuickOcrPublishResult published = PublishQuickOcrResult(hwnd, result);
+        if (!published.ok) {
+            session->FailOcrRecognition(published.error.empty()
+                ? (S::IsChinese() ? L"没有识别到文字，已保留上次结果。"
+                                  : L"No text recognized; the previous result was kept.")
+                : published.error);
+            return 0;
+        }
+        AppendQuickOcrHistory(result, std::move(published.ownedFiles), 0);
+        translation::OcrReviewRecognition recognition;
+        recognition.generation = completion->generation;
+        recognition.text = std::move(result.text);
+        recognition.engineRoute = session->OcrDisplayLabel();
+        recognition.localAssetReferences = std::move(published.localAssetReferences);
+        recognition.hasEmbeddedAssets = !result.embeddedAssets.empty();
+        recognition.elapsedMs = result.elapsedMs;
+        recognition.autoCopied = published.autoCopied;
+        session->ApplyRecognition(recognition);
+        return 0;
+    }
+    case WM_APP_OCR_REVIEW_TRANSLATION_DONE: {
+        std::unique_ptr<translation::OcrReviewTranslationCompletion> completion(
+            reinterpret_cast<translation::OcrReviewTranslationCompletion*>(lParam));
+        if (!completion) return 0;
+        OcrResultWindow* session = FindOcrReviewSession(completion->sessionId);
+        if (!session) return 0;
+        session->HandleTranslationDone(*completion);
         return 0;
     }
     case WM_APP_SCREENSHOT_OCR_DONE: {
@@ -912,11 +1052,23 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             g_selectionTranslation.reset();
         }
         ScreenshotSession::Instance().Shutdown();
+        // Quick OCR sessions: close every session's delivery gate first (each
+        // coordinator cancels and closes on shutdown), then release only this
+        // feature's pending payloads -- its message ids belong to it alone.
+        g_ocrResults.clear();
         // Shutdown drains the translation WM_APP payloads while this HWND is
         // still valid. Publish null immediately afterwards so a late worker
         // cannot target a destroyed composition-root window.
         SetAppMainHwnd(nullptr);
         MSG drainMsg = {};
+        while (PeekMessageW(&drainMsg, hwnd, WM_APP_OCR_REVIEW_OCR_DONE,
+                WM_APP_OCR_REVIEW_TRANSLATION_DONE, PM_REMOVE)) {
+            if (drainMsg.message == WM_APP_OCR_REVIEW_OCR_DONE) {
+                delete reinterpret_cast<translation::OcrReviewOcrCompletion*>(drainMsg.lParam);
+            } else if (drainMsg.message == WM_APP_OCR_REVIEW_TRANSLATION_DONE) {
+                delete reinterpret_cast<translation::OcrReviewTranslationCompletion*>(drainMsg.lParam);
+            }
+        }
         while (PeekMessageW(&drainMsg, hwnd, WM_APP_PIN_INPLACE_OCR_READY, WM_APP_OVERLAY_AUTOMOSAIC_READY, PM_REMOVE)) {
             if (drainMsg.message == WM_APP_PIN_FILE_LOADED) {
                 ScreenshotSession::Instance().HandlePinFileLoaded(drainMsg.lParam);

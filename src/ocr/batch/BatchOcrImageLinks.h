@@ -51,10 +51,15 @@ BatchOcrImageLinkRewriteResult MaterializeOcrEmbeddedAssets(
     OcrEmbeddedAssetReferenceKind referenceKind,
     const std::wstring& transientAssetStem = L"");
 
+// Transient (quick OCR / history) materialization into the cache directory.
+// `assetStemOverride` replaces the screenshot-derived asset name prefix: a
+// caller that may materialize the same screenshot more than once passes a
+// unique stem per round so an earlier round's images are never overwritten.
 BatchOcrImageLinkRewriteResult MaterializeTransientOcrEmbeddedAssets(
     const std::wstring& markdown,
     const std::wstring& canonicalSourceImagePath,
-    const std::vector<OcrEmbeddedAssetSpec>& specs);
+    const std::vector<OcrEmbeddedAssetSpec>& specs,
+    const std::wstring& assetStemOverride = L"");
 
 BatchOcrImageLinkRewriteResult RewriteOcrImageLinksForExport(
     const std::wstring& markdown,

@@ -1,4 +1,4 @@
-# ZenCrop v3.5.1
+# ZenCrop v3.6.0
 
 浏览器网页元素自动选框使用可选的 [Chrome/Edge 配套扩展](../extensions/browser-companion/README.md)（可在“设置 ➔ 常规 ➔ 打开扩展目录”一键直达）；未安装时默认选择浏览器整窗或手动框选，待机 0% 性能负担。
 
@@ -53,6 +53,7 @@ ZenCrop 从零开始重构，完全独立运行，不依赖 PowerToys，不仅�
 - **长截图**: 对网页、文档、聊天记录等可滚动窗口自动滚动截取。支持纵向和横向拼接、手动滚动模式、实时累计预览、导出和复制。
 - **OCR 与文档解析**: 四种 OCR 引擎——Windows OCR（内置 WinRT）、**PP-OCRv6 Local**（ONNX Runtime CPU，小/中模型）、**PaddleOCR-VL 1.6 Local**（llama.cpp VLM，适用复杂版面、公式、表格、图表）、PaddleOCR Cloud（官方 API）。双 OCR 快捷键可分别绑定不同引擎。内置 PP-DocLayout 版面检测、表格/公式/图表/印章识别、页眉页脚/脚注控制、应用内模型下载管理器（HuggingFace/ModelScope，断点续传、SHA-256 校验）、本地 VLM 空闲自动释放、可选 Recursive XY-Cut 多栏物理排序以及结果置顶浮动窗口。
 - **OCR 工作台**: 从托盘菜单打开的全功能 OCR 工作台——持久化历史记录（搜索/过滤/复制/删除）、图片预览（缩放/平移/文字块高亮）、拖拽导入图片/文件夹、PDF 批量 OCR（可选页码范围）、批量队列监控（重试/恢复）、Markdown/TXT/JSON 输出产物、WebView2 Markdown 预览（KaTeX 公式、Mermaid 图表、Chart.js、HTML 表格）、源码/预览切换以及源图文字/布局块叠加可视化。
+- **快速 OCR 结果**：支持同时打开多个可编辑结果窗，也可在窗口内换引擎重识同一截图。点击「翻译」按需展开译文卡。纯文本先用原生编辑器打开，富文本可用 WebView2 预览，块级公式、代码和表格支持单独复制。
 - **划词翻译**: 在其他应用中选中文字后使用可自定义的 `Shift+A` 快捷键直接翻译。未读取到可用选区时，同一个非模态结果窗会打开所见即所得输入编辑器，可手动输入或粘贴；窗口移开后仍可继续用 `Shift+A` 翻译后续选区。优先通过无障碍接口读取文本，可选模拟复制兜底并恢复原剪贴板；兜底读取到富文本（HTML）时，代码块、表格与列表结构在源文与译文中完整保留。结果支持直接机器翻译与 LLM 提供商。
 - **单击接受建议**: 单击即可接受智能建议，拖拽仍可手动绘制矩形
 - **裁剪区域调整**: 绘制裁剪矩形后可拖拽边/角拉伸、拖拽内部移动、双击确认，避免误操作
@@ -109,7 +110,7 @@ ZenCrop 从零开始重构，完全独立运行，不依赖 PowerToys，不仅�
 6. 按 `Ctrl+Alt+Z` 关闭所有 Reparent 窗口
 7. 按 `Alt+T` 切换任意窗口的 Always On Top 状态
 8. 按 `Alt+Shift+S` 启动截图并使用标注工具
-9. 按 `Shift+X` 或 `Alt+Shift+X` 对屏幕区域进行 OCR；**Enter** 走完整 OCR UI，**Shift+C** 静默复制
+9. 按 `Shift+X` 或 `Alt+Shift+X` 选择 OCR 区域。按 **Enter** 复制结果并写入历史，结果显示在已打开的工作台或快速 OCR 窗口。按 **Shift+C** 静默复制。
 
 > **注意**: 桌面背景无法被选为裁剪目标，鼠标移到桌面时点击将自动退出裁剪模式。
 
@@ -214,7 +215,7 @@ zencrop/
 │   │   ├── model_download/           # 内置模型下载器（WinHTTP、断点续传、SHA-256）
 │   │   ├── ui/                       # 设置、OCR 与工作台 UI 窗口
 │   │   │   ├── SettingsDialog.h/cpp      # 标签式设置对话框
-│   │   │   ├── OcrResultWindow.h/cpp     # OCR 结果展示窗口
+│   │   │   ├── OcrResultWindow.h/cpp     # 快速 OCR 结果会话
 │   │   │   ├── OcrProgressWindow.h/cpp   # OCR 进度窗口
 │   │   │   ├── OcrCopyToastWindow.h/cpp  # 复制确认提示
 │   │   │   ├── OcrModelDownloadDialog.h/cpp # 模型下载对话框

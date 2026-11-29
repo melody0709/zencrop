@@ -830,7 +830,8 @@ std::wstring ProcessImagesInResponse(
 BatchOcrImageLinkRewriteResult MaterializeTransientOcrEmbeddedAssets(
     const std::wstring& markdown,
     const std::wstring& canonicalSourceImagePath,
-    const std::vector<OcrEmbeddedAssetSpec>& specs)
+    const std::vector<OcrEmbeddedAssetSpec>& specs,
+    const std::wstring& assetStemOverride)
 {
     BatchOcrImageLinkRewriteResult emptyResult;
     emptyResult.markdown = markdown;
@@ -844,6 +845,9 @@ BatchOcrImageLinkRewriteResult MaterializeTransientOcrEmbeddedAssets(
     }
     // OWN-95: pure file stem (WideStringUtils).
     std::wstring sourceName = WideStripFinalExtension(WideFileNameFromPath(sourcePath));
+    // A per-round prefix keeps a re-recognized screenshot from overwriting the
+    // images an earlier round's history record still references.
+    if (!assetStemOverride.empty()) sourceName = assetStemOverride;
 
     wchar_t cacheRoot[MAX_PATH] = {};
     GetFullPathNameW(GetOcrImageDir().c_str(), MAX_PATH, cacheRoot, nullptr);
