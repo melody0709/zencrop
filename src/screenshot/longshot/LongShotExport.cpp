@@ -347,6 +347,10 @@ bool SaveWicStreamed(
     }
     if (SUCCEEDED(hr) && !IsCancelled(cancel)) hr = frame->Commit();
     if (SUCCEEDED(hr) && !IsCancelled(cancel)) hr = encoder->Commit();
+    band.clear();
+    band.shrink_to_fit();
+    encodedBand.clear();
+    encodedBand.shrink_to_fit();
 
     if (FAILED(hr) || IsCancelled(cancel)) {
         DeleteFileW(tempPath.c_str());

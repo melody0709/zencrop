@@ -137,6 +137,18 @@ inline void ScreenshotAnnotationRenderContentLocal(
             } else {
                 ScreenshotAnnotationRenderTextLocal(ctx.hdc, document, ann, localRect, L"Text", textFont);
             }
+        } else if (ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) {
+            const RECT localRect = ScreenshotAnnotationContentToLocal(
+                ctx, GetRectLikeAnnotationRectLocal(ann));
+            const bool editing = !ctx.textEditingId.empty() && ann.id == ctx.textEditingId;
+            ScreenshotAnnotationRenderSpeechBubbleLocal(
+                ctx.hdc, document, ann, localRect, L"Text", textFont, editing);
+        } else if (ann.type == ScreenshotToolbarCommand::ToolMeasure) {
+            ScreenshotAnnotationRenderMeasureLocal(
+                ctx.hdc, document, ann,
+                ScreenshotAnnotationContentToLocal(ctx, start),
+                ScreenshotAnnotationContentToLocal(ctx, end),
+                ctx.fallbacks.geometryPenWidth);
         } else if (ann.type == ScreenshotToolbarCommand::ToolWatermark) {
             const RECT cropLocal = ScreenshotAnnotationContentToLocal(ctx, ctx.cropBounds);
             ScreenshotAnnotationRenderWatermarkLocal(

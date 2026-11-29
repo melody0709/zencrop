@@ -1,6 +1,7 @@
 #include "screenshot/annotation/AnnotationHistory.h"
 
 #include "screenshot/annotation/AnnotationLegacyDocument.h"
+#include "screenshot/annotation/AnnotationMigration.h"
 #include "screenshot/editor/ScreenshotEditorState.h"
 
 namespace {
@@ -187,4 +188,20 @@ void AnnotationHistory::clear() {
     m_redoStack.clear();
     m_currentGroup.clear();
     m_inGroup = false;
+}
+
+void AnnotationHistory::translateAll(POINT delta) {
+    if (delta.x == 0 && delta.y == 0) return;
+    for (AnnotationHistoryEntry& entry : m_undoStack) {
+        if (!entry.itemId.empty()) {
+            TranslateAnnotationSnapshot(entry.before, delta);
+            TranslateAnnotationSnapshot(entry.after, delta);
+        }
+    }
+    for (AnnotationHistoryEntry& entry : m_redoStack) {
+        if (!entry.itemId.empty()) {
+            TranslateAnnotationSnapshot(entry.before, delta);
+            TranslateAnnotationSnapshot(entry.after, delta);
+        }
+    }
 }

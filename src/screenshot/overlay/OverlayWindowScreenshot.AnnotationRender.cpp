@@ -308,5 +308,4 @@ void OverlayWindow::DrawScreenshotAnnotations() {
             row[x] |= 0xFF000000;
         }
     }
-
 }

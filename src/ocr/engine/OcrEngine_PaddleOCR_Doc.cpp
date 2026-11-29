@@ -425,6 +425,11 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
             result.error = wholePage.error.empty() ? L"No text recognized." : wholePage.error;
             return result;
         }
+        BITMAP wholeBm = {};
+        if (GetObject(hBitmap, sizeof(wholeBm), &wholeBm) == sizeof(wholeBm)) {
+            result.rasterWidth = wholeBm.bmWidth;
+            result.rasterHeight = std::abs(wholeBm.bmHeight);
+        }
         result.text = wholePage.content;
         result.success = true;
         return result;
@@ -661,6 +666,9 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
     PopulateLayoutOverlayFromRegions(
         result, regions, &trimmedTexts, 0, L"paddle_doc_layout",
         &plan.groupIdByRegion);
+    result.rasterWidth = bitmap.bmWidth;
+    result.rasterHeight = std::abs(bitmap.bmHeight);
+    ScaleOcrOutputToOriginalRaster(result, result.rasterWidth, result.rasterHeight, result.rasterWidth, result.rasterHeight);
     const DWORD markdownMs = static_cast<DWORD>(
         GetTickCount64() - markdownStart);
     const DWORD pipelineMs = static_cast<DWORD>(

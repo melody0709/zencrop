@@ -25,12 +25,14 @@ inline ScreenshotToolbarToolGroup ScreenshotToolbarGroupOf(ScreenshotToolbarComm
         return ScreenshotToolbarToolGroup::Geometry;
     case ScreenshotToolbarCommand::ToolPencil:
     case ScreenshotToolbarCommand::ToolMarker:
+    case ScreenshotToolbarCommand::ToolMeasure:
         return ScreenshotToolbarToolGroup::Marker;
     case ScreenshotToolbarCommand::ToolArrow:
     case ScreenshotToolbarCommand::ToolBrokenLine:
     case ScreenshotToolbarCommand::ToolMagnifier:
         return ScreenshotToolbarToolGroup::Arrow;
     case ScreenshotToolbarCommand::ToolText:
+    case ScreenshotToolbarCommand::ToolSpeechBubble:
     case ScreenshotToolbarCommand::ToolWatermark:
         return ScreenshotToolbarToolGroup::Text;
     case ScreenshotToolbarCommand::ToolMosaic:

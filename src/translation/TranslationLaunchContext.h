@@ -18,6 +18,7 @@ enum class ManualEntryReason {
 struct TranslationLaunchContext {
     TranslationSourceMode mode = TranslationSourceMode::OcrImage;
     RECT anchorRect = {};
+    bool routeToScreenshotSession = false;
 };
 
 enum class TranslationStartError {

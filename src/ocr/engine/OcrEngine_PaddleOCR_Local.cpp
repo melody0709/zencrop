@@ -104,6 +104,12 @@ OcrOutput OcrEnginePaddleLocal::DoRecognize(HBITMAP hBitmap) {
         return result;
     }
 
+    BITMAP bm = {};
+    if (GetObject(hBitmap, sizeof(bm), &bm) == sizeof(bm)) {
+        result.rasterWidth = bm.bmWidth;
+        result.rasterHeight = std::abs(bm.bmHeight);
+    }
+
     result.text = vlmResult.content;
     result.blocks = ParsePaddleVlLayoutBlocks(result.text);
     if (!result.blocks.empty()) {
@@ -119,6 +125,7 @@ OcrOutput OcrEnginePaddleLocal::DoRecognize(HBITMAP hBitmap) {
     if (promptW.find(L"Table") != std::wstring::npos) {
         result.text = ConvertOTSLToHTML(result.text);
     }
+    ScaleOcrOutputToOriginalRaster(result, result.rasterWidth, result.rasterHeight, result.rasterWidth, result.rasterHeight);
     result.success = true;
 
     OutputDebugStringA("[PaddleLocal] OCR success!\n");

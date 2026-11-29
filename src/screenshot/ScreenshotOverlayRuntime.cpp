@@ -1,5 +1,6 @@
 #include "ScreenshotOverlayRuntime.h"
 #include "core/GdiHandles.h"
+#include "window/DisplayHdrCaptureBackend.h"
 #include <dwmapi.h>
 #include <cmath>
 
@@ -115,8 +116,19 @@ void ScreenshotOverlayRuntime::CaptureFrozenFrame(HWND window, RECT screenRect, 
     {
         zencrop::ScopedSelectObject hOld(hMem.get(), hBitmap.get());
         copied = BitBlt(hMem.get(), 0, 0, width, height, hScreen.get(), screenRect.left, screenRect.top, SRCCOPY | CAPTUREBLT);
-        if (copied && isScreenshotMode && includeCursor) {
-            DrawCursorIfNeededLocal(hMem.get(), screenRect);
+        if (copied) {
+            if (!m_hdrSessionCache) {
+                m_hdrSessionCache.reset(zencrop::capture::CreateHdrDeviceSessionCache().release());
+            }
+            const bool hdrApplied = zencrop::capture::ApplyHdrCaptureRegionsOverBgraSurface(
+                screenRect, static_cast<DWORD*>(pBits), width, height, 150, m_hdrSessionCache.get());
+            if (isScreenshotMode && includeCursor) {
+                DrawCursorIfNeededLocal(hMem.get(), screenRect);
+            }
+            if (hdrApplied) {
+                zencrop::capture::EnsureOpaqueBgraAlpha(
+                    std::span<DWORD>(static_cast<DWORD*>(pBits), static_cast<size_t>(width) * static_cast<size_t>(height)));
+            }
         }
     }
 
@@ -201,4 +213,13 @@ const unsigned int* ScreenshotOverlayRuntime::FrozenPixelData() const {
 size_t ScreenshotOverlayRuntime::FrozenPixelCount() const {
     // Unlocked read (see HasFrozenFrame).
     return m_frozenPixels.size();
+}
+
+void ScreenshotOverlayRuntime::ClearFrozenFrame() {
+    {
+        std::lock_guard<std::mutex> lock(m_frozenMutex);
+        m_frozenPixels.clear();
+        m_frozenPixels.shrink_to_fit();
+    }
+    m_hdrSessionCache.reset();
 }

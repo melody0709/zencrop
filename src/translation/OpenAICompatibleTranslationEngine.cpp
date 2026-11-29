@@ -3,6 +3,7 @@
 #include "TranslationBudget.h"
 #include "TranslationPromptComposer.h"
 #include "TranslationProviderCatalog.h"
+#include "TranslationReasoningWire.h"
 #include "TranslationTextUtils.h"
 
 #include <nlohmann/json.hpp>
@@ -152,18 +153,6 @@ std::wstring WithTraceId(
 // "response_format is not supported" from "reasoning is mandatory" from "this
 // :free slug is gone".
 
-const char* ReasoningEffort(TranslationReasoningMode mode) {
-    switch (mode) {
-    case TranslationReasoningMode::Minimal: return "minimal";
-    case TranslationReasoningMode::Low: return "low";
-    case TranslationReasoningMode::Medium: return "medium";
-    case TranslationReasoningMode::High: return "high";
-    case TranslationReasoningMode::XHigh: return "xhigh";
-    case TranslationReasoningMode::Max: return "max";
-    default: return nullptr;
-    }
-}
-
 std::wstring HunyuanTargetLanguageName(
     const std::wstring& code, bool chinesePrompt) {
     if (chinesePrompt) {
@@ -266,99 +255,7 @@ void ApplyReasoningPolicy(
     const TranslationProviderProfile& profile,
     const ProviderCapabilities& capabilities,
     json& body) {
-    const TranslationReasoningMode mode =
-        EffectiveReasoningMode(profile, capabilities);
-    const char* effort = ReasoningEffort(mode);
-    switch (capabilities.reasoningWireFormat) {
-    case ReasoningWireFormat::OpenAIResponses:
-        body["reasoning"] = {{"effort",
-            mode == TranslationReasoningMode::Off
-                ? "none" : (effort ? effort : "low")}};
-        break;
-    case ReasoningWireFormat::GeminiThinkingBudget:
-        if (mode == TranslationReasoningMode::Off) {
-            body["generationConfig"]["thinkingConfig"] = {
-                {"thinkingBudget", 0}, {"includeThoughts", false}};
-        }
-        break;
-    case ReasoningWireFormat::MiniMaxThinking:
-        if (mode == TranslationReasoningMode::Off) {
-            body["thinking"] = {{"type", "disabled"}};
-            body["reasoning_history"] = "disabled";
-        }
-        break;
-    case ReasoningWireFormat::AlibabaThinking:
-        if (mode == TranslationReasoningMode::Off) {
-            body["enable_thinking"] = false;
-        }
-        break;
-    case ReasoningWireFormat::SiliconFlowThinking:
-        // SiliconFlow's parameter table documents top-level enable_thinking
-        // (bool) and reasoning_effort ("high" | "max"). Both tiers were measured
-        // equivalent to the previous DeepSeek-style mapping (2026-09-15):
-        // Off -> reasoning_tokens 0/0, High -> 506/830 with reasoning actually
-        // enabled. Do not express High via thinking_budget: 4096 measured only
-        // 27/18 reasoning tokens, contradicting its documented meaning.
-        if (mode == TranslationReasoningMode::Off) {
-            body["enable_thinking"] = false;
-        } else if (effort) {
-            body["enable_thinking"] = true;
-            // reasoning_effort accepts only "high" or "max". The current policy
-            // exposes just Off/High for these models, so only "high" is sent;
-            // any future policy that exposes more tiers must map the additional
-            // values here first.
-            body["reasoning_effort"] = effort;
-        }
-        break;
-    case ReasoningWireFormat::DeepSeekThinking:
-        if (mode == TranslationReasoningMode::Off) {
-            body["thinking"] = {{"type", "disabled"}};
-        } else if (effort) {
-            body["thinking"] = {{"type", "enabled"}};
-            body["reasoning_effort"] = effort;
-        }
-        break;
-    case ReasoningWireFormat::OpenRouterReasoning:
-        if (mode == TranslationReasoningMode::Off) {
-            body["reasoning"] = {{"enabled", false}};
-        } else if (effort) {
-            body["reasoning"] = {{"effort", effort}};
-        }
-        break;
-    case ReasoningWireFormat::OllamaThink:
-        if (mode == TranslationReasoningMode::Off) {
-            body["think"] = false;
-        } else if (effort) {
-            body["think"] = effort;
-        }
-        break;
-    case ReasoningWireFormat::ThinkingDisabled:
-        if (mode == TranslationReasoningMode::Off) {
-            body["thinking"] = {{"type", "disabled"}};
-        }
-        break;
-    case ReasoningWireFormat::ThinkingAndHistoryDisabled:
-        if (mode == TranslationReasoningMode::Off) {
-            body["thinking"] = {{"type", "disabled"}};
-            body["reasoning_history"] = "disabled";
-        }
-        break;
-    case ReasoningWireFormat::OpenAiReasoningEffort:
-        // The OpenAI parameter name at the top level. `none` is the documented
-        // "do not think" value on the surfaces that accept this field at all;
-        // `ProviderDefault` sends nothing, which is what keeps this opt-in (a
-        // vendor that rejects the field can be left on the default, and its own
-        // error message is what the user sees).
-        if (mode == TranslationReasoningMode::Off) {
-            body["reasoning_effort"] = "none";
-        } else if (effort) {
-            body["reasoning_effort"] = effort;
-        }
-        break;
-    case ReasoningWireFormat::None:
-    default:
-        break;
-    }
+    ApplyReasoningWireFormatToJson(profile, capabilities, body);
 }
 
 json BuildRequestBody(

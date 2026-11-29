@@ -333,6 +333,18 @@ OcrOutput OcrEnginePPOcrV6Onnx::DoRecognize(HBITMAP hBitmap) {
     result.blocks = std::move(assembled.blocks);
     result.bboxes = std::move(assembled.bboxes);
     result.bboxClasses = std::move(assembled.bboxClasses);
+    result.rasterWidth = bm.bmWidth;
+    result.rasterHeight = bm.bmHeight;
+    result.textLines.reserve(result.blocks.size());
+    for (const auto& block : result.blocks) {
+        if (block.content.empty()) continue;
+        OcrTextLineBox lb;
+        lb.text = block.content;
+        lb.bounds = block.bbox;
+        lb.exactWordBounds = false;
+        EnsureLineWordBoxes(lb);
+        result.textLines.push_back(std::move(lb));
+    }
     result.success = true;
 
     // OWN-118: pure narrow debug (NarrowStringUtils).

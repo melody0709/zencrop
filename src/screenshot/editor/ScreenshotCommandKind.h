@@ -99,6 +99,9 @@ inline ScreenshotCommandKind ScreenshotClassifyCommand(ScreenshotToolbarCommand 
     case ScreenshotToolbarCommand::ConfigToggleMagnifierAntiAlias:
     case ScreenshotToolbarCommand::ConfigToggleMagnifierShadow:
     case ScreenshotToolbarCommand::ConfigToggleAutoMosaicSync:
+    case ScreenshotToolbarCommand::ConfigAutoMosaicRun:
+    case ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine:
+    case ScreenshotToolbarCommand::ConfigToggleSyncToolColors:
     case ScreenshotToolbarCommand::ConfigTextBold:
     case ScreenshotToolbarCommand::ConfigTextItalics:
     case ScreenshotToolbarCommand::ConfigTextOutline:

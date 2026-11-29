@@ -1,6 +1,7 @@
 #pragma once
 
 #include <windows.h>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -211,3 +212,33 @@ void DrawSquareHandlePixelsLocal(
     DWORD strokeColor,
     int strokeWidth = 1,
     BYTE fillAlpha = 255);
+
+// --- RAII font measurement & DIB surface helpers --------------------------
+
+int MeasureAnnotationTextCaretColLocal(
+    const std::wstring& fontFamily,
+    int fontSize,
+    bool bold,
+    bool italic,
+    const std::wstring& lineText,
+    int relX);
+
+int MeasureAnnotationTextPrefixWidthLocal(
+    const std::wstring& fontFamily,
+    int fontSize,
+    bool bold,
+    bool italic,
+    const std::wstring& prefixText,
+    int fallbackHeight);
+
+bool ScreenshotWithTopDownArgbDibSurface(
+    int width,
+    int height,
+    const std::function<bool(HDC memDc, DWORD* bits)>& fn);
+
+bool ScreenshotPresentTopDownArgbLayeredWindow(
+    HWND hwnd,
+    POINT ptDst,
+    SIZE szWnd,
+    BYTE opacityAlpha,
+    const std::function<bool(HDC memDc, DWORD* bits)>& fn);

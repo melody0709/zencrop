@@ -404,13 +404,22 @@ bool RunTool(const std::vector<std::wstring>& args, DWORD* exitCode) {
         return false;
     }
 
-    WaitForSingleObject(pi.hProcess, INFINITE);
+    constexpr DWORD kToolTimeoutMs = 15000;
+    const DWORD waitRes = WaitForSingleObject(pi.hProcess, kToolTimeoutMs);
+    if (waitRes == WAIT_TIMEOUT) {
+        TerminateProcess(pi.hProcess, ERROR_TIMEOUT);
+        WaitForSingleObject(pi.hProcess, 1000);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        if (exitCode) *exitCode = ERROR_TIMEOUT;
+        return false;
+    }
     DWORD code = 1;
     GetExitCodeProcess(pi.hProcess, &code);
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     if (exitCode) *exitCode = code;
-    return code == 0;
+    return waitRes == WAIT_OBJECT_0 && code == 0;
 }
 
 std::wstring TempDir() {

@@ -24,9 +24,16 @@
 #include "translation/TranslationDiagnostics.h"
 #include "translation/TranslationProviderSettingsPage.h"
 #include "translation/TranslationModelListing.h"
+#include "translation/TranslationReasoningWire.h"
+#include "translation/VisionOcrPortAdapter.h"
+#include "ocr/ScreenshotTableLatexService.h"
 #include "window/AlwaysOnTop.h"
 #include "ocr/LocalRaster.h"
 #include "ocr/engine/OcrEngine.h"
+
+#include <gdiplus.h>
+#include <cctype>
+#include <condition_variable>
 #include "AppMessages.h"
 #include "selection/ClipboardCopyPolicy.h"
 #include "selection/ClipboardDataSnapshot.h"
@@ -10808,6 +10815,354 @@ int TestProviderProtocolAndModelCatalogContract() {
     return 0;
 }
 
+int TestVisionOcrAndTableCascadeContract() {
+    using json = nlohmann::json;
+
+    // 1. ApplyReasoningWireFormatToJson contract across key providers.
+    {
+        TranslationProviderProfile sfProfile;
+        sfProfile.adapterKind = TranslationAdapterKind::OpenAIChatCompletions;
+        sfProfile.reasoningMode = TranslationReasoningMode::Off;
+        translation::ProviderCapabilities sfCaps;
+        sfCaps.reasoningModes = { TranslationReasoningMode::Off, TranslationReasoningMode::High };
+        sfCaps.defaultReasoning = TranslationReasoningMode::Off;
+        sfCaps.reasoningWireFormat = translation::ReasoningWireFormat::SiliconFlowThinking;
+        json sfOffBody = json::object();
+        translation::ApplyReasoningWireFormatToJson(sfProfile, sfCaps, sfOffBody);
+        if (!sfOffBody.contains("enable_thinking") || sfOffBody["enable_thinking"] != false) {
+            return 3101;
+        }
+
+        TranslationProviderProfile orProfile;
+        orProfile.adapterKind = TranslationAdapterKind::OpenAIChatCompletions;
+        orProfile.reasoningMode = TranslationReasoningMode::Off;
+        translation::ProviderCapabilities orCaps;
+        orCaps.reasoningModes = { TranslationReasoningMode::Off, TranslationReasoningMode::Low };
+        orCaps.defaultReasoning = TranslationReasoningMode::Off;
+        orCaps.reasoningWireFormat = translation::ReasoningWireFormat::OpenRouterReasoning;
+        json orBody = json::object();
+        translation::ApplyReasoningWireFormatToJson(orProfile, orCaps, orBody);
+        if (!orBody.contains("reasoning") || orBody["reasoning"]["enabled"] != false) {
+            return 3102;
+        }
+
+        TranslationProviderProfile olProfile;
+        olProfile.adapterKind = TranslationAdapterKind::OllamaChat;
+        olProfile.reasoningMode = TranslationReasoningMode::Off;
+        translation::ProviderCapabilities olCaps;
+        olCaps.reasoningModes = { TranslationReasoningMode::Off, TranslationReasoningMode::High };
+        olCaps.defaultReasoning = TranslationReasoningMode::Off;
+        olCaps.reasoningWireFormat = translation::ReasoningWireFormat::OllamaThink;
+        json olBody = json::object();
+        translation::ApplyReasoningWireFormatToJson(olProfile, olCaps, olBody);
+        if (!olBody.contains("think") || olBody["think"] != false) {
+            return 3103;
+        }
+
+        TranslationProviderProfile dsProfile;
+        dsProfile.adapterKind = TranslationAdapterKind::DeepSeekChat;
+        dsProfile.reasoningMode = TranslationReasoningMode::High;
+        translation::ProviderCapabilities dsCaps;
+        dsCaps.reasoningModes = { TranslationReasoningMode::Off, TranslationReasoningMode::High };
+        dsCaps.reasoningWireFormat = translation::ReasoningWireFormat::DeepSeekThinking;
+        json dsBody = json::object();
+        translation::ApplyReasoningWireFormatToJson(dsProfile, dsCaps, dsBody);
+        if (!dsBody.contains("thinking") || dsBody["thinking"]["type"] != "enabled" ||
+            dsBody["reasoning_effort"] != "high") {
+            return 3104;
+        }
+    }
+
+    // 2. ScreenshotTableLatexService cascade, guidance differentiation & LaTeX fail-loud contract.
+    struct FakeVisionPort final : public ocr::IVisionOcrPort {
+        bool available = true;
+        bool succeed = false;
+        std::wstring content;
+        std::wstring error;
+        std::atomic<int> calls{0};
+
+        bool IsAvailable() const override { return available; }
+        void RecognizeVision(
+            HBITMAP,
+            ocr::VisionOcrTask,
+            std::function<void(ocr::VisionOcrResult)> cb) override {
+            calls.fetch_add(1);
+            ocr::VisionOcrResult r;
+            r.success = succeed;
+            r.content = content;
+            r.error = error;
+            if (cb) cb(std::move(r));
+        }
+    };
+
+    auto makeTestBitmap4x4 = []() -> HBITMAP {
+        const std::vector<DWORD> px(16, 0xFFFFFFFFu);
+        return CreateBitmap(4, 4, 1, 32, px.data());
+    };
+
+    ScreenshotTableLatexService::ConfigureVisionOcrPort(nullptr);
+    {
+        ocr::VisionOcrResult tableGuidance;
+        ScreenshotTableLatexService::ExecuteAsync(
+            ocr::VisionOcrTask::TableMarkdown, makeTestBitmap4x4(), nullptr, nullptr,
+            [&](ocr::VisionOcrResult r) { tableGuidance = std::move(r); });
+        if (tableGuidance.success || !tableGuidance.needsConfigGuidance ||
+            tableGuidance.error.find(L"LaTeX") != std::wstring::npos) {
+            return 3105;
+        }
+
+        ocr::VisionOcrResult latexGuidance;
+        ScreenshotTableLatexService::ExecuteAsync(
+            ocr::VisionOcrTask::LatexFormula, makeTestBitmap4x4(), nullptr, nullptr,
+            [&](ocr::VisionOcrResult r) { latexGuidance = std::move(r); });
+        if (latexGuidance.success || !latexGuidance.needsConfigGuidance ||
+            latexGuidance.error.find(L"LaTeX") == std::wstring::npos) {
+            return 3106;
+        }
+    }
+
+    {
+        auto docFail = std::make_shared<FakeVisionPort>();
+        docFail->succeed = false;
+        docFail->error = L"doc cloud timeout";
+
+        auto clusterOk = std::make_shared<FakeVisionPort>();
+        clusterOk->succeed = true;
+        clusterOk->content = L"| A | B |\n|---|---|\n| 1 | 2 |";
+
+        ocr::VisionOcrResult tableCascadeRes;
+        ScreenshotTableLatexService::ExecuteAsync(
+            ocr::VisionOcrTask::TableMarkdown, makeTestBitmap4x4(), docFail, clusterOk,
+            [&](ocr::VisionOcrResult r) { tableCascadeRes = std::move(r); });
+        if (!tableCascadeRes.success || tableCascadeRes.fallbackNotice.empty() ||
+            docFail->calls.load() != 1 || clusterOk->calls.load() != 1) {
+            return 3107;
+        }
+
+        // LaTeX cascades docOrCloud -> global vision port (with fallbackNotice),
+        // but must NEVER silently fall back to table clustering (clusterOk).
+        auto latexPrimaryFail = std::make_shared<FakeVisionPort>();
+        latexPrimaryFail->succeed = false;
+        latexPrimaryFail->error = L"primary latex error";
+        auto latexVisionFallback = std::make_shared<FakeVisionPort>();
+        latexVisionFallback->succeed = true;
+        latexVisionFallback->content = L"E=mc^2";
+        ScreenshotTableLatexService::ConfigureVisionOcrPort(latexVisionFallback);
+
+        ocr::VisionOcrResult latexCascadeRes;
+        ScreenshotTableLatexService::ExecuteAsync(
+            ocr::VisionOcrTask::LatexFormula, makeTestBitmap4x4(), latexPrimaryFail, clusterOk,
+            [&](ocr::VisionOcrResult r) { latexCascadeRes = std::move(r); });
+        ScreenshotTableLatexService::ConfigureVisionOcrPort(nullptr);
+        if (!latexCascadeRes.success || latexCascadeRes.content != L"E=mc^2" ||
+            latexCascadeRes.fallbackNotice.empty() ||
+            latexVisionFallback->calls.load() != 1 || clusterOk->calls.load() != 1) {
+            return 3108;
+        }
+
+        // Without vision port, failing docOrCloud LaTeX must fail loudly without invoking clusterOk.
+        ocr::VisionOcrResult latexNoClusterRes;
+        ScreenshotTableLatexService::ExecuteAsync(
+            ocr::VisionOcrTask::LatexFormula, makeTestBitmap4x4(), latexPrimaryFail, clusterOk,
+            [&](ocr::VisionOcrResult r) { latexNoClusterRes = std::move(r); });
+        if (latexNoClusterRes.success || latexNoClusterRes.error != L"primary latex error" ||
+            clusterOk->calls.load() != 1) {
+            return 3116;
+        }
+    }
+
+    // 3. VisionOcrPortAdapter HTTP integration via loopback (Ollama wire + OpenAI HTTP 400).
+    if (!translation_test::EnsureWinsock()) return 3109;
+    Gdiplus::GdiplusStartupInput gdiInput;
+    ULONG_PTR gdiToken = 0;
+    if (Gdiplus::GdiplusStartup(&gdiToken, &gdiInput, nullptr) != Gdiplus::Ok) {
+        return 3110;
+    }
+    struct GdiShutdown {
+        ULONG_PTR token;
+        ~GdiShutdown() { Gdiplus::GdiplusShutdown(token); }
+    } gdiGuard{ gdiToken };
+
+    auto runLoopbackVisionCase = [&](
+        const translation::VisionEndpointConfig& cfg,
+        const std::string& responseHttp,
+        std::string& outRequestBody,
+        ocr::VisionOcrResult& outResult,
+        bool cancelMidFlight = false) -> bool {
+        SOCKET listenSock = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+        if (listenSock == INVALID_SOCKET) return false;
+        sockaddr_in addr = {};
+        addr.sin_family = AF_INET;
+        addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+        addr.sin_port = 0;
+        if (bind(listenSock, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0 ||
+            listen(listenSock, 1) != 0) {
+            closesocket(listenSock);
+            return false;
+        }
+        int len = sizeof(addr);
+        if (getsockname(listenSock, reinterpret_cast<sockaddr*>(&addr), &len) != 0) {
+            closesocket(listenSock);
+            return false;
+        }
+        const std::wstring url = L"http://127.0.0.1:" +
+            std::to_wstring(ntohs(addr.sin_port)) + L"/vision";
+
+        std::atomic<bool> stopServer{false};
+        std::atomic<bool> accepted{false};
+        std::thread serverThread([&]() {
+            SOCKET client = accept(listenSock, nullptr, nullptr);
+            if (client == INVALID_SOCKET) return;
+            accepted.store(true);
+            std::string raw;
+            char buf[4096] = {};
+            size_t headerEnd = std::string::npos;
+            size_t contentLength = 0;
+            while (!stopServer.load()) {
+                const int rec = recv(client, buf, static_cast<int>(sizeof(buf)), 0);
+                if (rec <= 0) break;
+                raw.append(buf, static_cast<size_t>(rec));
+                if (headerEnd == std::string::npos) {
+                    headerEnd = raw.find("\r\n\r\n");
+                    if (headerEnd != std::string::npos) {
+                        const std::string hdr = raw.substr(0, headerEnd);
+                        const std::string lower = [&]() {
+                            std::string s = hdr;
+                            for (char& ch : s) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                            return s;
+                        }();
+                        const size_t clPos = lower.find("content-length:");
+                        if (clPos != std::string::npos) {
+                            contentLength = static_cast<size_t>(std::strtoull(
+                                lower.c_str() + clPos + 15, nullptr, 10));
+                        }
+                    }
+                }
+                if (headerEnd != std::string::npos &&
+                    raw.size() >= headerEnd + 4 + contentLength) {
+                    outRequestBody = raw.substr(headerEnd + 4, contentLength);
+                    break;
+                }
+            }
+            if (!cancelMidFlight) {
+                translation_test::SendAll(client, responseHttp, stopServer);
+            } else {
+                while (!stopServer.load()) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+                }
+            }
+            shutdown(client, SD_BOTH);
+            closesocket(client);
+        });
+
+        translation::VisionEndpointConfig localCfg = cfg;
+        localCfg.url = url;
+        auto adapter = std::make_shared<translation::VisionOcrPortAdapter>(
+            [localCfg](translation::VisionEndpointConfig& out) {
+                out = localCfg;
+                return true;
+            });
+
+        std::mutex cbMtx;
+        std::condition_variable cbCv;
+        bool cbDone = false;
+        const std::vector<DWORD> px(16, 0xFF224466u);
+        HBITMAP bmp = CreateBitmap(4, 4, 1, 32, px.data());
+        adapter->RecognizeVision(bmp, ocr::VisionOcrTask::TableMarkdown, [&](ocr::VisionOcrResult r) {
+            std::lock_guard<std::mutex> lock(cbMtx);
+            outResult = std::move(r);
+            cbDone = true;
+            cbCv.notify_all();
+        });
+        if (bmp) DeleteObject(bmp);
+
+        if (cancelMidFlight) {
+            const auto startWait = std::chrono::steady_clock::now();
+            while (!accepted.load() &&
+                   std::chrono::steady_clock::now() - startWait < std::chrono::seconds(2)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(5));
+            }
+            adapter.reset();
+        } else {
+            std::unique_lock<std::mutex> lock(cbMtx);
+            cbCv.wait_for(lock, std::chrono::seconds(5), [&]() { return cbDone; });
+            adapter.reset();
+        }
+
+        stopServer.store(true);
+        shutdown(listenSock, SD_BOTH);
+        closesocket(listenSock);
+        if (serverThread.joinable()) serverThread.join();
+        return cbDone;
+    };
+
+    // Ollama native vision format + think=false
+    {
+        translation::VisionEndpointConfig cfg;
+        cfg.model = L"qwen2.5vl";
+        cfg.adapterKind = TranslationAdapterKind::OllamaChat;
+        cfg.profile.adapterKind = TranslationAdapterKind::OllamaChat;
+        cfg.profile.reasoningMode = TranslationReasoningMode::Off;
+        cfg.capabilities.reasoningModes = { TranslationReasoningMode::Off, TranslationReasoningMode::High };
+        cfg.capabilities.defaultReasoning = TranslationReasoningMode::Off;
+        cfg.capabilities.reasoningWireFormat = translation::ReasoningWireFormat::OllamaThink;
+
+        const std::string body = R"({"model":"qwen2.5vl","done":true,"message":{"role":"assistant","content":"| H1 | H2 |\n|---|---|\n| v1 | v2 |"}})";
+        const std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        std::string reqBody;
+        ocr::VisionOcrResult res;
+        if (!runLoopbackVisionCase(cfg, resp, reqBody, res)) return 3111;
+        const json sent = json::parse(reqBody);
+        if (!sent.contains("stream") || sent["stream"] != false ||
+            !sent.contains("think") || sent["think"] != false ||
+            !sent.contains("messages") || !sent["messages"][0].contains("images") ||
+            !sent["messages"][0]["images"].is_array() ||
+            sent["messages"][0]["images"].empty() ||
+            !res.success || res.content.find(L"H1") == std::wstring::npos) {
+            return 3112;
+        }
+    }
+
+    // OpenAI-compatible HTTP 400 error extraction via ProviderErrorDetail
+    {
+        translation::VisionEndpointConfig cfg;
+        cfg.model = L"qwen/qwen-vl";
+        cfg.adapterKind = TranslationAdapterKind::OpenAIChatCompletions;
+        cfg.profile.adapterKind = TranslationAdapterKind::OpenAIChatCompletions;
+        cfg.profile.reasoningMode = TranslationReasoningMode::Off;
+        cfg.capabilities.reasoningModes = { TranslationReasoningMode::Off };
+        cfg.capabilities.defaultReasoning = TranslationReasoningMode::Off;
+        cfg.capabilities.reasoningWireFormat = translation::ReasoningWireFormat::OpenRouterReasoning;
+
+        const std::string errJson = R"({"error":{"message":"Provider rejected image input"}})";
+        const std::string resp = "HTTP/1.1 400 Bad Request\r\nContent-Type: application/json\r\nContent-Length: " +
+            std::to_string(errJson.size()) + "\r\nConnection: close\r\n\r\n" + errJson;
+        std::string reqBody;
+        ocr::VisionOcrResult res;
+        if (!runLoopbackVisionCase(cfg, resp, reqBody, res)) return 3113;
+        const json sent = json::parse(reqBody);
+        if (!sent.contains("reasoning") || sent["reasoning"]["enabled"] != false ||
+            res.success || res.error.find(L"Provider rejected image input") == std::wstring::npos) {
+            return 3114;
+        }
+    }
+
+    // Clean teardown while request is in flight
+    {
+        translation::VisionEndpointConfig cfg;
+        cfg.model = L"qwen/qwen-vl";
+        cfg.adapterKind = TranslationAdapterKind::OpenAIChatCompletions;
+        std::string reqBody;
+        ocr::VisionOcrResult res;
+        if (!runLoopbackVisionCase(cfg, "", reqBody, res, true)) {
+            return 3115;
+        }
+    }
+
+    return 0;
+}
+
 int main() {
     std::cout.setf(std::ios::unitbuf);
     wchar_t testDataDirectory[2] = {};
@@ -11000,6 +11355,12 @@ int main() {
         std::cerr << "Google Community live smoke failed: "
                   << googleCommunityLiveResult << "\n";
         return googleCommunityLiveResult;
+    }
+    const int visionOcrCascadeResult = TestVisionOcrAndTableCascadeContract();
+    if (visionOcrCascadeResult != 0) {
+        std::cerr << "vision OCR & table cascade contract failed: "
+                  << visionOcrCascadeResult << "\n";
+        return visionOcrCascadeResult;
     }
     std::cout << "translation contract ok\n";
     return 0;

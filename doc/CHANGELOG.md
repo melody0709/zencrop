@@ -1,5 +1,30 @@
 # Changelog
 
+## V3.5.0 (2026-11-29)
+
+- **截图快捷键提示面板与四角自动让位**（`src/screenshot/ScreenshotShortcutHints.*`）：
+  - 按当前交互阶段（`Hover` / `DragCreate` / `Adjust` / `AdjustTool` / 折线连续绘制 / 文本编辑隐藏）动态构建双语快捷键胶囊提示行，准确反映当前可用能力（`Hover` 含 `[G]` 辅助线开关与按 `hasLastSelection` 显示的 `[R]` 复现选区、取色器开关、网页降级提示、等比缩放/对称扩缩、`Undo/Redo`、双击确认动作等），非截图裁剪叠加层（OCR / Reparent / Thumbnail / Viewport）继续保留原有单行提示。
+  - 采用纯前景预乘 `PixelFormat32bppPARGB` Sprite 缓存与 GDI+ 灰阶抗锯齿文字，并在 `UpdateOverlayPartial()` 增量动画前先扩展含阴影脏区再按 `SourceOver` 贴回，彻底避免逐帧阴影变黑与刷新鬼影；按住刷新（`ScreenshotRefreshTimerId`）期间自动隐藏悬浮放大镜。
+  - 实现基于活动显示器 `rcWork` 的四角自动让位（优先顺序 **`BottomLeft → TopLeft → BottomRight → TopRight`**），避让选区、主工具栏、第二行配置条、侧边/More 弹层、取色器、Tooltip、活跃 Toast 与鼠标指针；离开默认角后采用 `12px`（按 DPI 缩放）恢复迟滞防止抖动，仅四角全被遮挡时才隐藏。
+- **截图选区效率、直截模式与防自截闭环**：
+  - 选区叠加层支持 `Ctrl+Z`（撤销）、`Ctrl+Y` / `Ctrl+Shift+Z`（重做）、`R`（按当前虚拟屏工作区夹取并复现上次成功选区）、双击尺寸标签精确调整 `X / Y / W / H` 与宽高比锁定，以及可选十字线/三等分居中辅助线（`screenshotShowCropGuides`）与跨工具同步颜色（`screenshotSyncToolColors`）。
+  - 设置 → 截图新增选区双击确认动作（`doubleClickAction` 默认 `1` 复制并关闭，可选 Pin / OCR 复制 / 无）、延时截图（`0 / 3000 / 5000 ms`）、隐藏贴图截图（`excludePinsDuringCapture`），以及聚焦窗口直截、当前全屏直截、延时截图等可选全局热键（默认留空）。
+  - 开启截图时隐藏桌面贴图后，在截图会话入口集中隐藏自有 `PinnedImageWindow` 并执行一次 `DwmFlush()` 直至会话结束统一恢复，使首帧与按住刷新帧语义完全一致且不污染外部会议共享；短时进度条与复制提示 Toast 按需启用 `WDA_EXCLUDEFROMCAPTURE`；退出 Overlay / LongShot 后确定性调用 `shrink_to_fit()` 释放大像素缓冲。
+- **贴图窗口工作台演进（Step 2A + Step 2B）**（`PinnedImageState.*`、`PinnedImageMenu.*`、`PinnedImageWindow.*`、`AnnotationEditController.*`、`PinnedAnnotationToolbarWindow.*`）：
+  - 修正客户区 `HitTest` 误返 `HTCAPTION` 导致客户区鼠标追踪、取字与双击异常的基座问题：常规预览保持四周 `8px` 系统缩放、客户区改为 `HTCLIENT` 自定义拖拽，缩略图/贴边/锁定态关闭边缘命中；`WM_GETMINMAXINFO` 动态放行至 `56×56` 缩略图与 `4px` 顶部贴边条。
+  - 支持围绕鼠标指针锚点的滚轮 / `Ctrl+滚轮` 缩放（`10%–500%`）、`Shift+滚轮` 与菜单/快捷键调节透明度（`10%–100%`）、左/右旋 90° 与水平/垂直翻转、`56×56 DIP` 缩略图折叠、所属显示器顶部工作区 `5px` 自动收起/悬停展开（支持多屏与负坐标屏）、窗口锁定、鼠标点击穿透及防卡死逃生（托盘菜单“恢复所有穿透贴图” + 可选全局热键）；支持热键/托盘直接贴入剪贴板（`PNG` / `CF_DIBV5` / `CF_DIB` / `CF_BITMAP`）、文字卡片与 `CF_HDROP` / 拖放图像文件（经 `std::jthread` 后台异步解码 `.png/.jpg/.bmp/.webp/.avif/.gif/.tif`）。
+  - 完整保留 `Esc` 逐级退出编辑/OCR 并关闭预览贴图，以及左键双击默认关闭（可选改为进入标注或重置 100%）与中键自定义行为；抽离 `AnnotationEditController`，截图 `Pin` 时保留可编辑矢量标注（`pinKeepEditableAnnotations` 默认开启），在贴图编辑态通过独立 Owned `WS_POPUP` 悬浮工具条（支持空间不足时向上翻折与紧凑屏自适应裁剪）继续修改并导出无锯齿成图。
+  - 针对外部窗口管理器（如 AltSnap 启用移动/拉伸透明 `SetLayeredWindowAttributes` 或修改 `WS_EX_LAYERED`）引发的 `UpdateLayeredWindow` `ERROR_INVALID_PARAMETER` 黑屏问题，补充 `EnsureUlwLayeredMode` / `ResetLayeredExStyle` 样式自愈重试、`WM_PAINT` GDI 位图临时回退（`BitBlt`/`StretchBlt`）及 `WM_STYLECHANGED` / `WM_EXITSIZEMOVE` → `WM_APP_PIN_RECOVER_LAYERED` 异步恢复机制。
+- **原位 OCR 选字、表格 / LaTeX、后台二维码与智能脱敏**：
+  - 恢复 `CanonicalizeLocalRaster` `LocalRasterInfo` 传递并校准 WinRT Windows OCR、PP-OCRv6 与 PaddleOCR 坐标回写链路；新增 `InPlaceOcrOverlay`，在截图与贴图上直接实现原位透明文字拖选高亮、双击选词、三击选行、`Ctrl+A` / `Ctrl+C`、换行/合并段落切换及经由 `TranslationCoordinator` 直达划词翻译。
+  - 正式启用工具栏 `OcrTable`（表格识别）与 `LatexRecognition`（LaTeX 公式识别）：L2 定义纯虚视觉端口 `IVisionOcrPort` 并由 L5 `main.cpp` 注入 L3 `VisionOcrPortAdapter`（零 L2→L3 反向依赖；支持 Ollama 原生图生文、后台 PNG 编码、统一思考方言禁用与错误解析）；`ScreenshotTableLatexService` 支持 PaddleOCR Doc/Cloud 优先、文档识别失败自动切换多模态视觉模型（表格与公式均提示降级来源）以及表格词框行列聚类 TSV / HTML / Markdown 最终兜底，新增 `TableLatexPreviewWindow`（KaTeX 渲染预览并支持复制表格或 `$...$` / `$$...$$` / 纯 TeX）。
+  - 集成现有 OpenCV `objdetect`（`ZENCROP_WITH_OPENCV_OBJDETECT`），在选区静止 `150ms` 后以 `std::jthread` + `stop_token` + `sessionId/selectionGeneration` 代际取消执行无打扰后台二维码识别（`QrCodeDetector`），检出后提供轻量气泡预览与 `http://` / `https://` 安全确认跳转。
+  - 落地真·智能脱敏 `AutoRedactDetector`：结合原位 OCR 行/词框隐私正则（手机、邮箱、身份证、银行卡、IP、常见 Token 前缀）与 OpenCV 轻量视觉头像/气泡区域检测（支持整行遮盖兜底），以标准 `AnnotationRole::AutoMosaicRect` 写入可撤销标注文档；新增 `ToolMeasure`（像素测量标尺）与 `ToolSpeechBubble`（对话气泡）。
+- **HDR WGC 跨屏采集与 Tonemap**（`src/window/DisplayHdrCaptureBackend.*`）：
+  - L1 `zencrop_platform` 补齐 `d3d11`、`dxgi`、`windowsapp` 与 `/await` 编译配置（保持 WinRT Pimpl 隔离与 `smoke_zencrop_platform` 独立可链接）；通过 `QueryDisplayConfig` + `DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO_2` 精确区分真实 Active HDR 与 Win11 SDR 自动色彩管理（全 SDR 环境零开销直走 GDI `BitBlt`）。
+  - 包含 HDR 显示器时按相交显示器并行（`std::jthread`）执行 WGC 抓帧 + scRGB half 到 sRGB 8-bit Tonemap（内置缓存 64KB LUT + 截图会话级 `HdrDeviceSessionCache` 复用 D3D11/WGC 资源并在关闭遮罩后释放）与多屏混合 DPI/负坐标拼接，单屏失败或超出 `150ms` 预算时自动回退 GDI。
+- **版本源与架构验证**：CMake `project(ZenCrop VERSION 3.5.0)`、架构基线、守卫脚本、双 README 与方案文档同步更新至 `v3.5.0`。**未签收**：多 DPI、双屏混合缩放、负坐标屏、Active HDR + SDR 混拼、OBS/会议共享排除贴图、桌面 AltSnap 实机拉伸及浏览器/原生页面实机键鼠交互矩阵仍待实机验收。
+
 ## V3.4.0 (2026-10-31)
 
 - 双语适配补齐：设置（Screenshot / OCR 页面与四个 OCR 子对话框）、翻译（主页面、Providers / Prompts 管理页、Models 选择器）、OCR 工作台（Fit、块标签、OCR 模式显示名、PDF 密码框、PDF / Output 对话框）、截图（长截图工具条与全部确认框、截图编辑器、保存/复制/贴图提示、水印对话框、取色器对话框标题与 OK/Cancel）以及 WebView2 Markdown 预览的固定提示，全部具备 EN/ZH 两端。

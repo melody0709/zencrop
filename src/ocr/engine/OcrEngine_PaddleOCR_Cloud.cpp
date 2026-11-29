@@ -33,6 +33,8 @@ DWORD WINAPI CloudOcrWorkerThread(LPVOID param) {
             return 1;
         }
 
+        BITMAP bm = {};
+        const bool hasBm = GetObject(pParams->hBitmap, sizeof(bm), &bm) == sizeof(bm);
         constexpr long kCloudJpegQuality = 95;
         auto uploadImage = PaddleCloudRequest::EncodeUploadImage(
             pParams->hBitmap, kCloudJpegQuality);
@@ -66,6 +68,11 @@ DWORD WINAPI CloudOcrWorkerThread(LPVOID param) {
         request.chartRecognition = settings.paddleCloudUseChartRecognition;
         request.timeoutMs = settings.timeoutMs;
         result = RecognizePaddleCloudImage(request);
+        if (hasBm) {
+            result.rasterWidth = bm.bmWidth;
+            result.rasterHeight = std::abs(bm.bmHeight);
+            ScaleOcrOutputToOriginalRaster(result, result.rasterWidth, result.rasterHeight, result.rasterWidth, result.rasterHeight);
+        }
         OutputDebugStringA(result.success ? "[OCR] Cloud OCR success!\n" : "[OCR] Cloud OCR failed\n");
     }
     catch (const std::exception& ex) {

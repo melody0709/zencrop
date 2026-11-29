@@ -76,6 +76,10 @@ ScreenshotAnnotationItem convertLegacyAnnotation(const ScreenshotAnnotation& leg
         item.setRole(AnnotationRole::Watermark);
     else if (legacy.type == ScreenshotToolbarCommand::ToolAutoMosaic)
         item.setRole(AnnotationRole::AutoMosaicRect);
+    else if (legacy.type == ScreenshotToolbarCommand::ToolMeasure)
+        item.setRole(AnnotationRole::Measure);
+    else if (legacy.type == ScreenshotToolbarCommand::ToolSpeechBubble)
+        item.setRole(AnnotationRole::SpeechBubble);
 
     if (index >= 0)
         item.setInt(AnnotationProperty::StackIndex, index);
@@ -188,6 +192,12 @@ ScreenshotAnnotation LegacyAnnotationFromSnapshot(const AnnotationSnapshot& snap
     case AnnotationRole::AutoMosaicPath:
         ann.type = ScreenshotToolbarCommand::ToolAutoMosaic;
         break;
+    case AnnotationRole::Measure:
+        ann.type = ScreenshotToolbarCommand::ToolMeasure;
+        break;
+    case AnnotationRole::SpeechBubble:
+        ann.type = ScreenshotToolbarCommand::ToolSpeechBubble;
+        break;
     default:
         ann.type = AnnotationTypeToToolCommand(snap.type);
         break;
@@ -283,4 +293,43 @@ ScreenshotAnnotation LegacyAnnotationFromSnapshot(const AnnotationSnapshot& snap
     ann.serialNumber = snap.getInt(AnnotationProperty::SerialIndex, 0);
 
     return ann;
+}
+
+void TranslateAnnotationSnapshot(AnnotationSnapshot& snap, POINT delta) {
+    if (delta.x == 0 && delta.y == 0) return;
+    snap.start.x += delta.x;
+    snap.start.y += delta.y;
+    snap.end.x += delta.x;
+    snap.end.y += delta.y;
+
+    const auto pathIt = snap.props.find(AnnotationProperty::PathPoints);
+    if (pathIt != snap.props.end()) {
+        std::vector<POINT> pts = ParseAnnotationPoints(snap.getString(AnnotationProperty::PathPoints));
+        if (!pts.empty()) {
+            for (POINT& p : pts) {
+                p.x += delta.x;
+                p.y += delta.y;
+            }
+            snap.setString(AnnotationProperty::PathPoints, SerializeAnnotationPoints(pts));
+        }
+    }
+
+    auto shiftIntProp = [&](AnnotationProperty prop, LONG offset) {
+        if (snap.props.find(prop) != snap.props.end()) {
+            snap.setInt(prop, snap.getInt(prop, 0) + static_cast<int>(offset));
+        }
+    };
+    shiftIntProp(AnnotationProperty::MagnifierSourceX, delta.x);
+    shiftIntProp(AnnotationProperty::MagnifierSourceY, delta.y);
+    shiftIntProp(AnnotationProperty::MagnifierSourceLeft, delta.x);
+    shiftIntProp(AnnotationProperty::MagnifierSourceTop, delta.y);
+    shiftIntProp(AnnotationProperty::MagnifierSourceRight, delta.x);
+    shiftIntProp(AnnotationProperty::MagnifierSourceBottom, delta.y);
+}
+
+void TranslateAnnotationItem(ScreenshotAnnotationItem& item, POINT delta) {
+    if (delta.x == 0 && delta.y == 0) return;
+    AnnotationSnapshot snap = item.takeSnapshot();
+    TranslateAnnotationSnapshot(snap, delta);
+    item.restoreFromSnapshot(snap);
 }

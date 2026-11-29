@@ -71,6 +71,21 @@ OverlayWindow::OverlayWindow(ScreenshotCommandCallback onScreenshotCommand)
         ScreenshotEditorPendingCropRectRight(m_editorState),
         ScreenshotEditorPendingCropRectBottom(m_editorState),
         false);
+    POINT initialCursor = {};
+    if (GetCursorPos(&initialCursor)) {
+        ScreenshotEditorSyncCropDragSession(
+            m_editorState,
+            ScreenshotEditorIsCropDragging(m_editorState),
+            ScreenshotEditorCropStartX(m_editorState),
+            ScreenshotEditorCropStartY(m_editorState),
+            initialCursor.x,
+            initialCursor.y,
+            ScreenshotEditorCropClickStartX(m_editorState),
+            ScreenshotEditorCropClickStartY(m_editorState),
+            ScreenshotEditorAdjustActionOrdinal(m_editorState),
+            ScreenshotEditorLastSmartPointX(m_editorState),
+            ScreenshotEditorLastSmartPointY(m_editorState));
+    }
     m_detectorThread = std::make_unique<SmartDetectorThread>();
 
     m_detectorThread->OnResultReady = [this](SmartDetectorThread::Result result) {

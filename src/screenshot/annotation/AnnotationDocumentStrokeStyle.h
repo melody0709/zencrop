@@ -25,7 +25,8 @@ inline bool ScreenshotAnnotationDocumentResolveGeometryArrowDrawStyle(
 {
     if (ann.id.empty()) return false;
     if (ann.type != ScreenshotToolbarCommand::ToolGeometry &&
-        ann.type != ScreenshotToolbarCommand::ToolArrow) {
+        ann.type != ScreenshotToolbarCommand::ToolArrow &&
+        ann.type != ScreenshotToolbarCommand::ToolMeasure) {
         return false;
     }
     const ScreenshotAnnotationItem* item = document.findById(ann.id);
@@ -33,7 +34,8 @@ inline bool ScreenshotAnnotationDocumentResolveGeometryArrowDrawStyle(
 
     const ScreenshotToolbarCommand tool = ScreenshotAnnotationDocumentItemToolCommand(*item);
     if (tool != ScreenshotToolbarCommand::ToolGeometry &&
-        tool != ScreenshotToolbarCommand::ToolArrow) {
+        tool != ScreenshotToolbarCommand::ToolArrow &&
+        tool != ScreenshotToolbarCommand::ToolMeasure) {
         return false;
     }
 
@@ -52,12 +54,17 @@ inline bool ScreenshotAnnotationDocumentResolveGeometryArrowDrawStyle(
         out.filling = item->getBool(AnnotationProperty::Filling, false);
         out.roundedRadius = item->getInt(AnnotationProperty::RectRoundRadius, 0);
         out.arrowShape = 1;
-    } else {
+    } else if (tool == ScreenshotToolbarCommand::ToolArrow) {
         out.ellipse = false;
         out.filling = false;
         out.roundedRadius = 0;
         const int shape = item->getInt(AnnotationProperty::LineShape, 0);
         out.arrowShape = (shape >= 1 && shape <= 8) ? shape : 1;
+    } else {
+        out.ellipse = false;
+        out.filling = false;
+        out.roundedRadius = 0;
+        out.arrowShape = 1;
     }
     return true;
 }

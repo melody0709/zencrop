@@ -141,6 +141,85 @@ inline std::vector<ScreenshotToolbarModelItem> ScreenshotBuildMainToolbarModel(
     return items;
 }
 
+// Build compact annotation-editing toolbar model for PinnedImageWindow's external
+// owned WS_POPUP bar: drawing tool groups + undo/redo + Copy + Confirm (done).
+inline std::vector<ScreenshotToolbarModelItem> ScreenshotBuildPinToolbarModel(
+    const ScreenshotEditorToolGroupMemory& mem,
+    bool undoAvailable,
+    bool redoAvailable)
+{
+    std::vector<ScreenshotToolbarModelItem> items;
+    items.reserve(kScreenshotMainToolbarFixedSlotCount + 4);
+
+    for (size_t si = 0; si < kScreenshotMainToolbarFixedSlotCount; ++si) {
+        const ScreenshotMainToolbarSlot& slot = kScreenshotMainToolbarFixedSlots[si];
+        if (slot.kind == ScreenshotMainToolbarSlotKind::Button &&
+            slot.command == ScreenshotToolbarCommand::MoveToolbar) {
+            continue;
+        }
+        ScreenshotToolbarModelItem item = {};
+        item.dropdownCommand = slot.openCommand;
+        item.actionButton = false;
+        item.options.clear();
+        if (slot.kind == ScreenshotMainToolbarSlotKind::GapLine) {
+            item.kind = ScreenshotToolbarModelItemKind::GapLine;
+            item.command = ScreenshotToolbarCommand::Confirm;
+            item.label = L"";
+            item.icon = 0;
+            item.enabled = false;
+        } else if (slot.kind == ScreenshotMainToolbarSlotKind::PopupGroup) {
+            const ScreenshotToolbarCommand current =
+                ScreenshotToolbarStickyCurrent(mem, slot.openCommand, slot.command);
+            item.kind = ScreenshotToolbarModelItemKind::PopupGroup;
+            item.command = current;
+            item.label = ScreenshotToolbarTitleForCommand(current);
+            item.icon = ScreenshotToolbarIconForCommand(current);
+            item.enabled = true;
+            if (slot.groupMembers && slot.groupMemberCount > 0) {
+                item.options.reserve(slot.groupMemberCount);
+                for (size_t mi = 0; mi < slot.groupMemberCount; ++mi) {
+                    const ScreenshotToolbarCommand mc = slot.groupMembers[mi];
+                    item.options.push_back({
+                        mc,
+                        ScreenshotToolbarTitleForCommand(mc),
+                        ScreenshotToolbarIconForCommand(mc)
+                    });
+                }
+            }
+        } else {
+            item.kind = ScreenshotToolbarModelItemKind::Button;
+            item.command = slot.command;
+            item.label = ScreenshotToolbarTitleForCommand(slot.command);
+            item.icon = ScreenshotToolbarIconForCommand(slot.command);
+            if (slot.command == ScreenshotToolbarCommand::Undo) {
+                item.enabled = undoAvailable;
+            } else if (slot.command == ScreenshotToolbarCommand::Redo) {
+                item.enabled = redoAvailable;
+            } else {
+                item.enabled = true;
+            }
+        }
+        items.push_back(item);
+    }
+
+    auto appendAction = [&](ScreenshotToolbarCommand cmd, const wchar_t* label) {
+        ScreenshotToolbarModelItem item = {};
+        item.kind = ScreenshotToolbarModelItemKind::Button;
+        item.command = cmd;
+        item.dropdownCommand = ScreenshotToolbarCommand::Confirm;
+        item.label = label;
+        item.icon = ScreenshotToolbarIconForCommand(cmd);
+        item.enabled = true;
+        item.actionButton = true;
+        items.push_back(item);
+    };
+    appendAction(ScreenshotToolbarCommand::Copy, ScreenshotToolbarTitleForCommand(ScreenshotToolbarCommand::Copy));
+    appendAction(ScreenshotToolbarCommand::Save, ScreenshotToolbarTitleForCommand(ScreenshotToolbarCommand::Save));
+    appendAction(ScreenshotToolbarCommand::Cancel, ScreenshotToolbarTitleForCommand(ScreenshotToolbarCommand::Cancel));
+
+    return items;
+}
+
 // Map model kind → layout slot kind (width pure helper).
 inline ScreenshotMainToolbarSlotKind ScreenshotToolbarModelSlotKind(
     ScreenshotToolbarModelItemKind kind)

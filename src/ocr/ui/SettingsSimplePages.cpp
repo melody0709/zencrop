@@ -227,9 +227,21 @@ void RelayoutScreenshotPage(HWND hPage, UINT dpi) {
     layout.AddSliderRow(IDC_SS_QUALITY_LABEL, IDC_SS_QUALITY, IDC_SS_QUALITY_VALUE);
     layout.AddRowWithButton(IDC_SS_QUICK_SAVE_LABEL, IDC_SS_QUICK_SAVE_DIR, IDC_SS_QUICK_SAVE_BROWSE, 32);
     layout.AddCheckboxPair(IDC_SS_INCLUDE_CURSOR, IDC_SS_ENABLE_COLOR_PICKER);
+    layout.AddRow(IDC_SS_DBLCLICK_LABEL, IDC_SS_DBLCLICK_COMBO);
+    layout.AddRow(IDC_SS_DELAY_LABEL, IDC_SS_DELAY_COMBO);
+    layout.AddCheckbox(IDC_SS_EXCLUDE_PINS);
+    layout.AddRow(IDC_SS_PIN_DBLCLICK_LABEL, IDC_SS_PIN_DBLCLICK_COMBO);
+    layout.AddRow(IDC_SS_PIN_MIDCLICK_LABEL, IDC_SS_PIN_MIDCLICK_COMBO);
+    layout.AddCheckbox(IDC_SS_PIN_KEEP_ANNOTATIONS);
+    layout.AddCheckboxPair(IDC_SS_SYNC_TOOL_COLORS, IDC_SS_SHOW_GUIDES);
     layout.AddRow(IDC_SS_LONGSHOT_INIT_LABEL, IDC_SS_LONGSHOT_INIT);
     layout.AddCheckbox(IDC_SS_LONGSHOT_AUTOCROP);
     layout.AddHotkeyRow(IDC_SS_HOTKEY_LABEL, IDC_HK_SCREENSHOT_EDIT, IDC_HK_SCREENSHOT_CLEAR);
+    layout.AddHotkeyRow(IDC_SS_FOCUSED_HOTKEY_LABEL, IDC_HK_SS_FOCUSED_EDIT, IDC_HK_SS_FOCUSED_CLEAR);
+    layout.AddHotkeyRow(IDC_SS_FULLSCREEN_HOTKEY_LABEL, IDC_HK_SS_FULLSCREEN_EDIT, IDC_HK_SS_FULLSCREEN_CLEAR);
+    layout.AddHotkeyRow(IDC_SS_DELAY_HOTKEY_LABEL, IDC_HK_SS_DELAY_EDIT, IDC_HK_SS_DELAY_CLEAR);
+    layout.AddHotkeyRow(IDC_SS_PIN_CLIPBOARD_HOTKEY_LABEL, IDC_HK_SS_PIN_CLIPBOARD_EDIT, IDC_HK_SS_PIN_CLIPBOARD_CLEAR);
+    layout.AddHotkeyRow(IDC_SS_PIN_CLICKTHROUGH_HOTKEY_LABEL, IDC_HK_SS_PIN_CLICKTHROUGH_EDIT, IDC_HK_SS_PIN_CLICKTHROUGH_CLEAR);
     layout.Finish();
 }
 
@@ -523,6 +535,19 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
         SetDlgItemTextW(hPage, IDC_SS_HOTKEY_LABEL, zh ? L"\u622A\u56FE\uFF1A" : L"Screenshot:");
         SetDlgItemTextW(hPage, IDC_SS_INCLUDE_CURSOR, zh ? L"\u5305\u542B\u5149\u6807" : L"Include cursor");
         SetDlgItemTextW(hPage, IDC_SS_ENABLE_COLOR_PICKER, zh ? L"\u542F\u7528\u53D6\u8272\u5668" : L"Enable color picker");
+        SetDlgItemTextW(hPage, IDC_SS_DBLCLICK_LABEL, zh ? L"\u53CC\u51FB\u786E\u8BA4\u52A8\u4F5C\uFF1A" : L"Double-click:");
+        SetDlgItemTextW(hPage, IDC_SS_DELAY_LABEL, zh ? L"\u5EF6\u65F6\u622A\u56FE\uFF1A" : L"Capture delay:");
+        SetDlgItemTextW(hPage, IDC_SS_EXCLUDE_PINS, zh ? L"\u622A\u56FE\u65F6\u6682\u65F6\u9690\u85CF\u684C\u9762\u8D34\u56FE" : L"Hide pinned images during capture");
+        SetDlgItemTextW(hPage, IDC_SS_PIN_DBLCLICK_LABEL, zh ? L"\u8D34\u56FE\u53CC\u51FB\uFF1A" : L"Pin double-click:");
+        SetDlgItemTextW(hPage, IDC_SS_PIN_MIDCLICK_LABEL, zh ? L"\u8D34\u56FE\u4E2D\u952E\uFF1A" : L"Pin middle-click:");
+        SetDlgItemTextW(hPage, IDC_SS_PIN_KEEP_ANNOTATIONS, zh ? L"\u8D34\u56FE\u4FDD\u7559\u53EF\u7F16\u8F91\u77E2\u91CF\u6807\u6CE8" : L"Keep editable vector annotations on pins");
+        SetDlgItemTextW(hPage, IDC_SS_SYNC_TOOL_COLORS, zh ? L"\u540C\u6B65\u6807\u6CE8\u5DE5\u5177\u989C\u8272" : L"Sync tool colors");
+        SetDlgItemTextW(hPage, IDC_SS_SHOW_GUIDES, zh ? L"\u663E\u793A\u5341\u5B57/\u4E09\u7B49\u5206\u8F85\u52A9\u7EBF" : L"Show crop guides");
+        SetDlgItemTextW(hPage, IDC_SS_FOCUSED_HOTKEY_LABEL, zh ? L"\u76F4\u622A\u805A\u7126\u7A97\u53E3\uFF1A" : L"Focused window:");
+        SetDlgItemTextW(hPage, IDC_SS_FULLSCREEN_HOTKEY_LABEL, zh ? L"\u76F4\u622A\u5F53\u524D\u5168\u5C4F\uFF1A" : L"Current fullscreen:");
+        SetDlgItemTextW(hPage, IDC_SS_DELAY_HOTKEY_LABEL, zh ? L"\u5EF6\u65F6\u622A\u56FE\u70ED\u952E\uFF1A" : L"Delayed capture:");
+        SetDlgItemTextW(hPage, IDC_SS_PIN_CLIPBOARD_HOTKEY_LABEL, zh ? L"\u8D34\u5165\u526A\u8D34\u677F\uFF1A" : L"Pin clipboard:");
+        SetDlgItemTextW(hPage, IDC_SS_PIN_CLICKTHROUGH_HOTKEY_LABEL, zh ? L"\u5207\u6362\u8D34\u56FE\u7A7F\u900F\uFF1A" : L"Toggle pin click-through:");
         SetDlgItemTextW(hPage, IDC_SS_LONGSHOT_INIT_LABEL, zh ? L"\u957F\u622A\u56FE\u542F\u52A8\uFF1A" : L"LongShot start:");
         SetDlgItemTextW(hPage, IDC_SS_LONGSHOT_AUTOCROP, zh ? L"\u53CD\u5411\u6EDA\u52A8\u65F6\u81EA\u52A8\u88C1\u526A"
             : L"Auto crop on reverse scroll");
@@ -553,6 +578,42 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
             ss.includeCursor ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hPage, IDC_SS_ENABLE_COLOR_PICKER,
             ss.hoverMagnifierEnabled ? BST_CHECKED : BST_UNCHECKED);
+        HWND hDblClick = GetDlgItem(hPage, IDC_SS_DBLCLICK_COMBO);
+        SendMessageW(hDblClick, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u65E0\u52A8\u4F5C" : L"None"));
+        SendMessageW(hDblClick, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u590D\u5236\u5E76\u5B8C\u6210" : L"Copy and finish"));
+        SendMessageW(hDblClick, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u8D34\u56FE\u5230\u5C4F\u5E55" : L"Pin to screen"));
+        SendMessageW(hDblClick, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u8BC6\u522B\u6587\u5B57\u5E76\u590D\u5236" : L"OCR and copy"));
+        SendMessageW(hDblClick, CB_SETCURSEL, (std::clamp)(ss.doubleClickAction, 0, 3), 0);
+
+        HWND hDelay = GetDlgItem(hPage, IDC_SS_DELAY_COMBO);
+        SendMessageW(hDelay, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u65E0\u5EF6\u65F6 (0 \u79D2)" : L"No delay (0s)"));
+        SendMessageW(hDelay, CB_ADDSTRING, 0, (LPARAM)(zh ? L"3 \u79D2 (\u5BF9\u6240\u6709\u622A\u56FE\u70ED\u952E\u751F\u6548)" : L"3s (all capture hotkeys)"));
+        SendMessageW(hDelay, CB_ADDSTRING, 0, (LPARAM)(zh ? L"5 \u79D2 (\u5BF9\u6240\u6709\u622A\u56FE\u70ED\u952E\u751F\u6548)" : L"5s (all capture hotkeys)"));
+        int delaySel = 0;
+        if (ss.captureDelayMs >= 4500) delaySel = 2;
+        else if (ss.captureDelayMs >= 1500) delaySel = 1;
+        SendMessageW(hDelay, CB_SETCURSEL, delaySel, 0);
+        CheckDlgButton(hPage, IDC_SS_EXCLUDE_PINS,
+            ss.excludePinsDuringCapture ? BST_CHECKED : BST_UNCHECKED);
+
+        HWND hPinDbl = GetDlgItem(hPage, IDC_SS_PIN_DBLCLICK_COMBO);
+        SendMessageW(hPinDbl, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u5173\u95ED\u8D34\u56FE" : L"Close pin"));
+        SendMessageW(hPinDbl, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u8FDB\u5165\u6807\u6CE8\u7F16\u8F91" : L"Edit annotations"));
+        SendMessageW(hPinDbl, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u91CD\u7F6E\u7F29\u653E 100%" : L"Reset zoom 100%"));
+        SendMessageW(hPinDbl, CB_SETCURSEL, (std::clamp)(ss.pinDoubleClickAction, 0, 2), 0);
+
+        HWND hPinMid = GetDlgItem(hPage, IDC_SS_PIN_MIDCLICK_COMBO);
+        SendMessageW(hPinMid, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u5207\u6362\u7F29\u7565\u56FE" : L"Toggle thumbnail"));
+        SendMessageW(hPinMid, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u5173\u95ED\u8D34\u56FE" : L"Close pin"));
+        SendMessageW(hPinMid, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u8FDB\u5165\u6807\u6CE8\u7F16\u8F91" : L"Edit annotations"));
+        SendMessageW(hPinMid, CB_SETCURSEL, (std::clamp)(ss.pinMiddleClickAction, 0, 2), 0);
+
+        CheckDlgButton(hPage, IDC_SS_PIN_KEEP_ANNOTATIONS,
+            ss.pinKeepEditableAnnotations ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hPage, IDC_SS_SYNC_TOOL_COLORS,
+            ss.screenshotSyncToolColors ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hPage, IDC_SS_SHOW_GUIDES,
+            ss.screenshotShowCropGuides ? BST_CHECKED : BST_UNCHECKED);
 
         HWND hLsInit = GetDlgItem(hPage, IDC_SS_LONGSHOT_INIT);
         SendMessageW(hLsInit, CB_ADDSTRING, 0, (LPARAM)(zh ? L"\u7B49\u5F85\u5F00\u59CB" : L"Wait for Start"));
@@ -566,6 +627,11 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
             ss.longShotAutoCrop ? BST_CHECKED : BST_UNCHECKED);
 
         CreateHotkeyEdit(hPage, IDC_HK_SCREENSHOT_EDIT, hotkeys.screenshot);
+        CreateHotkeyEdit(hPage, IDC_HK_SS_FOCUSED_EDIT, hotkeys.screenshotFocusedWindow);
+        CreateHotkeyEdit(hPage, IDC_HK_SS_FULLSCREEN_EDIT, hotkeys.screenshotFullscreen);
+        CreateHotkeyEdit(hPage, IDC_HK_SS_DELAY_EDIT, hotkeys.screenshotDelay);
+        CreateHotkeyEdit(hPage, IDC_HK_SS_PIN_CLIPBOARD_EDIT, hotkeys.pinClipboard);
+        CreateHotkeyEdit(hPage, IDC_HK_SS_PIN_CLICKTHROUGH_EDIT, hotkeys.toggleAllPinsClickThrough);
         UpdateScreenshotControls(hPage);
         RelayoutScreenshotPage(hPage, GetPageDpi(hPage));
         return TRUE;
@@ -579,6 +645,41 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
                 GetHotkeyFromEdit(hPage, IDC_HK_SCREENSHOT_EDIT));
             return TRUE;
         }
+        if (LOWORD(wParam) == IDC_HK_SS_FOCUSED_EDIT &&
+            HIWORD(wParam) == EN_CHANGE) {
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::screenshotFocusedWindow,
+                GetHotkeyFromEdit(hPage, IDC_HK_SS_FOCUSED_EDIT));
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDC_HK_SS_FULLSCREEN_EDIT &&
+            HIWORD(wParam) == EN_CHANGE) {
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::screenshotFullscreen,
+                GetHotkeyFromEdit(hPage, IDC_HK_SS_FULLSCREEN_EDIT));
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDC_HK_SS_DELAY_EDIT &&
+            HIWORD(wParam) == EN_CHANGE) {
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::screenshotDelay,
+                GetHotkeyFromEdit(hPage, IDC_HK_SS_DELAY_EDIT));
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDC_HK_SS_PIN_CLIPBOARD_EDIT &&
+            HIWORD(wParam) == EN_CHANGE) {
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::pinClipboard,
+                GetHotkeyFromEdit(hPage, IDC_HK_SS_PIN_CLIPBOARD_EDIT));
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDC_HK_SS_PIN_CLICKTHROUGH_EDIT &&
+            HIWORD(wParam) == EN_CHANGE) {
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::toggleAllPinsClickThrough,
+                GetHotkeyFromEdit(hPage, IDC_HK_SS_PIN_CLICKTHROUGH_EDIT));
+            return TRUE;
+        }
         switch (LOWORD(wParam)) {
         case IDC_SS_FORMAT:
             if (HIWORD(wParam) == CBN_SELCHANGE) {
@@ -587,6 +688,10 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
             }
             return TRUE;
         case IDC_SS_LONGSHOT_INIT:
+        case IDC_SS_DBLCLICK_COMBO:
+        case IDC_SS_DELAY_COMBO:
+        case IDC_SS_PIN_DBLCLICK_COMBO:
+        case IDC_SS_PIN_MIDCLICK_COMBO:
             if (HIWORD(wParam) == CBN_SELCHANGE) {
                 PropSheet_Changed(GetParent(hPage), hPage);
             }
@@ -611,12 +716,46 @@ INT_PTR CALLBACK ScreenshotPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM 
         case IDC_SS_INCLUDE_CURSOR:
         case IDC_SS_ENABLE_COLOR_PICKER:
         case IDC_SS_LONGSHOT_AUTOCROP:
+        case IDC_SS_EXCLUDE_PINS:
+        case IDC_SS_PIN_KEEP_ANNOTATIONS:
+        case IDC_SS_SYNC_TOOL_COLORS:
+        case IDC_SS_SHOW_GUIDES:
             PropSheet_Changed(GetParent(hPage), hPage);
             return TRUE;
         case IDC_HK_SCREENSHOT_CLEAR:
             ClearHotkeyEdit(hPage, IDC_HK_SCREENSHOT_EDIT);
             UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
                 &HotkeySettings::screenshot, {});
+            PropSheet_Changed(GetParent(hPage), hPage);
+            return TRUE;
+        case IDC_HK_SS_FOCUSED_CLEAR:
+            ClearHotkeyEdit(hPage, IDC_HK_SS_FOCUSED_EDIT);
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::screenshotFocusedWindow, {});
+            PropSheet_Changed(GetParent(hPage), hPage);
+            return TRUE;
+        case IDC_HK_SS_FULLSCREEN_CLEAR:
+            ClearHotkeyEdit(hPage, IDC_HK_SS_FULLSCREEN_EDIT);
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::screenshotFullscreen, {});
+            PropSheet_Changed(GetParent(hPage), hPage);
+            return TRUE;
+        case IDC_HK_SS_DELAY_CLEAR:
+            ClearHotkeyEdit(hPage, IDC_HK_SS_DELAY_EDIT);
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::screenshotDelay, {});
+            PropSheet_Changed(GetParent(hPage), hPage);
+            return TRUE;
+        case IDC_HK_SS_PIN_CLIPBOARD_CLEAR:
+            ClearHotkeyEdit(hPage, IDC_HK_SS_PIN_CLIPBOARD_EDIT);
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::pinClipboard, {});
+            PropSheet_Changed(GetParent(hPage), hPage);
+            return TRUE;
+        case IDC_HK_SS_PIN_CLICKTHROUGH_CLEAR:
+            ClearHotkeyEdit(hPage, IDC_HK_SS_PIN_CLICKTHROUGH_EDIT);
+            UpdateSettingsHotkeyDraft(HotkeyDraftForPage(hPage),
+                &HotkeySettings::toggleAllPinsClickThrough, {});
             PropSheet_Changed(GetParent(hPage), hPage);
             return TRUE;
         }
@@ -781,6 +920,22 @@ void CollectScreenshotPage(HWND page, SettingsDraft& draft) {
         IsDlgButtonChecked(page, IDC_SS_INCLUDE_CURSOR) == BST_CHECKED;
     draft.pending.screenshot.hoverMagnifierEnabled =
         IsDlgButtonChecked(page, IDC_SS_ENABLE_COLOR_PICKER) == BST_CHECKED;
+    const int dblSel = static_cast<int>(SendDlgItemMessageW(page, IDC_SS_DBLCLICK_COMBO, CB_GETCURSEL, 0, 0));
+    draft.pending.screenshot.doubleClickAction = (std::clamp)(dblSel, 0, 3);
+    const int delaySel = static_cast<int>(SendDlgItemMessageW(page, IDC_SS_DELAY_COMBO, CB_GETCURSEL, 0, 0));
+    draft.pending.screenshot.captureDelayMs = delaySel == 2 ? 5000 : (delaySel == 1 ? 3000 : 0);
+    draft.pending.screenshot.excludePinsDuringCapture =
+        IsDlgButtonChecked(page, IDC_SS_EXCLUDE_PINS) == BST_CHECKED;
+    const int pinDblSel = static_cast<int>(SendDlgItemMessageW(page, IDC_SS_PIN_DBLCLICK_COMBO, CB_GETCURSEL, 0, 0));
+    draft.pending.screenshot.pinDoubleClickAction = (std::clamp)(pinDblSel, 0, 2);
+    const int pinMidSel = static_cast<int>(SendDlgItemMessageW(page, IDC_SS_PIN_MIDCLICK_COMBO, CB_GETCURSEL, 0, 0));
+    draft.pending.screenshot.pinMiddleClickAction = (std::clamp)(pinMidSel, 0, 2);
+    draft.pending.screenshot.pinKeepEditableAnnotations =
+        IsDlgButtonChecked(page, IDC_SS_PIN_KEEP_ANNOTATIONS) == BST_CHECKED;
+    draft.pending.screenshot.screenshotSyncToolColors =
+        IsDlgButtonChecked(page, IDC_SS_SYNC_TOOL_COLORS) == BST_CHECKED;
+    draft.pending.screenshot.screenshotShowCropGuides =
+        IsDlgButtonChecked(page, IDC_SS_SHOW_GUIDES) == BST_CHECKED;
     const int lsInit = static_cast<int>(SendDlgItemMessageW(page, IDC_SS_LONGSHOT_INIT, CB_GETCURSEL, 0, 0));
     draft.pending.screenshot.longShotAfterInitAction = (std::clamp)(lsInit, 0, 3);
     draft.pending.screenshot.longShotAutoCrop =
@@ -789,6 +944,11 @@ void CollectScreenshotPage(HWND page, SettingsDraft& draft) {
     GetDlgItemTextW(page, IDC_SS_QUICK_SAVE_DIR, quickDir, MAX_PATH);
     draft.pending.screenshot.quickSaveDir = TrimString(quickDir);
     draft.pending.hotkeys.screenshot = GetHotkeyFromEdit(page, IDC_HK_SCREENSHOT_EDIT);
+    draft.pending.hotkeys.screenshotFocusedWindow = GetHotkeyFromEdit(page, IDC_HK_SS_FOCUSED_EDIT);
+    draft.pending.hotkeys.screenshotFullscreen = GetHotkeyFromEdit(page, IDC_HK_SS_FULLSCREEN_EDIT);
+    draft.pending.hotkeys.screenshotDelay = GetHotkeyFromEdit(page, IDC_HK_SS_DELAY_EDIT);
+    draft.pending.hotkeys.pinClipboard = GetHotkeyFromEdit(page, IDC_HK_SS_PIN_CLIPBOARD_EDIT);
+    draft.pending.hotkeys.toggleAllPinsClickThrough = GetHotkeyFromEdit(page, IDC_HK_SS_PIN_CLICKTHROUGH_EDIT);
 }
 
 } // namespace settings_ui

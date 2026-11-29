@@ -70,6 +70,7 @@ bool IsRectLikeScreenshotAnnotationLocal(const ScreenshotAnnotation& ann) {
 bool IsRotatableGeometryScreenshotAnnotationLocal(const ScreenshotAnnotation& ann) {
     return IsRectLikeScreenshotAnnotationLocal(ann) ||
         ann.type == ScreenshotToolbarCommand::ToolText ||
+        ann.type == ScreenshotToolbarCommand::ToolSpeechBubble ||
         ann.type == ScreenshotToolbarCommand::ToolMagnifier;
 }
 
@@ -135,7 +136,8 @@ RECT ScreenshotAnnotationBoundsLocal(
     if (ann.type == ScreenshotToolbarCommand::ToolWatermark) {
         return watermarkCrop;
     }
-    if (ann.type == ScreenshotToolbarCommand::ToolText) {
+    if (ann.type == ScreenshotToolbarCommand::ToolText ||
+        ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) {
         return GetRectLikeAnnotationRectLocal(ann);
     }
     if (ann.type == ScreenshotToolbarCommand::ToolSerial) {
@@ -205,7 +207,8 @@ ScreenshotAnnotationHandle ScreenshotAnnotationHitTestHandleLocal(
         return nx * nx + ny * ny <= 1.0;
     };
 
-    if (ann.type == ScreenshotToolbarCommand::ToolArrow) {
+    if (ann.type == ScreenshotToolbarCommand::ToolArrow ||
+        ann.type == ScreenshotToolbarCommand::ToolMeasure) {
         POINT startPoint = !ann.points.empty() ? ann.points.front() : ann.start;
         POINT endPoint = ann.points.size() >= 2 ? ann.points.back() : ann.end;
         if (nearPoint(startPoint)) return ScreenshotAnnotationHandle::StartPoint;
@@ -222,7 +225,8 @@ ScreenshotAnnotationHandle ScreenshotAnnotationHitTestHandleLocal(
         return ScreenshotAnnotationHandle::None;
     }
 
-    if (ann.type == ScreenshotToolbarCommand::ToolText) {
+    if (ann.type == ScreenshotToolbarCommand::ToolText ||
+        ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) {
         const ScreenshotAnnotationHandle textHandles[] = {
             ScreenshotAnnotationHandle::TopLeft,
             ScreenshotAnnotationHandle::TopRight,
@@ -457,7 +461,8 @@ int ScreenshotAnnotationHitTestLocal(
             continue;
         }
 
-        if (ann.type == ScreenshotToolbarCommand::ToolText) {
+        if (ann.type == ScreenshotToolbarCommand::ToolText ||
+        ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) {
             RECT textRc = GetRectLikeAnnotationRectLocal(ann);
             POINT textPt = pt;
             if (!IsZeroAngleLocal(ann.angle)) {
@@ -517,7 +522,8 @@ int ScreenshotAnnotationHitTestLocal(
             continue;
         }
 
-        if (ann.type == ScreenshotToolbarCommand::ToolArrow && ann.points.size() >= 2) {
+        if ((ann.type == ScreenshotToolbarCommand::ToolArrow ||
+             ann.type == ScreenshotToolbarCommand::ToolMeasure) && ann.points.size() >= 2) {
             for (size_t j = 1; j < ann.points.size(); ++j) {
                 if (nearLine(pt, ann.points[j - 1], ann.points[j], tolerance)) return i;
             }
@@ -540,6 +546,14 @@ RECT GetRectLikeAnnotationRectLocal(const ScreenshotAnnotation& ann) {
             ann.start.y,
             ann.start.x + natural.cx + padding * 2,
             ann.start.y + natural.cy + padding * 2
+        };
+    }
+    if (ann.type == ScreenshotToolbarCommand::ToolSpeechBubble && !HasExplicitRectExtentLocal(ann)) {
+        return {
+            ann.start.x,
+            ann.start.y,
+            ann.start.x + ScaleScreenshotSelectionMetricLocal(180),
+            ann.start.y + ScaleScreenshotSelectionMetricLocal(64)
         };
     }
     if (ann.type == ScreenshotToolbarCommand::ToolSerial && !HasExplicitRectExtentLocal(ann)) {
@@ -1186,4 +1200,115 @@ void DrawSquareHandlePixelsLocal(
     BYTE fillAlpha) {
     FillRectAlphaPixelsLocal(pixels, width, height, rc, fillColor, fillAlpha);
     StrokeRectPixelsLocal(pixels, width, height, rc, strokeColor, (std::max)(1, strokeWidth));
+}
+
+int MeasureAnnotationTextCaretColLocal(
+    const std::wstring& fontFamily,
+    int fontSize,
+    bool bold,
+    bool italic,
+    const std::wstring& lineText,
+    int relX) {
+    if (relX <= 0 || lineText.empty()) return 0;
+    zencrop::ScopedWindowDC screenDc(nullptr, GetDC(nullptr));
+    zencrop::ScopedDC memDc(screenDc ? CreateCompatibleDC(screenDc.get()) : nullptr);
+    if (!memDc) return 0;
+    zencrop::ScopedHFONT hFont(CreateFontW(
+        -fontSize, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
+        italic ? TRUE : FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, fontFamily.empty() ? L"Microsoft YaHei" : fontFamily.c_str()));
+    zencrop::ScopedSelectObject oldFont(memDc.get(), hFont.get());
+
+    int bestIdx = 0;
+    int bestDist = std::abs(relX);
+    for (size_t i = 1; i <= lineText.size(); ++i) {
+        const SIZE sz = MeasureSingleLineTextLocal(memDc.get(), lineText.substr(0, i), 18);
+        const int dist = std::abs(relX - static_cast<int>(sz.cx));
+        if (dist <= bestDist) {
+            bestDist = dist;
+            bestIdx = static_cast<int>(i);
+        }
+    }
+    return bestIdx;
+}
+
+int MeasureAnnotationTextPrefixWidthLocal(
+    const std::wstring& fontFamily,
+    int fontSize,
+    bool bold,
+    bool italic,
+    const std::wstring& prefixText,
+    int fallbackHeight) {
+    if (prefixText.empty()) return 0;
+    zencrop::ScopedWindowDC screenDc(nullptr, GetDC(nullptr));
+    zencrop::ScopedDC memDc(screenDc ? CreateCompatibleDC(screenDc.get()) : nullptr);
+    if (!memDc) return 0;
+    zencrop::ScopedHFONT hFont(CreateFontW(
+        -fontSize, 0, 0, 0, bold ? FW_BOLD : FW_NORMAL,
+        italic ? TRUE : FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+        DEFAULT_PITCH | FF_DONTCARE, fontFamily.empty() ? L"Microsoft YaHei" : fontFamily.c_str()));
+    zencrop::ScopedSelectObject oldFont(memDc.get(), hFont.get());
+    return static_cast<int>(MeasureSingleLineTextLocal(memDc.get(), prefixText, fallbackHeight).cx);
+}
+
+bool ScreenshotWithTopDownArgbDibSurface(
+    int width,
+    int height,
+    const std::function<bool(HDC memDc, DWORD* bits)>& fn) {
+    if (!fn || width <= 0 || height <= 0) return false;
+    zencrop::ScopedWindowDC screenDc(nullptr, GetDC(nullptr));
+    if (!screenDc) return false;
+    zencrop::ScopedDC memDc(CreateCompatibleDC(screenDc.get()));
+    if (!memDc) return false;
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    zencrop::ScopedHBITMAP dib(CreateDIBSection(screenDc.get(), &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
+    if (!dib || !bits) return false;
+    zencrop::ScopedSelectObject oldBmp(memDc.get(), dib.get());
+    return fn(memDc.get(), static_cast<DWORD*>(bits));
+}
+
+bool ScreenshotPresentTopDownArgbLayeredWindow(
+    HWND hwnd,
+    POINT ptDst,
+    SIZE szWnd,
+    BYTE opacityAlpha,
+    const std::function<bool(HDC memDc, DWORD* bits)>& fn) {
+    if (!hwnd || !IsWindow(hwnd) || !fn || szWnd.cx <= 0 || szWnd.cy <= 0) return false;
+    zencrop::ScopedWindowDC screenDc(nullptr, GetDC(nullptr));
+    if (!screenDc) return false;
+    zencrop::ScopedDC memDc(CreateCompatibleDC(screenDc.get()));
+    if (!memDc) return false;
+
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = szWnd.cx;
+    bmi.bmiHeader.biHeight = -szWnd.cy;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    zencrop::ScopedHBITMAP dib(CreateDIBSection(screenDc.get(), &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
+    if (!dib || !bits) return false;
+    zencrop::ScopedSelectObject oldBmp(memDc.get(), dib.get());
+    std::memset(bits, 0, static_cast<size_t>(szWnd.cx) * static_cast<size_t>(szWnd.cy) * sizeof(DWORD));
+
+    if (!fn(memDc.get(), static_cast<DWORD*>(bits))) return false;
+
+    SetWindowPos(hwnd, HWND_TOPMOST, ptDst.x, ptDst.y, szWnd.cx, szWnd.cy, SWP_NOACTIVATE);
+    POINT ptSrc = { 0, 0 };
+    BLENDFUNCTION blend = { AC_SRC_OVER, 0, opacityAlpha, AC_SRC_ALPHA };
+    return UpdateLayeredWindow(
+        hwnd, screenDc.get(), &ptDst, &szWnd, memDc.get(), &ptSrc, 0, &blend, ULW_ALPHA) != FALSE;
 }

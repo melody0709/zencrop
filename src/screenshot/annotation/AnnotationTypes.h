@@ -28,6 +28,8 @@ enum class AnnotationRole {
     Watermark,      // Independent live layer + QBrush tiling
     AutoMosaicRect, // EditItemRectAutoMosaic
     AutoMosaicPath, // EditItemPathAutoMosaic
+    Measure,        // Distance & angle ruler (Arrow-backed role)
+    SpeechBubble,   // Callout bubble with tail + text (Text-backed role)
 };
 
 // Undo/redo command types.

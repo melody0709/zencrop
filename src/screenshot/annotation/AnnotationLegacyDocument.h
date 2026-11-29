@@ -70,6 +70,8 @@ inline ScreenshotToolbarCommand ScreenshotAnnotationDocumentItemToolCommand(
     case AnnotationRole::Watermark: return ScreenshotToolbarCommand::ToolWatermark;
     case AnnotationRole::AutoMosaicRect:
     case AnnotationRole::AutoMosaicPath: return ScreenshotToolbarCommand::ToolAutoMosaic;
+    case AnnotationRole::Measure: return ScreenshotToolbarCommand::ToolMeasure;
+    case AnnotationRole::SpeechBubble: return ScreenshotToolbarCommand::ToolSpeechBubble;
     default: break;
     }
     const ScreenshotToolbarCommand fromType = AnnotationTypeToToolCommand(item.type());
@@ -108,13 +110,15 @@ inline bool ScreenshotAnnotationDocumentApplyStyleFromItem(
         tool == ScreenshotToolbarCommand::ToolHighLight) {
         state.toolGroupMemory.geometryTool = tool;
     } else if (tool == ScreenshotToolbarCommand::ToolPencil ||
-        tool == ScreenshotToolbarCommand::ToolMarker) {
+        tool == ScreenshotToolbarCommand::ToolMarker ||
+        tool == ScreenshotToolbarCommand::ToolMeasure) {
         state.toolGroupMemory.markerTool = tool;
     } else if (tool == ScreenshotToolbarCommand::ToolArrow ||
         tool == ScreenshotToolbarCommand::ToolBrokenLine ||
         tool == ScreenshotToolbarCommand::ToolMagnifier) {
         state.toolGroupMemory.arrowTool = tool;
     } else if (tool == ScreenshotToolbarCommand::ToolText ||
+        tool == ScreenshotToolbarCommand::ToolSpeechBubble ||
         tool == ScreenshotToolbarCommand::ToolWatermark) {
         state.toolGroupMemory.textTool = tool;
     } else if (tool == ScreenshotToolbarCommand::ToolMosaic ||
@@ -158,7 +162,8 @@ inline bool ScreenshotAnnotationDocumentApplyStyleFromItem(
         }
         state.effectStyle.geometryRoundedRadius =
             item.getInt(AnnotationProperty::RectRoundRadius, 0);
-    } else if (tool == ScreenshotToolbarCommand::ToolArrow) {
+    } else if (tool == ScreenshotToolbarCommand::ToolArrow ||
+        tool == ScreenshotToolbarCommand::ToolMeasure) {
         state.toolModes.lineStyle = item.getInt(AnnotationProperty::PenStyle, 0);
         const int arrowShape = item.getInt(AnnotationProperty::LineShape, 0);
         if (arrowShape >= 1 && arrowShape <= 8) {
@@ -241,7 +246,8 @@ inline bool ScreenshotAnnotationDocumentApplyStyleFromItem(
         if (penWidth > 0) {
             state.toolStyle.serialPenWidth = penWidth;
         }
-    } else if (tool == ScreenshotToolbarCommand::ToolText) {
+    } else if (tool == ScreenshotToolbarCommand::ToolText ||
+        tool == ScreenshotToolbarCommand::ToolSpeechBubble) {
         state.textStyle.bold = item.getBool(AnnotationProperty::TextBold, false);
         state.textStyle.italics = item.getBool(AnnotationProperty::TextItalics, false);
         state.textStyle.outline = item.getBool(AnnotationProperty::TextOutline, false);

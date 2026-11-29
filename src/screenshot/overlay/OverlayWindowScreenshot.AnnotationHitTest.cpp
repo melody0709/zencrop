@@ -103,7 +103,8 @@ bool OverlayWindow::UpdateCursorForSelectedScreenshotAnnotation(POINT pt) {
         ann, pt, ScreenshotEditorToolStyleOf(m_editorState).geometryPenWidth);
     handle = intent.handle;
     if (handle != ScreenshotAnnotationHandle::None) {
-        if (ann.type == ScreenshotToolbarCommand::ToolArrow &&
+        if ((ann.type == ScreenshotToolbarCommand::ToolArrow ||
+             ann.type == ScreenshotToolbarCommand::ToolMeasure) &&
             (handle == ScreenshotAnnotationHandle::StartPoint ||
                 handle == ScreenshotAnnotationHandle::EndPoint)) {
             SetCursor(LoadCursorW(nullptr, IDC_SIZEALL));

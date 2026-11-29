@@ -23,6 +23,7 @@ struct ScreenshotEditorToolStyle {
     bool usesCustomColor = false;
     int colorAlpha = 100;
     bool fillingEnabled = false;
+    bool syncToolColors = false;
 };
 
 // Dual-write geometry / path / arrow mode flags (Stage 2 S-B deepen).
@@ -119,12 +120,14 @@ struct ScreenshotEditorEffectStyle {
     int serialType = 0;
     int serialCounter = 1;
     bool autoMosaicSync = true;
+    bool autoMosaicWholeLine = false;
 };
 
 // Dual-write crop-session prefs (Stage 2 S-B OWN-68 / OWN-88).
 struct ScreenshotEditorCropPrefs {
     bool keepAspectRatio = false;
     double aspectRatio = 0.0;
+    bool showCropGuides = false;
 };
 
 // Dual-write hover-magnifier prefs (Stage 2 S-B OWN-68 / OWN-88).
@@ -1806,3 +1809,61 @@ inline int ScreenshotEditorAnnotationOriginalRoundedRadius(const ScreenshotEdito
 inline double ScreenshotEditorAnnotationOriginalAngle(const ScreenshotEditorState& state) { return state.annotationOriginalAngle; }
 inline double ScreenshotEditorAnnotationOriginalTextFontSize(const ScreenshotEditorState& state) { return state.annotationOriginalTextFontSize; }
 inline double ScreenshotEditorAnnotationRotateStartMouseAngle(const ScreenshotEditorState& state) { return state.annotationRotateStartMouseAngle; }
+
+inline bool ScreenshotEditorIsSyncToolColors(const ScreenshotEditorState& state) { return state.toolStyle.syncToolColors; }
+inline bool ScreenshotEditorIsAutoMosaicWholeLine(const ScreenshotEditorState& state) { return state.effectStyle.autoMosaicWholeLine; }
+inline bool ScreenshotEditorIsShowCropGuides(const ScreenshotEditorState& state) { return state.cropPrefs.showCropGuides; }
+
+// Phase 4: cycle sub-options/sub-modes of the currently active drawing tool (Tab shortcut).
+// Returns true if an option changed (caller should apply style/redraw/mark dirty).
+inline bool ScreenshotCycleActiveToolOption(ScreenshotEditorState& state)
+{
+    switch (state.activeTool) {
+    case ScreenshotToolbarCommand::ToolGeometry:
+    case ScreenshotToolbarCommand::ToolHighLight:
+        state.toolModes.geometryEllipse = !state.toolModes.geometryEllipse;
+        break;
+    case ScreenshotToolbarCommand::ToolMarker:
+        state.toolModes.markerPencilMode = !state.toolModes.markerPencilMode;
+        break;
+    case ScreenshotToolbarCommand::ToolPencil:
+        state.toolModes.lineStyle = (state.toolModes.lineStyle % 5) + 1;
+        break;
+    case ScreenshotToolbarCommand::ToolArrow:
+        state.toolModes.arrowShape = (state.toolModes.arrowShape % 8) + 1;
+        break;
+    case ScreenshotToolbarCommand::ToolBrokenLine:
+        state.toolModes.brokenLineMode = state.toolModes.brokenLineMode == 0 ? 1 : 0;
+        break;
+    case ScreenshotToolbarCommand::ToolMagnifier:
+        state.magnifierStyle.ellipse = !state.magnifierStyle.ellipse;
+        break;
+    case ScreenshotToolbarCommand::ToolMosaic:
+        state.toolModes.mosaicPencilMode = !state.toolModes.mosaicPencilMode;
+        break;
+    case ScreenshotToolbarCommand::ToolEraser:
+        state.toolModes.eraserPencilMode = !state.toolModes.eraserPencilMode;
+        break;
+    case ScreenshotToolbarCommand::ToolSerial:
+        state.effectStyle.serialType = (state.effectStyle.serialType + 1) % 5;
+        break;
+    case ScreenshotToolbarCommand::ToolText:
+    case ScreenshotToolbarCommand::ToolSpeechBubble:
+        state.textStyle.bold = !state.textStyle.bold;
+        break;
+    case ScreenshotToolbarCommand::ToolWatermark:
+        state.watermarkStyle.position = (state.watermarkStyle.position + 1) % 8;
+        break;
+    default:
+        return false;
+    }
+    state.toolSettingsDirty = true;
+    return true;
+}
+
+struct ScreenshotColorPickerSvCache {
+    std::vector<unsigned long> pixels;  // Packed 0xAARRGGBB (same underlying type as DWORD without windows.h)
+    int hue = -1;
+    int width = 0;
+    int height = 0;
+};

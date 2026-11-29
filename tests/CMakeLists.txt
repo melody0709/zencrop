@@ -257,7 +257,7 @@ if(NOT ZENCROP_OPENCV_FOUND)
     elseif(EXISTS "${ZENCROP_LOCAL_OPENCV_ROOT}/build/OpenCVConfig.cmake")
         list(PREPEND CMAKE_PREFIX_PATH "${ZENCROP_LOCAL_OPENCV_ROOT}/build")
     endif()
-    find_package(OpenCV QUIET COMPONENTS core geometry imgproc)
+    find_package(OpenCV QUIET COMPONENTS core geometry imgproc objdetect)
     if(OpenCV_FOUND)
         set(ZENCROP_OPENCV_FOUND TRUE)
         if(NOT ZENCROP_OPENCV_BIN_DIR)
@@ -289,6 +289,7 @@ if(ZENCROP_OPENCV_FOUND)
         target_compile_definitions(${name} PRIVATE
             UNICODE _UNICODE WINRT_LEAN_AND_MEAN
             ZENCROP_WITH_OPENCV_LAYOUT=1
+            ZENCROP_WITH_OPENCV_OBJDETECT=1
         )
         if(MSVC)
             target_compile_options(${name} PRIVATE /utf-8 /EHsc)
@@ -651,7 +652,7 @@ zencrop_add_simple_hermetic(test_dashboard_message_route_contract
 
 zencrop_add_simple_hermetic(test_screenshot_editor_state_contract
     SOURCES ${CMAKE_SOURCE_DIR}/tests/support/browser_companion_contracts.cpp
-    LIBS zencrop_build_flags zencrop_shot zencrop_platform gdiplus gdi32 user32 shcore
+    LIBS zencrop_build_flags zencrop_shot zencrop_translate zencrop_platform gdiplus gdi32 user32 shcore imm32
 )
 # This existing executable also exercises the GUI product's native-host path without a console obscuring the fixture.
 if(MSVC)

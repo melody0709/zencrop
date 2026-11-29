@@ -36,7 +36,8 @@ inline void ScreenshotAnnotationRenderSelectionOverlayLocal(
     const DWORD blue = PixelRgbLocal(51, 136, 255);
     const DWORD red = PixelRgbLocal(248, 72, 72);
 
-    if (ann.type == ScreenshotToolbarCommand::ToolText &&
+    if ((ann.type == ScreenshotToolbarCommand::ToolText ||
+         ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) &&
         (state.isSelected || state.isEditingText)) {
         const RECT rc = GetRectLikeAnnotationRectLocal(ann);
         const int stroke = ScaleScreenshotSelectionMetricLocal(1);
@@ -95,7 +96,11 @@ inline void ScreenshotAnnotationRenderSelectionOverlayLocal(
         ScreenshotAnnotationHandle::BottomRight, ScreenshotAnnotationHandle::Bottom,
         ScreenshotAnnotationHandle::BottomLeft, ScreenshotAnnotationHandle::Left };
 
-    if (ann.type == ScreenshotToolbarCommand::ToolArrow) {
+    if (ann.type == ScreenshotToolbarCommand::ToolMeasure) {
+        const int size = GetScreenshotAnnotationControlSizeLocal();
+        drawSquare(toLocal(ann.start), size);
+        drawSquare(toLocal(ann.end), size);
+    } else if (ann.type == ScreenshotToolbarCommand::ToolArrow) {
         const int size = GetScreenshotAnnotationControlSizeLocal();
         const int radius = GetScreenshotAnnotationControlRadiusLocal();
         const POINT start = toLocal(!ann.points.empty() ? ann.points.front() : ann.start);

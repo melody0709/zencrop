@@ -8,6 +8,7 @@
 #include "core/GdiHandles.h"
 #include "image/BitmapCodec.h"
 #include "AppMessages.h"
+#include "window/DisplayHdrCaptureBackend.h"
 #include <gdiplus.h>
 #include <knownfolders.h>
 #include <limits>
@@ -102,8 +103,16 @@ HBITMAP CaptureScreenRect(const RECT& rect, bool includeCursor) {
     {
         zencrop::ScopedSelectObject old(hMem.get(), hBitmap.get());
         copied = BitBlt(hMem.get(), 0, 0, width, height, hScreen.get(), rect.left, rect.top, SRCCOPY | CAPTUREBLT);
-        if (copied && includeCursor) {
-            DrawCursorIfNeeded(hMem.get(), rect);
+        if (copied) {
+            const bool hdrApplied = zencrop::capture::ApplyHdrCaptureRegionsOverBgraSurface(
+                rect, static_cast<DWORD*>(bits), width, height);
+            if (includeCursor) {
+                DrawCursorIfNeeded(hMem.get(), rect);
+            }
+            if (hdrApplied) {
+                zencrop::capture::EnsureOpaqueBgraAlpha(
+                    std::span<DWORD>(static_cast<DWORD*>(bits), static_cast<size_t>(width) * static_cast<size_t>(height)));
+            }
         }
     }
 

@@ -100,7 +100,8 @@ ScreenshotToolbarSliderMutationResult ScreenshotApplyToolbarSliderMutation(
     } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMarker) ||
         ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolHighLight)) {
         state.toolStyle.markerPenWidth = valueFromTrack(1, 32);
-    } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolArrow)) {
+    } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolArrow) ||
+        ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMeasure)) {
         state.toolStyle.arrowPenWidth = valueFromTrack(1, 32);
     } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMagnifier)) {
         state.toolStyle.magnifierPenWidth = valueFromTrack(1, 32);
@@ -286,7 +287,8 @@ ScreenshotToolbarConfigMutationResult ScreenshotApplyToolbarNonTextConfigMutatio
             ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolHighLight)) {
             const int current = ScreenshotEditorToolStyleOf(state).markerPenWidth;
             state.toolStyle.markerPenWidth = current >= 32 ? 4 : current + 2;
-        } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolArrow)) {
+        } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolArrow) ||
+            ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMeasure)) {
             const int current = ScreenshotEditorToolStyleOf(state).arrowPenWidth;
             state.toolStyle.arrowPenWidth = current >= 32 ? 4 : current + 2;
         } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMagnifier)) {
@@ -311,7 +313,10 @@ ScreenshotToolbarConfigMutationResult ScreenshotApplyToolbarNonTextConfigMutatio
         command == ScreenshotToolbarCommand::ConfigToggleMagnifierEraseMark ||
         command == ScreenshotToolbarCommand::ConfigToggleMagnifierAntiAlias ||
         command == ScreenshotToolbarCommand::ConfigToggleMagnifierShadow ||
-        command == ScreenshotToolbarCommand::ConfigToggleAutoMosaicSync) {
+        command == ScreenshotToolbarCommand::ConfigToggleAutoMosaicSync ||
+        command == ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine ||
+        command == ScreenshotToolbarCommand::ConfigToggleSyncToolColors) {
+        int activeStyleApplyCount = 1;
         if (command == ScreenshotToolbarCommand::ConfigToggleHighLightStroke) {
             state.highLightStyle.stroke = !ScreenshotEditorIsHighLightStroke(state);
         } else if (command == ScreenshotToolbarCommand::ConfigToggleBrokenLineArrow) {
@@ -322,11 +327,27 @@ ScreenshotToolbarConfigMutationResult ScreenshotApplyToolbarNonTextConfigMutatio
             state.magnifierStyle.antiAlias = !ScreenshotEditorMagnifierStyleOf(state).antiAlias;
         } else if (command == ScreenshotToolbarCommand::ConfigToggleMagnifierShadow) {
             state.magnifierStyle.shadow = !ScreenshotEditorMagnifierStyleOf(state).shadow;
+        } else if (command == ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine) {
+            state.effectStyle.autoMosaicWholeLine = !state.effectStyle.autoMosaicWholeLine;
+            activeStyleApplyCount = 0;
+        } else if (command == ScreenshotToolbarCommand::ConfigToggleSyncToolColors) {
+            state.toolStyle.syncToolColors = !state.toolStyle.syncToolColors;
+            if (state.toolStyle.syncToolColors) {
+                int syncedIdx = state.colorIndices.colorIndex;
+                if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolGeometry)) {
+                    syncedIdx = state.colorIndices.geometryColorIndex;
+                } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMarker)) {
+                    syncedIdx = state.colorIndices.markerColorIndex;
+                }
+                state.colorIndices.colorIndex = syncedIdx;
+                state.colorIndices.geometryColorIndex = syncedIdx;
+                state.colorIndices.markerColorIndex = syncedIdx;
+            }
         } else {
             state.effectStyle.autoMosaicSync = !ScreenshotEditorIsAutoMosaicSync(state);
         }
         ScreenshotEditorCloseAllToolbarPanels(state);
-        return ScreenshotToolbarHandledNonTextConfigMutation(state, 1, true);
+        return ScreenshotToolbarHandledNonTextConfigMutation(state, activeStyleApplyCount, true);
     }
 
     if (command == ScreenshotToolbarCommand::ConfigGeometryRectangle ||
@@ -354,20 +375,24 @@ ScreenshotAnnotation* ScreenshotToolbarActiveTextDraft(
 {
     if (!ScreenshotEditorIsEditingText(state)) return nullptr;
     const auto& editingId = ScreenshotEditorTextEditingId(state);
+    auto isTextualType = [](ScreenshotToolbarCommand type) {
+        return type == ScreenshotToolbarCommand::ToolText ||
+            type == ScreenshotToolbarCommand::ToolSpeechBubble;
+    };
     if (AnnotationEditSessionHasDraft(editSession) &&
         AnnotationEditSessionDraft(editSession).id == editingId) {
-        return AnnotationEditSessionDraft(editSession).type == ScreenshotToolbarCommand::ToolText
+        return isTextualType(AnnotationEditSessionDraft(editSession).type)
             ? &AnnotationEditSessionDraft(editSession) : nullptr;
     }
     ScreenshotAnnotation annotation;
     if (!ScreenshotAnnotationDocumentTryLegacyById(document, editingId, annotation) ||
-        annotation.type != ScreenshotToolbarCommand::ToolText) return nullptr;
+        !isTextualType(annotation.type)) return nullptr;
     if (!AnnotationEditSessionHasDraft(editSession)) AnnotationEditSessionSetDraft(editSession, annotation);
     // A different active transaction cannot be replaced here.  In that case the persistent
     // style still changes, but this command must never write another annotation's draft.
     if (!AnnotationEditSessionHasDraft(editSession) ||
         AnnotationEditSessionDraft(editSession).id != editingId ||
-        AnnotationEditSessionDraft(editSession).type != ScreenshotToolbarCommand::ToolText) {
+        !isTextualType(AnnotationEditSessionDraft(editSession).type)) {
         return nullptr;
     }
     return &AnnotationEditSessionDraft(editSession);

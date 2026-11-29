@@ -1,7 +1,13 @@
 #pragma once
 #include <windows.h>
+#include <memory>
 #include <vector>
 #include <mutex>
+
+namespace zencrop::capture {
+struct HdrDeviceSessionCache;
+void DestroyHdrDeviceSessionCache(HdrDeviceSessionCache* ptr) noexcept;
+}
 
 // ScreenshotOverlayRuntime
 //
@@ -73,6 +79,7 @@ public:
     const unsigned int* FrozenPixelData() const;
 
     size_t FrozenPixelCount() const;
+    void ClearFrozenFrame();
 
 private:
     // Animation state (read from the main UI thread only).
@@ -89,4 +96,8 @@ private:
     // refresh fires while a render is in flight.
     std::vector<unsigned int> m_frozenPixels;
     mutable std::mutex m_frozenMutex;
+    std::unique_ptr<zencrop::capture::HdrDeviceSessionCache,
+        void (*)(zencrop::capture::HdrDeviceSessionCache*)> m_hdrSessionCache{
+        nullptr, &zencrop::capture::DestroyHdrDeviceSessionCache
+    };
 };

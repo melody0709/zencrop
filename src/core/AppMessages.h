@@ -29,6 +29,15 @@ inline constexpr UINT WM_APP_REREGISTER_HOTKEYS              = WM_APP + 9;
 // I18N: 应用语言已变化（预览、Apply、回滚都会触发）。接收方各自刷新文案。
 // 发送入口是 app::BroadcastLanguageChanged()（core/LanguageBroadcast.h）。
 inline constexpr UINT WM_APP_LANGUAGE_CHANGED                = WM_APP + 10;
+inline constexpr UINT WM_APP_CLOSE_OCR_PROGRESS              = WM_APP + 12;
+inline constexpr UINT WM_APP_PIN_INPLACE_OCR_READY           = WM_APP + 13;
+inline constexpr UINT WM_APP_PIN_FILE_LOADED                 = WM_APP + 14;
+inline constexpr UINT WM_APP_CLIPBOARD_PIN_FILE_LOADED       = WM_APP + 15;
+inline constexpr UINT WM_APP_TABLE_LATEX_DONE                = WM_APP + 16;
+inline constexpr UINT WM_APP_OVERLAY_INPLACE_OCR_READY       = WM_APP + 17;
+inline constexpr UINT WM_APP_OVERLAY_QR_READY                = WM_APP + 18;
+inline constexpr UINT WM_APP_OVERLAY_AUTOMOSAIC_READY        = WM_APP + 19;
+inline constexpr UINT WM_APP_PIN_RECOVER_LAYERED             = WM_APP + 20;
 inline constexpr UINT WM_APP_SETTINGS_SHEET_SHOW_WINDOW      = WM_APP + 101;
 inline constexpr UINT WM_APP_SETTINGS_SHEET_INIT_LAYOUT      = WM_APP + 102;
 
@@ -56,3 +65,4 @@ uint64_t ShowAppOcrProgress(
     const std::wstring& imagePath = L"",
     bool allowProgressUi = true);
 void CloseAppOcrProgress(uint64_t progressId);
+void ShowAppCopyToast(const std::wstring& text);

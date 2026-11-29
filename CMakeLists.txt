@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.4.0)
+project(ZenCrop VERSION 3.5.0)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -196,6 +196,8 @@ add_library(zencrop_platform STATIC
     src/window/ThumbnailWindow.h src/window/ThumbnailWindow.cpp
     src/window/ViewportWindow.h src/window/ViewportWindow.cpp
     src/window/AlwaysOnTop.h src/window/AlwaysOnTop.cpp
+    src/window/WindowCapturePrivacy.h src/window/WindowCapturePrivacy.cpp
+    src/window/DisplayHdrCaptureBackend.h src/window/DisplayHdrCaptureBackend.cpp
     src/net/Network.cpp
     src/net/WinHttpFileDownloader.h src/net/WinHttpFileDownloader.cpp
     src/net/TcpHelper.h src/net/TcpHelper.cpp
@@ -225,11 +227,20 @@ target_link_libraries(zencrop_platform PUBLIC
     uiautomationcore
     dwmapi
     comctl32
+    d3d11
+    dxgi
+    windowsapp
 )
 
 # ── L2 OCR Domain static library ───────────────────────────────────────────
 add_library(zencrop_ocr STATIC
     src/ocr/OcrUtils.h src/ocr/OcrUtils.cpp
+    src/ocr/OcrTextGeometry.h src/ocr/OcrTextGeometry.cpp
+    src/ocr/IVisionOcrPort.h
+    src/ocr/QrCodeDetector.h src/ocr/QrCodeDetector.cpp
+    src/ocr/AutoRedactDetector.h src/ocr/AutoRedactDetector.cpp
+    src/ocr/ScreenshotTableLatexService.h src/ocr/ScreenshotTableLatexService.cpp
+    src/ocr/TableLatexPreviewWindow.h src/ocr/TableLatexPreviewWindow.cpp
     src/ocr/BitmapUtils.h src/ocr/BitmapUtils.cpp
     src/ocr/OcrTableUtils.h src/ocr/OcrTableUtils.cpp
     src/ocr/LocalRaster.h src/ocr/LocalRaster.cpp
@@ -308,7 +319,12 @@ add_library(zencrop_shot STATIC
     src/screenshot/ScreenshotTypes.h
     src/screenshot/ScreenshotUtils.h src/screenshot/ScreenshotUtils.cpp
     src/screenshot/ScreenshotEditorWindow.h src/screenshot/ScreenshotEditorWindow.cpp
+    src/screenshot/PinnedImageState.h src/screenshot/PinnedImageState.cpp
+    src/screenshot/PinnedImageMenu.h src/screenshot/PinnedImageMenu.cpp
+    src/screenshot/AnnotationEditController.h src/screenshot/AnnotationEditController.cpp
+    src/screenshot/PinnedAnnotationToolbarWindow.h src/screenshot/PinnedAnnotationToolbarWindow.cpp
     src/screenshot/PinnedImageWindow.h src/screenshot/PinnedImageWindow.cpp
+    src/screenshot/InPlaceOcrOverlay.h src/screenshot/InPlaceOcrOverlay.cpp
     src/screenshot/ScreenshotSession.h src/screenshot/ScreenshotSession.cpp
     src/screenshot/longshot/LongShotTypes.h
     src/screenshot/longshot/LongShotScrollInjector.h src/screenshot/longshot/LongShotScrollInjector.cpp
@@ -326,6 +342,7 @@ add_library(zencrop_shot STATIC
     src/screenshot/ScreenshotOverlayRuntime.h src/screenshot/ScreenshotOverlayRuntime.cpp
     src/screenshot/ScreenshotColorFormat.h src/screenshot/ScreenshotColorFormat.cpp
     src/screenshot/ScreenshotKeyboardShortcuts.h
+    src/screenshot/ScreenshotShortcutHints.h src/screenshot/ScreenshotShortcutHints.cpp
     src/screenshot/editor/ScreenshotToolbarPanelState.cpp
     src/screenshot/editor/ScreenshotToolbarSliderMutation.h src/screenshot/editor/ScreenshotToolbarSliderMutation.cpp
     src/screenshot/editor/ScreenshotToolbarColorMutation.h src/screenshot/editor/ScreenshotToolbarColorMutation.cpp
@@ -335,9 +352,11 @@ add_library(zencrop_shot STATIC
     src/screenshot/overlay/OverlayWindowScreenshot.AnnotationHitTest.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.Surface.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.Export.cpp
+    src/screenshot/overlay/OverlayAnnotationCompositeSurface.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.AnnotationRender.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.Settings.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.ToolbarInteraction.cpp
+    src/screenshot/overlay/WatermarkContentDialog.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.ToolbarRender.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.AnnotationEdit.cpp
     src/screenshot/overlay/OverlayWindowScreenshot.ColorPickerDialog.cpp
@@ -399,6 +418,8 @@ add_library(zencrop_translate STATIC
     src/translation/OpenAICompatibleTranslationEngine.h src/translation/OpenAICompatibleTranslationEngine.cpp
     src/translation/MachineTranslationEngine.h src/translation/MachineTranslationEngine.cpp
     src/translation/TranslationEngineFactory.h src/translation/TranslationEngineFactory.cpp
+    src/translation/TranslationReasoningWire.h
+    src/translation/VisionOcrPortAdapter.h src/translation/VisionOcrPortAdapter.cpp
     src/translation/TranslationSettingsPage.h src/translation/TranslationSettingsPage.cpp
     src/translation/TranslationProviderSettingsPage.h src/translation/TranslationProviderSettingsPage.cpp
     src/translation/TranslationPromptSettingsPage.h src/translation/TranslationPromptSettingsPage.cpp
@@ -603,19 +624,36 @@ if(ZENCROP_ENABLE_OPENCV_DBPOST)
     find_package(OpenCV QUIET COMPONENTS core geometry imgproc)
     if(OpenCV_FOUND)
         set(ZENCROP_OPENCV_FOUND TRUE)
+        set(ZENCROP_OPENCV_BASE_INCLUDE_DIRS ${OpenCV_INCLUDE_DIRS})
+        set(ZENCROP_OPENCV_BASE_LIBS ${OpenCV_LIBS})
+        set(ZENCROP_OPENCV_BASE_VERSION "${OpenCV_VERSION}")
         target_compile_definitions(zencrop_ocr PUBLIC
             ZENCROP_WITH_OPENCV_DBPOST=1
             ZENCROP_WITH_OPENCV_LAYOUT=1
         )
-        target_include_directories(zencrop_ocr PUBLIC ${OpenCV_INCLUDE_DIRS})
-        target_link_libraries(zencrop_ocr PUBLIC ${OpenCV_LIBS})
+        target_include_directories(zencrop_ocr PUBLIC ${ZENCROP_OPENCV_BASE_INCLUDE_DIRS})
+        target_link_libraries(zencrop_ocr PUBLIC ${ZENCROP_OPENCV_BASE_LIBS})
         target_compile_definitions(ZenCrop PRIVATE
             ZENCROP_WITH_OPENCV_DBPOST=1
             ZENCROP_WITH_OPENCV_LAYOUT=1
         )
-        target_include_directories(ZenCrop PRIVATE ${OpenCV_INCLUDE_DIRS})
-        target_link_libraries(ZenCrop PRIVATE ${OpenCV_LIBS})
-        message(STATUS "PP-OCRv6 OpenCV DBPostProcess enabled: ${OpenCV_VERSION}")
+        target_include_directories(ZenCrop PRIVATE ${ZENCROP_OPENCV_BASE_INCLUDE_DIRS})
+        target_link_libraries(ZenCrop PRIVATE ${ZENCROP_OPENCV_BASE_LIBS})
+        message(STATUS "PP-OCRv6 OpenCV DBPostProcess enabled: ${ZENCROP_OPENCV_BASE_VERSION}")
+
+        # Optional QR object detection support; keep DBPost/Layout active even if
+        # an OpenCV package lacks the objdetect module.
+        find_package(OpenCV QUIET COMPONENTS objdetect)
+        if(OpenCV_FOUND)
+            target_compile_definitions(zencrop_ocr PUBLIC ZENCROP_WITH_OPENCV_OBJDETECT=1)
+            target_include_directories(zencrop_ocr PUBLIC ${OpenCV_INCLUDE_DIRS})
+            target_link_libraries(zencrop_ocr PUBLIC ${OpenCV_LIBS})
+            target_compile_definitions(ZenCrop PRIVATE ZENCROP_WITH_OPENCV_OBJDETECT=1)
+            target_include_directories(ZenCrop PRIVATE ${OpenCV_INCLUDE_DIRS})
+            target_link_libraries(ZenCrop PRIVATE ${OpenCV_LIBS})
+        else()
+            message(STATUS "OpenCV objdetect component not found; QR detection disabled")
+        endif()
 
         set(ZENCROP_OPENCV_BIN_DIR "")
         foreach(_opencv_vc vc18 vc17 vc16 vc15 vc14)
@@ -629,6 +667,7 @@ if(ZENCROP_ENABLE_OPENCV_DBPOST)
                 "${ZENCROP_OPENCV_BIN_DIR}/opencv_core*.dll"
                 "${ZENCROP_OPENCV_BIN_DIR}/opencv_geometry*.dll"
                 "${ZENCROP_OPENCV_BIN_DIR}/opencv_imgproc*.dll"
+                "${ZENCROP_OPENCV_BIN_DIR}/opencv_objdetect*.dll"
             )
             list(FILTER ZENCROP_OPENCV_RUNTIME_DLLS EXCLUDE REGEX "d\\.dll$")
         endif()

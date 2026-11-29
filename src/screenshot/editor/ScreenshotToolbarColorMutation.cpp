@@ -131,7 +131,11 @@ ScreenshotToolbarColorMutationResult ScreenshotApplyToolbarPresetColor(
     const COLORREF color = ScreenshotPresetColorLocal(index);
     if (!ScreenshotSetToolbarColorTarget(state, color, false, 0)) {
         state.toolStyle.usesCustomColor = false;
-        if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolGeometry)) {
+        if (state.toolStyle.syncToolColors) {
+            state.colorIndices.colorIndex = index;
+            state.colorIndices.geometryColorIndex = index;
+            state.colorIndices.markerColorIndex = index;
+        } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolGeometry)) {
             state.colorIndices.geometryColorIndex = index;
         } else if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMarker)) {
             state.colorIndices.markerColorIndex = index;

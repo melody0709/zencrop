@@ -1,9 +1,17 @@
 #include "ocr/engine/PaddleDocRecognitionImage.h"
+#include "ocr/QrCodeDetector.h"
+#include "ocr/AutoRedactDetector.h"
+
+#include <opencv2/imgproc.hpp>
+#if defined(ZENCROP_WITH_OPENCV_OBJDETECT)
+#include <opencv2/objdetect.hpp>
+#endif
 
 #include <array>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
+#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -248,6 +256,63 @@ void TestLegacyPad8AbIsExplicit() {
     DeleteObject(source);
 }
 
+void TestQrCodeDetectorAndCancel() {
+#if defined(ZENCROP_WITH_OPENCV_OBJDETECT)
+    auto encoder = cv::QRCodeEncoder::create();
+    cv::Mat qrSmall;
+    encoder->encode("https://example.com/zencrop", qrSmall);
+    Expect(!qrSmall.empty(), "QRCodeEncoder produced QR matrix");
+
+    cv::Mat qrScaled;
+    cv::resize(qrSmall, qrScaled, cv::Size(160, 160), 0.0, 0.0, cv::INTER_NEAREST);
+    cv::Mat qrBordered;
+    cv::copyMakeBorder(qrScaled, qrBordered, 24, 24, 24, 24, cv::BORDER_CONSTANT, cv::Scalar(255));
+    cv::Mat qrBgra;
+    cv::cvtColor(qrBordered, qrBgra, cv::COLOR_GRAY2BGRA);
+
+    const std::vector<DWORD> pixels(
+        reinterpret_cast<const DWORD*>(qrBgra.data),
+        reinterpret_cast<const DWORD*>(qrBgra.data) + (static_cast<size_t>(qrBgra.cols) * qrBgra.rows));
+
+    const QrDetectionResult detected = DetectQrCodeFromBgraPixels(
+        pixels.data(), qrBgra.cols, qrBgra.rows);
+    Expect(detected.found && detected.text == L"https://example.com/zencrop" && detected.isSafeHttpUrl,
+        "DetectQrCodeFromBgraPixels decodes synthetic QR payload and marks safe https URL");
+    Expect(detected.bounds.right > detected.bounds.left && detected.bounds.bottom > detected.bounds.top,
+        "DetectQrCodeFromBgraPixels returns non-empty bounding box");
+
+    std::stop_source stopSrc;
+    stopSrc.request_stop();
+    const QrDetectionResult canceled = DetectQrCodeFromBgraPixels(
+        pixels.data(), qrBgra.cols, qrBgra.rows, stopSrc.get_token());
+    Expect(!canceled.found, "DetectQrCodeFromBgraPixels aborts cleanly when stop requested");
+#endif
+}
+
+void TestDetectVisualRedactRegions() {
+    cv::Mat img(120, 220, CV_8UC4, cv::Scalar(248, 248, 248, 255));
+    // Synthetic square-ish avatar block with internal facial contrast + border.
+    cv::rectangle(img, cv::Rect(24, 24, 52, 52), cv::Scalar(60, 110, 200, 255), cv::FILLED);
+    cv::circle(img, cv::Point(42, 44), 6, cv::Scalar(30, 30, 40, 255), cv::FILLED);
+    cv::circle(img, cv::Point(58, 44), 6, cv::Scalar(30, 30, 40, 255), cv::FILLED);
+    cv::rectangle(img, cv::Rect(24, 24, 52, 52), cv::Scalar(35, 70, 140, 255), 2);
+
+    const std::vector<DWORD> pixels(
+        reinterpret_cast<const DWORD*>(img.data),
+        reinterpret_cast<const DWORD*>(img.data) + (static_cast<size_t>(img.cols) * img.rows));
+    const auto regions = DetectVisualRedactRegions(pixels.data(), img.cols, img.rows);
+    Expect(!regions.empty(), "DetectVisualRedactRegions detects high-contrast avatar/bubble block");
+    bool hitAvatar = false;
+    for (const auto& r : regions) {
+        if (r.bounds.left <= 30 && r.bounds.right >= 70 &&
+            r.bounds.top <= 30 && r.bounds.bottom >= 70) {
+            hitAvatar = true;
+            break;
+        }
+    }
+    Expect(hitAvatar, "DetectVisualRedactRegions encloses synthetic avatar block");
+}
+
 } // namespace
 
 int main() {
@@ -256,6 +321,8 @@ int main() {
     TestFormulaMargin();
     TestWhiteCanvasCompositionUsesSourceCropsOnly();
     TestLegacyPad8AbIsExplicit();
+    TestQrCodeDetectorAndCancel();
+    TestDetectVisualRedactRegions();
     std::cout << "Paddle Doc recognition image contract passed.\n";
     return 0;
 }

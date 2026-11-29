@@ -58,6 +58,14 @@ struct ScreenshotSettings {
     ScreenshotFormat format = ScreenshotFormat::Png;
     int jpegQuality = 95;
     bool includeCursor = false;
+    int doubleClickAction = 1; // 0=None, 1=ConfirmCopy, 2=ConfirmPin, 3=ConfirmOcr
+    int captureDelayMs = 0;    // 0, 3000, 5000 (clamped 0..30000 on load)
+    bool excludePinsDuringCapture = false;
+    int pinDoubleClickAction = 0; // 0=Close, 1=EditAnnotations, 2=ResetZoom100
+    int pinMiddleClickAction = 0; // 0=ToggleThumbnail, 1=Close, 2=EditAnnotations
+    bool pinKeepEditableAnnotations = true;
+    bool screenshotSyncToolColors = false;
+    bool screenshotShowCropGuides = false;
     std::wstring quickSaveDir;
     std::wstring fileNameTemplate = L"ZenCrop_{yyyyMMdd}_{HHmmss}_{fff}";
     bool warnAlphaLossForJpegBmp = true;
@@ -192,6 +200,11 @@ struct HotkeySettings {
     HotkeyConfig ocr;
     HotkeyConfig ocrAlt;
     HotkeyConfig selectionTranslate;
+    HotkeyConfig screenshotFocusedWindow;
+    HotkeyConfig screenshotFullscreen;
+    HotkeyConfig screenshotDelay;
+    HotkeyConfig pinClipboard;
+    HotkeyConfig toggleAllPinsClickThrough;
 
     bool operator==(const HotkeySettings&) const = default;
 };

@@ -12,6 +12,9 @@
 #include "LlamaServerManager.h"
 #include "OcrEngine_PaddleOCR_Local.h"
 #include "OcrEngine_PaddleOCR_Doc.h"
+#include "ocr/ScreenshotTableLatexService.h"
+#include "ocr/TableLatexPreviewWindow.h"
+#include "translation/TranslationEngineFactory.h"
 #include "OcrResultWindow.h"
 #include "Version.generated.h"
 #include "OcrProgressWindow.h"
@@ -55,6 +58,9 @@
 #define ID_TRAY_RELEASE 1003
 #define ID_TRAY_AOT_SETTINGS 1004
 #define ID_TRAY_OCR_DASHBOARD 1007
+#define ID_TRAY_PIN_CLIPBOARD 1008
+#define ID_TRAY_RESTORE_CLICK_THROUGH_PINS 1009
+#define ID_TRAY_CLOSE_ALL_PINS 1010
 
 #define ZENCROP_RELEASE_URL L"https://github.com/melody0709/zencrop/releases"
 #define ZENCROP_MUTEX_NAME L"Global\\ZenCrop"
@@ -70,6 +76,7 @@ std::vector<std::shared_ptr<ReparentWindow>> g_reparents;
 std::vector<std::shared_ptr<ThumbnailWindow>> g_thumbnails;
 std::vector<std::shared_ptr<ViewportWindow>> g_viewports;
 std::vector<std::shared_ptr<OcrResultWindow>> g_ocrResults;
+std::vector<std::shared_ptr<TableLatexPreviewWindow>> g_tableLatexWindows;
 std::shared_ptr<OverlayWindow> g_overlay;
 std::unique_ptr<selection::SelectionTranslationController>
     g_selectionTranslation;
@@ -84,6 +91,7 @@ void SetAppMainHwnd(HWND hwnd) {
 
 static void ConfigureOcrEngineServices() {
     OcrEngineFactory::ConfigurePaddleVlServer(&LlamaServerManager::Instance());
+    ScreenshotTableLatexService::ConfigureVisionOcrPort(translation::CreateTranslationVisionOcrPort());
 }
 
 // 全局 OCR progressId 生成器（P1.2 修复：单一 id 空间，避免浮层和 Dashboard 各自计数撞车）
@@ -124,6 +132,12 @@ void CloseAppOcrProgress(uint64_t progressId)
     if (OcrDashboardWindow::IsOpen()) {
         OcrDashboardWindow::HideExternalOcrProgress(progressId);
     }
+}
+
+void ShowAppCopyToast(const std::wstring& text)
+{
+    if (text.empty()) return;
+    OcrCopyToastWindow::Instance().ShowWithText(text);
 }
 
 std::wstring GetArgValue(const std::vector<std::wstring>& args, const std::wstring& name) {
@@ -480,7 +494,7 @@ bool RegisterOneHotkey(HWND hwnd, int id, const HotkeyConfig& hotkey) {
 }
 
 void UnregisterAppHotkeys(HWND hwnd) {
-    for (int id = 1; id <= 9; id++) {
+    for (int id = 1; id <= 14; id++) {
         UnregisterHotKey(hwnd, id);
     }
 }
@@ -500,6 +514,11 @@ void RegisterAppHotkeys(HWND hwnd) {
         g_selectionTranslation->NotifyHotkeyRegistrationFailed(
             g_hotkeys.selectionTranslate);
     }
+    RegisterOneHotkey(hwnd, 10, g_hotkeys.screenshotFocusedWindow);
+    RegisterOneHotkey(hwnd, 11, g_hotkeys.screenshotFullscreen);
+    RegisterOneHotkey(hwnd, 12, g_hotkeys.screenshotDelay);
+    RegisterOneHotkey(hwnd, 13, g_hotkeys.pinClipboard);
+    RegisterOneHotkey(hwnd, 14, g_hotkeys.toggleAllPinsClickThrough);
 }
 
 static void StartAltOcrCrop() {
@@ -600,13 +619,29 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         } else if (wParam == 5) {
             StartCrop(CropMode::Viewport);
         } else if (wParam == 6) {
-            ScreenshotSession::Instance().StartInteractive();
+            const int delayMs = LoadScreenshotSettings().captureDelayMs;
+            if (delayMs > 0) {
+                ScreenshotSession::Instance().StartDelayed(delayMs);
+            } else {
+                ScreenshotSession::Instance().StartInteractive();
+            }
         } else if (wParam == 7) {
             StartCrop(CropMode::Ocr);
         } else if (wParam == 8) {
             StartAltOcrCrop();
         } else if (wParam == 9 && g_selectionTranslation) {
             g_selectionTranslation->Start(g_hotkeys.selectionTranslate);
+        } else if (wParam == 10) {
+            ScreenshotSession::Instance().CaptureFocusedWindowDirect();
+        } else if (wParam == 11) {
+            ScreenshotSession::Instance().CaptureFullscreenDirect();
+        } else if (wParam == 12) {
+            const int delayMs = LoadScreenshotSettings().captureDelayMs;
+            ScreenshotSession::Instance().StartDelayed(delayMs > 0 ? delayMs : 3000);
+        } else if (wParam == 13) {
+            ScreenshotSession::Instance().PinFromClipboard();
+        } else if (wParam == 14) {
+            ScreenshotSession::Instance().ToggleAllPinsClickThrough();
         }
         return 0;
     }
@@ -618,7 +653,14 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             HMENU hMenu = CreatePopupMenu();
             UINT titlebarFlag = g_showTitlebar ? MF_CHECKED : MF_UNCHECKED;
             AppendMenuW(hMenu, MF_STRING | titlebarFlag, ID_TRAY_TITLEBAR, S::MenuShowTitlebar());
-            AppendMenuW(hMenu, MF_STRING, ID_TRAY_OCR_DASHBOARD, S::IsChinese() ? L"OCR 工作台" : L"OCR Dashboard");
+            AppendMenuW(hMenu, MF_STRING, ID_TRAY_OCR_DASHBOARD, S::IsChinese() ? L"OCR \u5DE5\u4F5C\u53F0" : L"OCR Dashboard");
+            AppendMenuW(hMenu, MF_STRING, ID_TRAY_PIN_CLIPBOARD, S::IsChinese() ? L"\u8D34\u5165\u526A\u8D34\u677F" : L"Pin Clipboard");
+            AppendMenuW(hMenu, MF_STRING | (ScreenshotSession::Instance().HasAnyClickThroughPins() ? 0 : MF_GRAYED),
+                ID_TRAY_RESTORE_CLICK_THROUGH_PINS,
+                S::IsChinese() ? L"\u6062\u590D\u6240\u6709\u7A7F\u900F\u8D34\u56FE\u4EA4\u4E92" : L"Restore Click-Through Pins");
+            AppendMenuW(hMenu, MF_STRING | (ScreenshotSession::Instance().HasAnyPins() ? 0 : MF_GRAYED),
+                ID_TRAY_CLOSE_ALL_PINS,
+                S::IsChinese() ? L"\u5173\u95ED\u5168\u90E8\u8D34\u56FE" : L"Close All Pins");
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_AOT_SETTINGS, S::MenuSettings());
             AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_RELEASE, S::MenuOpenRelease());
@@ -656,6 +698,12 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             ShellExecuteW(nullptr, L"open", ZENCROP_RELEASE_URL, nullptr, nullptr, SW_SHOWNORMAL);
         } else if (LOWORD(wParam) == ID_TRAY_OCR_DASHBOARD) {
             OcrDashboardWindow::ShowInstance();
+        } else if (LOWORD(wParam) == ID_TRAY_PIN_CLIPBOARD) {
+            ScreenshotSession::Instance().PinFromClipboard();
+        } else if (LOWORD(wParam) == ID_TRAY_RESTORE_CLICK_THROUGH_PINS) {
+            ScreenshotSession::Instance().RestoreAllClickThroughPins();
+        } else if (LOWORD(wParam) == ID_TRAY_CLOSE_ALL_PINS) {
+            ScreenshotSession::Instance().CloseAllPins();
         } else if (LOWORD(wParam) == ID_TRAY_AOT_SETTINGS) {
             ShowSettingsDialog(hwnd);
             AlwaysOnTopManager::Instance().UpdateSettings();
@@ -783,6 +831,81 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             reinterpret_cast<translation::TranslationResult*>(lParam));
         return 0;
     }
+    case WM_APP_CLOSE_OCR_PROGRESS: {
+        CloseAppOcrProgress(static_cast<uint64_t>(wParam));
+        return 0;
+    }
+    case WM_APP_TABLE_LATEX_DONE: {
+        CloseAppOcrProgress(static_cast<uint64_t>(wParam));
+        std::unique_ptr<ocr::VisionOcrCompletionPayload> payload(
+            reinterpret_cast<ocr::VisionOcrCompletionPayload*>(lParam));
+        if (!payload) return 0;
+
+        g_tableLatexWindows.erase(
+            std::remove_if(g_tableLatexWindows.begin(), g_tableLatexWindows.end(),
+                [](const std::shared_ptr<TableLatexPreviewWindow>& w) { return !w || !w->IsValid(); }),
+            g_tableLatexWindows.end());
+
+        const bool zh = S::IsChinese();
+        if (payload->result.success) {
+            const std::wstring fallbackNotice = payload->result.fallbackNotice;
+            const std::wstring fallbackContent = payload->result.content;
+            if (payload->task == ocr::VisionOcrTask::TableMarkdown) {
+                const std::wstring& tsv = payload->result.tsv.empty()
+                    ? payload->result.content : payload->result.tsv;
+                CopyTableToClipboard(hwnd, tsv, payload->result.html);
+            }
+            auto win = std::make_shared<TableLatexPreviewWindow>(
+                payload->task, std::move(payload->result), payload->anchorRect);
+            if (win && win->IsValid()) {
+                g_tableLatexWindows.push_back(std::move(win));
+                if (!fallbackNotice.empty()) {
+                    ShowAppCopyToast(fallbackNotice);
+                }
+            } else if (payload->task == ocr::VisionOcrTask::TableMarkdown) {
+                ShowAppCopyToast(!fallbackNotice.empty()
+                    ? fallbackNotice
+                    : (zh ? L"\u8868\u683C\u5DF2\u590D\u5236" : L"Table copied"));
+            } else if (payload->task == ocr::VisionOcrTask::LatexFormula) {
+                Screenshot::CopyTextToClipboard(hwnd, fallbackContent);
+                ShowAppCopyToast(zh ? L"LaTeX \u5DF2\u590D\u5236" : L"LaTeX copied");
+            }
+        } else if (payload->result.needsConfigGuidance) {
+            const wchar_t* title = payload->task == ocr::VisionOcrTask::LatexFormula
+                ? (zh ? L"LaTeX \u8BC6\u522B" : L"LaTeX Recognition")
+                : (zh ? L"\u8868\u683C\u8BC6\u522B" : L"Table Recognition");
+            std::wstring prompt = payload->result.error;
+            if (!prompt.empty()) prompt += L"\n\n";
+            prompt += zh ? L"\u662F\u5426\u73B0\u5728\u6253\u5F00\u8BBE\u7F6E\uFF1F" : L"Open Settings now?";
+            if (MessageBoxW(hwnd, prompt.c_str(), title, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
+                ShowSettingsDialog(hwnd);
+            }
+        } else {
+            const wchar_t* title = payload->task == ocr::VisionOcrTask::LatexFormula
+                ? (zh ? L"LaTeX \u8BC6\u522B" : L"LaTeX Recognition")
+                : (zh ? L"\u8868\u683C\u8BC6\u522B" : L"Table Recognition");
+            const std::wstring msg = payload->result.error.empty()
+                ? (zh ? L"\u8BC6\u522B\u5931\u8D25\u3002" : L"Recognition failed.")
+                : payload->result.error;
+            MessageBoxW(hwnd, msg.c_str(), title, MB_OK | MB_ICONWARNING);
+        }
+        return 0;
+    }
+    case WM_APP_CLIPBOARD_PIN_FILE_LOADED: {
+        ScreenshotSession::Instance().HandleClipboardPinFileLoaded(wParam, lParam);
+        return 0;
+    }
+    case WM_APP_OVERLAY_INPLACE_OCR_READY:
+    case WM_APP_PIN_INPLACE_OCR_READY: {
+        CloseAppOcrProgress(static_cast<uint64_t>(wParam));
+        ScreenshotSession::Instance().HandleInPlaceOcrReady(msg, lParam);
+        return 0;
+    }
+    case WM_APP_OVERLAY_AUTOMOSAIC_READY: {
+        ScreenshotSession::Instance().HandleOverlayAutoRedactReady(
+            static_cast<uint64_t>(wParam), lParam);
+        return 0;
+    }
     case WM_APP_DASHBOARD_TRANSLATION_DONE: {
         OcrDashboardWindow::HandleTranslationDone(
             static_cast<uint64_t>(wParam),
@@ -845,15 +968,31 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
     case WM_DESTROY: {
         UnregisterAppHotkeys(hwnd);
+        g_tableLatexWindows.clear();
         if (g_selectionTranslation) {
             g_selectionTranslation->Shutdown();
             g_selectionTranslation.reset();
         }
         ScreenshotSession::Instance().Shutdown();
+        ScreenshotTableLatexService::ConfigureVisionOcrPort(nullptr);
         // Shutdown drains the translation WM_APP payloads while this HWND is
         // still valid. Publish null immediately afterwards so a late worker
         // cannot target a destroyed composition-root window.
         SetAppMainHwnd(nullptr);
+        MSG drainMsg = {};
+        while (PeekMessageW(&drainMsg, hwnd, WM_APP_PIN_INPLACE_OCR_READY, WM_APP_OVERLAY_AUTOMOSAIC_READY, PM_REMOVE)) {
+            if (drainMsg.message == WM_APP_TABLE_LATEX_DONE) {
+                delete reinterpret_cast<ocr::VisionOcrCompletionPayload*>(drainMsg.lParam);
+            } else if (drainMsg.message == WM_APP_CLIPBOARD_PIN_FILE_LOADED) {
+                ScreenshotSession::Instance().HandleClipboardPinFileLoaded(drainMsg.wParam, drainMsg.lParam);
+            } else if (drainMsg.message == WM_APP_OVERLAY_INPLACE_OCR_READY ||
+                       drainMsg.message == WM_APP_PIN_INPLACE_OCR_READY) {
+                ScreenshotSession::Instance().HandleInPlaceOcrReady(drainMsg.message, drainMsg.lParam);
+            } else if (drainMsg.message == WM_APP_OVERLAY_AUTOMOSAIC_READY) {
+                ScreenshotSession::Instance().HandleOverlayAutoRedactReady(
+                    static_cast<uint64_t>(drainMsg.wParam), drainMsg.lParam);
+            }
+        }
         AlwaysOnTopManager::Instance().UnpinAll();
         MiniHttpServer::Instance().Stop();
         browser_companion::Bridge::Instance().Stop();

@@ -1,5 +1,6 @@
 #include "core/StartupRegistration.h"
 #include "core/Settings.h"
+#include "core/HotkeyEdit.h"
 #include "core/AppDataPaths.h"
 
 #include <windows.h>
@@ -916,6 +917,33 @@ void TestReadScreenshotMigrationsAndClampSplit() {
     Expect(cleared.annotationWatermarkText.empty(), "an empty watermark text clears the field");
     Expect(cleared.functionAreaAlwaysHide.empty(), "an empty toolbar list clears the field");
     Expect(cleared.annotationTextFontFamily == L"Microsoft YaHei", "an empty font family keeps its default");
+
+    // Phase 1 Screenshot settings defaults, clamping, and hotkey conflict guards.
+    {
+        ScreenshotSettings defSs;
+        Expect(defSs.doubleClickAction == 1, "doubleClickAction defaults to 1 (ConfirmCopy)");
+        Expect(defSs.captureDelayMs == 0, "captureDelayMs defaults to 0");
+        Expect(!defSs.excludePinsDuringCapture, "excludePinsDuringCapture defaults to false");
+
+        Expect(loadScreenshot(L"\"doubleClickAction\": 9").doubleClickAction == 3,
+            "doubleClickAction clamps above 3");
+        Expect(loadScreenshot(L"\"doubleClickAction\": -1").doubleClickAction == 0,
+            "doubleClickAction clamps below 0");
+        Expect(loadScreenshot(L"\"captureDelayMs\": 60000").captureDelayMs == 30000,
+            "captureDelayMs clamps at 30000");
+
+        HotkeySettings conflictSet;
+        HotkeyConfig focused = { true, true, false, false, 'F' };
+        conflictSet.screenshotFocusedWindow = focused;
+        conflictSet.screenshotFullscreen = focused;
+        Expect(HasHotkeyConflict(conflictSet),
+            "HasHotkeyConflict catches new direct-capture hotkey collision");
+
+        HotkeySettings ctrlCSet;
+        ctrlCSet.screenshotDelay = { false, true, false, false, 'C' };
+        Expect(HasExactCtrlCHotkey(ctrlCSet),
+            "HasExactCtrlCHotkey covers screenshotDelay");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -964,6 +992,11 @@ HotkeySettings MaximalHotkeys() {
     h.ocr = { false, false, false, false, 'O' };
     h.ocrAlt = { false, false, false, true, 'P' };
     h.selectionTranslate = { true, false, false, false, 'L' };
+    h.screenshotFocusedWindow = { true, true, false, false, 'F' };
+    h.screenshotFullscreen = { false, true, true, false, 'M' };
+    h.screenshotDelay = { false, false, true, true, 'D' };
+    h.pinClipboard = { true, true, false, false, 'P' };
+    h.toggleAllPinsClickThrough = { false, true, false, true, 'X' };
     return h;
 }
 
@@ -1060,6 +1093,14 @@ ScreenshotSettings MaximalScreenshot() {
     s.longShotStopClearConfirmNoAsk = true;
     s.longShotAfterInitAction = 3;
     s.longShotAutoCrop = true;
+    s.doubleClickAction = 2;
+    s.captureDelayMs = 5000;
+    s.excludePinsDuringCapture = true;
+    s.pinDoubleClickAction = 2;
+    s.pinMiddleClickAction = 1;
+    s.pinKeepEditableAnnotations = false;
+    s.screenshotSyncToolColors = true;
+    s.screenshotShowCropGuides = true;
     return s;
 }
 
@@ -1157,6 +1198,14 @@ ScreenshotSettings WindowOwnedScreenshot() {
     s.hoverMagnifierEnabled = true;
     s.longShotAfterInitAction = 3;
     s.longShotAutoCrop = true;
+    s.doubleClickAction = 2;
+    s.captureDelayMs = 5000;
+    s.excludePinsDuringCapture = true;
+    s.pinDoubleClickAction = 2;
+    s.pinMiddleClickAction = 1;
+    s.pinKeepEditableAnnotations = false;
+    s.screenshotSyncToolColors = true;
+    s.screenshotShowCropGuides = true;
     return s;
 }
 

@@ -1,4 +1,4 @@
-# ZenCrop v3.4.0
+# ZenCrop v3.5.0
 
 Browser webpage selection uses the optional [Chrome/Edge companion](extensions/browser-companion/README.md) (accessible via Settings ➔ General ➔ "Open Extension Folder..."); without it, standard full-window and manual box selection remain available with zero standby overhead.
 
@@ -48,7 +48,8 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
   - **Setup**: MSI registers the bridge automatically. For portable/development builds, click **"Register Bridge"** under ZenCrop **Settings ➔ General**. Then navigate to `chrome://extensions` or `edge://extensions` ➔ Enable "Developer mode" ➔ Click "Load unpacked" and select `extensions/browser-companion/`. **"Open Extension Folder..."** locates that folder. Reload the extension after registering an already loaded extension or moving the program directory.
   - **Graceful Fallback & Zero Overhead**: If the extension is not installed, the overlay cleanly snaps to the entire browser window, and you can still freely drag to select any region. Because Chromium accessibility tree traversal is completely avoided, there is **0% standby CPU load and zero browser slowdown**.
 - **Smart Content Detection**: High-performance MSAA smart hover detection — the overlay identifies the UI element under the cursor through the verified `IAccessible::accHitTest` hot path and cached window snapshots, using a single-rect asynchronous worker to maintain smooth animation even during fast mouse movement. Scroll the mouse wheel to move through parent/child regions; manually selected region persists while the cursor stays within it
-- **Screenshot & Annotation**: Full screenshot editor with configurable toolbar (Always Show / More Tools / Always Hide, drag-to-sort), rich annotation tools (rectangle, ellipse, line, arrow, pencil, highlighter, mosaic/blur, text with outline/background, numbering, magnifier, eraser, watermark), color palette with custom picker, post-processing (rounded corners, shadow, border), and quick actions (copy, save, pin). Supports PNG/JPEG/BMP output, auto-copy, quick-save directory, and filename templates.
+- **Screenshot & Annotation**: Full screenshot editor with configurable toolbar (Always Show / More Tools / Always Hide, drag-to-sort), rich annotation tools (rectangle, ellipse, line, arrow, pencil, highlighter, mosaic/blur, smart **Auto Redact** PII/avatar detection, **measurement ruler**, **speech bubble**, text with outline/background, numbering, magnifier, eraser, watermark, optional synced tool colors & crop guides), color palette with custom picker, post-processing (rounded corners, shadow, border), and quick actions (copy, save, pin, **OcrTable**, **LatexRecognition**, **in-place OCR text selection**). Includes a bilingual 4-corner auto-yielding **shortcut hint panel** (`BottomLeft → TopLeft → BottomRight → TopRight`), `Ctrl+Z/Y` undo/redo, `R` repeat last selection, double-click size badge to edit `X/Y/W/H`, background **QR code detection**, double-click/delayed/focused/fullscreen capture options, optional pin hiding during capture (`excludePinsDuringCapture`), and automatic **Active HDR (WGC + Tonemap)** capture support on HDR monitors. Supports PNG/JPEG/BMP output, auto-copy, quick-save directory, and filename templates.
+- **Pinned Image Workbench**: Full Win32 workbench windows (`HTCLIENT` drag, mouse-anchored `10%–500%` wheel / `Ctrl+Wheel` zoom, `Shift+Wheel` `10%–100%` opacity, 90° rotation & flip, `56×56 DIP` thumbnail mode, 5px auto-hide to top monitor work area across multi-monitor/negative-coordinate layouts, window lock, click-through with tray/hotkey recovery, clipboard image/text & drag-and-drop pinning including async WebP/AVIF decoding, plus self-healing `UpdateLayeredWindow` / GDI fallback recovery against external window managers such as AltSnap), plus **in-place OCR text selection** and editable vector annotations continued from screenshots via an external floating toolbar.
 - **Long Screenshot**: Auto-scroll scrolling capture for web pages, documents, and chat history. Supports vertical and horizontal stitching, manual scroll mode, real-time cumulative preview, and export/copy.
 - **OCR & Document Parsing**: Four OCR engines — Windows OCR (built-in WinRT), **PP-OCRv6 Local** (ONNX Runtime CPU, small/medium models), **PaddleOCR-VL 1.6 Local** (llama.cpp VLM for complex layouts, formulas, tables, charts), and PaddleOCR Cloud (official API). Dual OCR hotkeys let you assign two engines to separate shortcuts. Includes PP-DocLayout layout detection, table/formula/chart/seal recognition, header/footer/footnote control, built-in model download manager (HuggingFace/ModelScope, resume, SHA-256 verification), idle auto-exit for local VLM, optional Recursive XY-Cut physical sorting for multi-column documents, and result-on-top floating window.
 - **OCR Dashboard**: Full-featured OCR workbench opened from the tray menu — persistent history with search/filter, image preview with zoom/pan and block highlighting, drag-and-drop image/folder import, PDF batch OCR with page range selection, batch queue monitoring with retry/recovery, Markdown/TXT/JSON output artifacts, WebView2 Markdown preview with KaTeX math, Mermaid diagrams, Chart.js, and HTML tables, Source/Preview toggle, and detected text/layout block overlay on source images.
@@ -76,9 +77,10 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 | `Shift+A` | Translate selected text, or open the result window for manual WYSIWYG input when no readable selection is found (configurable) |
 | `Shift+C` | In screenshot or OCR adjust mode: OCR selection and copy text only (toast, no result window / history). Same engine route as the session (`Shift+X` → primary, `Alt+Shift+X` → alternate). |
 | `ESC` | Cancel current crop rectangle / cancel entire crop mode / close focused Thumbnail window |
-| Right-click tray icon | Open menu (toggle titlebar / OCR Dashboard / settings / exit) |
+| Right-click tray icon | Open menu (toggle titlebar / OCR Dashboard / pin clipboard / restore click-through pins / close all pins / settings / exit) |
 
-> All hotkeys are customizable in Settings (right-click tray → Settings).
+> All global hotkeys are customizable in Settings (right-click tray → Settings), including optional hotkeys for Focused Window Capture, Current Fullscreen Capture, Delayed Capture, Pin Clipboard, and Toggle All Pins Click-Through.
+> Inside screenshot **adjust mode**: `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) undo/redo, `R` repeats the last selection, and double-clicking the dimension readout edits exact `X / Y / W / H`.
 
 ## Usage
 
@@ -111,7 +113,7 @@ Right-click the tray icon → **Settings** to open the tabbed settings dialog:
 
 - **General tab**: Startup registration, language
 - **ZenCrop tab**: Overlay color & thickness, Crop On Top toggle, Reparent/Thumbnail/Close Reparent hotkey customization
-- **Screenshot tab**: Output format (PNG/JPEG/BMP), JPEG quality, cursor inclusion, quick-save directory, filename template, annotation defaults (active tool, colors, pen widths, arrow style, text/font/watermark settings), toolbar layout (Always Show / More Tools / Always Hide), post-processing (rounded corners, shadow, border)
+- **Screenshot tab**: Output format (PNG/JPEG/BMP), JPEG quality, cursor inclusion, double-click confirm action, capture delay (`0/3/5s`), hide pinned images during capture, pin double-click/middle-click actions, keep editable vector annotations on pins, sync tool colors, crop guides, quick-save directory, filename template, annotation defaults (active tool, colors, pen widths, arrow style, text/font/watermark settings), toolbar layout (Always Show / More Tools / Always Hide), post-processing (rounded corners, shadow, border), and optional capture/pin hotkeys
 - **Always On Top tab**: Border visibility, color (system accent or custom), opacity, thickness, rounded corners, inset, AOT hotkey customization
 - **OCR tab**: OCR font size, result-on-top, OCR mode (Windows OCR / PP-OCRv6 Local / PaddleOCR-VL 1.6 Local / PaddleOCR Cloud), model directory with "Manage Models..." download button (HuggingFace/ModelScope, resume, SHA-256 verify), PP-OCRv6 variant (small/medium) & threads, PaddleOCR Cloud settings (PaddleOCR-VL-1.6, API URL/token, timeout), document parsing options (layout threshold profile, chart/image/seal recognition, header/footer/footnote control), dual OCR hotkey customization
 - **Translate tab**: Enable selection translation, configure the `Shift+A` hotkey and clipboard fallback, choose direct machine-translation or LLM providers, manage provider endpoints/models/credentials, and control result-window behavior
@@ -120,10 +122,10 @@ Local OCR engines require model files. Use the **Manage Models...** button in Se
 
 ## Tech Stack
 
-- **Language**: C++20
+- **Language**: C++23 (`/std:c++latest`)
 - **Framework**: Native Windows Win32 API
-- **Key Dependencies**: ONNX Runtime (PP-OCRv6 & PP-DocLayout), llama.cpp (PaddleOCR-VL via HTTP), WinHTTP (cloud API & model download), miniz (ZIP extraction), WebView2 (Markdown preview), GDI+ (image rendering)
-- **System Libraries**: user32, gdi32, gdiplus, dwmapi, shcore, shell32, ole32, oleaut32, oleacc, shlwapi, comctl32, comdlg32, advapi32, winhttp, ws2_32, uxtheme, windowscodecs
+- **Key Dependencies**: ONNX Runtime (PP-OCRv6 & PP-DocLayout), llama.cpp (PaddleOCR-VL via HTTP), OpenCV (`imgproc` / `objdetect` for layout, QR detection, and visual auto-redact), Direct3D 11 / DXGI / WinRT WGC (Active HDR capture & tonemap), WinHTTP (cloud API & model download), miniz (ZIP extraction), WebView2 (Markdown preview), GDI+ (image rendering)
+- **System Libraries**: user32, gdi32, gdiplus, dwmapi, shcore, shell32, ole32, oleaut32, oleacc, shlwapi, comctl32, comdlg32, advapi32, d3d11, dxgi, windowsapp, winhttp, ws2_32, uxtheme, windowscodecs
 
 ## Build
 
@@ -162,30 +164,42 @@ zencrop/
 │   │   ├── ClipboardUtils.h/cpp    # Clipboard (image/text) helpers
 │   │   ├── HotkeyEdit.h/cpp        # Custom hotkey input control
 │   │   ├── Settings.h/cpp          # Settings persistence (JSON)
-│   │   ├── SettingsDialog.h/cpp    # Tabbed settings dialog
 │   │   ├── Sha256.h/cpp            # SHA-256 hashing
 │   │   ├── StartupRegistration.h/cpp # Windows startup registration
 │   │   └── Strings.h/cpp           # Localized strings
 │   ├── detect/               # Smart detection module
 │   │   ├── SmartDetector.h/cpp       # MSAA-based smart content detection
 │   │   └── SmartDetectorThread.h/cpp # Background STA detector worker
-│   ├── window/               # Window mode components
-│   │   ├── OverlayWindow.h/cpp   # Crop area selection overlay
+│   ├── window/               # Window modes & HDR capture backend
 │   │   ├── ReparentWindow.h/cpp  # Reparent mode window
 │   │   ├── ThumbnailWindow.h/cpp # Thumbnail mode window
 │   │   ├── ViewportWindow.h/cpp  # Viewport mode window (for modern apps)
-│   │   └── AlwaysOnTop.h/cpp     # Always On Top manager & border window
-│   ├── screenshot/           # Screenshot editor & annotation
-│   │   ├── ScreenshotSession.h/cpp    # Screenshot session lifecycle
-│   │   ├── ScreenshotEditorWindow.h/cpp # Annotation editor window
-│   │   ├── PinnedImageWindow.h/cpp    # Pinned (always-on-top) screenshot window
-│   │   ├── annotation/                # Annotation data model, undo/redo history
-│   │   ├── editor/                    # Toolbar model, color palette, command system
-│   │   ├── longshot/                  # Long screenshot: auto-scroll, stitching, export
-│   │   ├── overlay/                   # Screenshot overlay rendering & interaction
-│   │   └── render/                    # Annotation geometry/content renderers
+│   │   ├── AlwaysOnTop.h/cpp     # Always On Top manager & border window
+│   │   ├── WindowCapturePrivacy.h/cpp     # Capture exclusion helpers (WDA_EXCLUDEFROMCAPTURE)
+│   │   └── DisplayHdrCaptureBackend.h/cpp # Active HDR WGC capture & tonemap stitching
+│   ├── screenshot/           # Screenshot overlay, pin workbench & annotation
+│   │   ├── OverlayWindow.h/cpp            # Capture & screenshot selection overlay
+│   │   ├── ScreenshotSession.h/cpp        # Screenshot session & delayed/direct capture lifecycle
+│   │   ├── ScreenshotShortcutHints.h/cpp  # 4-corner auto-yielding shortcut hint panel model
+│   │   ├── PinnedImageWindow.h/cpp        # Pinned image workbench window
+│   │   ├── PinnedImageState.h/cpp         # Pin zoom/opacity/transform/edge-collapse state math
+│   │   ├── PinnedImageMenu.h/cpp          # Pin context menu & clipboard/async image loader
+│   │   ├── PinnedAnnotationToolbarWindow.h/cpp # Floating Owned toolbar for editing pins
+│   │   ├── AnnotationEditController.h/cpp # Reusable vector annotation edit controller
+│   │   ├── InPlaceOcrOverlay.h/cpp        # In-place OCR word/line selection & quick translation
+│   │   ├── annotation/                    # Annotation data model, undo/redo history
+│   │   ├── editor/                        # Toolbar model, color palette, command system
+│   │   ├── longshot/                      # Long screenshot: auto-scroll, stitching, export
+│   │   ├── overlay/                       # Screenshot overlay rendering, guides & interaction
+│   │   └── render/                        # Annotation geometry/content renderers
 │   ├── ocr/                  # OCR module
 │   │   ├── OcrUtils.h/cpp            # OCR utility functions
+│   │   ├── OcrTextGeometry.h/cpp     # Word/line text geometry & hit-testing
+│   │   ├── IVisionOcrPort.h          # L2 vision OCR port for table/LaTeX recognition
+│   │   ├── AutoRedactDetector.h/cpp  # PII regex & visual avatar/bubble auto-redaction
+│   │   ├── QrCodeDetector.h/cpp      # Background OpenCV QR code detection
+│   │   ├── ScreenshotTableLatexService.h/cpp # Table clustering & LaTeX service
+│   │   ├── TableLatexPreviewWindow.h/cpp     # KaTeX / table preview & copy window
 │   │   ├── engine/                   # OCR engine implementations
 │   │   │   ├── OcrEngine.h/cpp           # OCR engine factory & interface
 │   │   │   ├── OcrEngine_Local.h/cpp     # Windows OCR engine (WinRT)
@@ -197,7 +211,8 @@ zencrop/
 │   │   ├── batch/                    # Batch OCR: PDF rendering, manifests, output writers
 │   │   ├── document/                 # PaddleOCR Cloud document protocol & workflow
 │   │   ├── model_download/           # Built-in model downloader (WinHTTP, resume, SHA-256)
-│   │   ├── ui/                       # OCR UI windows
+│   │   ├── ui/                       # Settings, OCR & dashboard windows
+│   │   │   ├── SettingsDialog.h/cpp      # Tabbed settings dialog
 │   │   │   ├── OcrResultWindow.h/cpp     # OCR result display window
 │   │   │   ├── OcrProgressWindow.h/cpp   # OCR progress window
 │   │   │   ├── OcrCopyToastWindow.h/cpp  # Copy confirmation toast
@@ -207,6 +222,11 @@ zencrop/
 │   │   │   ├── dashboard/                # Dashboard: history, batch, PDF, preview logic
 │   │   │   └── webview_assets/           # WebView2 static assets (KaTeX, Mermaid, Chart.js)
 │   │   └── templates/                    # PP-OCRv6 recognition dictionary (built-in)
+│   ├── translation/          # Selection translation & LLM/MT adapters
+│   │   ├── TranslationCoordinator.h/cpp  # Translation pipeline & coordinator
+│   │   ├── TranslationEngineFactory.h/cpp # Provider/engine factory
+│   │   ├── VisionOcrPortAdapter.h/cpp    # Multimodal vision adapter for IVisionOcrPort
+│   │   └── TranslationSettingsPage.h/cpp # Translate & provider/prompt settings UI
 │   ├── net/                  # Network module
 │   │   ├── Network.h/cpp             # WinHTTP wrapper
 │   │   ├── TcpHelper.h/cpp           # TCP helper (port allocation)

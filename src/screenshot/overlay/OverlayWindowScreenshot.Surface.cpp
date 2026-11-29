@@ -86,96 +86,8 @@ void OverlayWindow::UpdateScreenshotOverlay() {
     };
 
     auto drawBorder = [&](int left, int top, int right, int bottom) {
-        for (int t = 0; t < borderThickness; t++) {
-            int y1 = top + t;
-            int y2 = bottom - 1 - t;
-            int x1 = left + t;
-            int x2 = right - 1 - t;
-
-            if (y1 >= 0 && y1 < height) {
-                for (int x = (std::max)(left, 0); x < (std::min)(right, width); x++) {
-                    m_pixels[(size_t)y1 * width + x] = borderPixel;
-                }
-            }
-            if (y2 >= 0 && y2 < height && y2 != y1) {
-                for (int x = (std::max)(left, 0); x < (std::min)(right, width); x++) {
-                    m_pixels[(size_t)y2 * width + x] = borderPixel;
-                }
-            }
-            if (x1 >= 0 && x1 < width) {
-                for (int y = (std::max)(top, 0); y < (std::min)(bottom, height); y++) {
-                    m_pixels[(size_t)y * width + x1] = borderPixel;
-                }
-            }
-            if (x2 >= 0 && x2 < width && x2 != x1) {
-                for (int y = (std::max)(top, 0); y < (std::min)(bottom, height); y++) {
-                    m_pixels[(size_t)y * width + x2] = borderPixel;
-                }
-            }
-        }
-    };
-
-    auto drawDashedBorder = [&](int left, int top, int right, int bottom, DWORD color, int thick) {
-        int dashLen = 8;
-        int gapLen = 4;
-        int period = dashLen + gapLen;
-
-        for (int t = 0; t < thick; t++) {
-            int yTop = top + t;
-            int yBot = bottom - 1 - t;
-            int xLeft = left + t;
-            int xRight = right - 1 - t;
-
-            if (yTop >= 0 && yTop < height) {
-                int x = (std::max)(xLeft, 0);
-                int end = (std::min)(xRight + 1, width);
-                int pos = x - xLeft;
-                while (x < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)yTop * width + x] = color;
-                    }
-                    x++;
-                    pos++;
-                }
-            }
-            if (yBot >= 0 && yBot < height && yBot != yTop) {
-                int x = (std::max)(xLeft, 0);
-                int end = (std::min)(xRight + 1, width);
-                int pos = x - xLeft;
-                while (x < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)yBot * width + x] = color;
-                    }
-                    x++;
-                    pos++;
-                }
-            }
-
-            if (xLeft >= 0 && xLeft < width) {
-                int y = (std::max)(yTop + 1, 0);
-                int end = (std::min)(yBot, height);
-                int pos = y - yTop;
-                while (y < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)y * width + xLeft] = color;
-                    }
-                    y++;
-                    pos++;
-                }
-            }
-            if (xRight >= 0 && xRight < width && xRight != xLeft) {
-                int y = (std::max)(yTop + 1, 0);
-                int end = (std::min)(yBot, height);
-                int pos = y - yTop;
-                while (y < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)y * width + xRight] = color;
-                    }
-                    y++;
-                    pos++;
-                }
-            }
-        }
+        DrawBorderRectClippedLocal(
+            left, top, right, bottom, borderPixel, borderThickness, false, 0, 0, width, height);
     };
 
     auto compositePreviewPixels = [&](const std::vector<DWORD>& srcPixels, int srcWidth, int srcHeight, int destLeft, int destTop) {
@@ -415,6 +327,7 @@ void OverlayWindow::UpdateScreenshotOverlay() {
     fillRect(0, 0, width, height, shadePixel);
 
     if (m_state == OverlayState::Adjust) {
+        m_hoverCrosshairDrawn = false;
         int cropLeft = ScreenshotEditorCropRectLeft(m_editorState) - ScreenshotEditorScreenRectLeft(m_editorState);
         int cropTop = ScreenshotEditorCropRectTop(m_editorState) - ScreenshotEditorScreenRectTop(m_editorState);
         int cropRight = ScreenshotEditorCropRectRight(m_editorState) - ScreenshotEditorScreenRectLeft(m_editorState);
@@ -464,6 +377,7 @@ void OverlayWindow::UpdateScreenshotOverlay() {
             (purePostProcess.mode == 1 || purePostProcess.mode == 2) &&
             (purePostProcess.shadowSize > 0 || purePostProcess.borderSize > 0);
         if (!hideSelectionUI) {
+            DrawCropGuidesLocal(cropLeft, cropTop, cropRight, cropBottom);
             drawRoundedBorder({ cropLeft, cropTop, cropRight, cropBottom }, roundedPreviewRadius);
             int midX = (cropLeft + cropRight) / 2;
             int midY = (cropTop + cropBottom) / 2;
@@ -477,61 +391,29 @@ void OverlayWindow::UpdateScreenshotOverlay() {
             drawSelectionMarker(cropRight, midY);
             DrawCropLabel(cropLeft, cropTop, cropRight, cropBottom);
         }
+        if (m_inPlaceOcr.IsActive()) {
+            m_inPlaceOcr.PaintOnBuffer(
+                m_pixels,
+                m_bitmapWidth,
+                m_bitmapHeight,
+                BuildOverlayInPlaceOcrTransform());
+        }
+        DrawQrDetectionOverlayLocal(cropLeft, cropTop, cropRight, cropBottom);
         DrawScreenshotToolbar();
     } else {
-        DrawHintText();
-        if (ScreenshotEditorHasSmartRect(m_editorState)) {
-            RECT drawRect = m_runtime.IsAnimationActive() ? m_runtime.CurrentAnimationRect() : ScreenshotEditorSmartRect(m_editorState);
-            int smartLeft = drawRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-            int smartTop = drawRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-            int smartRight = drawRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-            int smartBottom = drawRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
-            if (smartLeft < 0) smartLeft = 0;
-            if (smartTop < 0) smartTop = 0;
-            if (smartRight > width) smartRight = width;
-            if (smartBottom > height) smartBottom = height;
-
-            clearRect(smartLeft, smartTop, smartRight, smartBottom);
-            drawDashedBorder(smartLeft, smartTop, smartRight, smartBottom, borderPixel, borderThickness);
-            // S-B-24: lastDrawn sole on m_editorState.
-            ScreenshotEditorSyncLastDrawn(
-                m_editorState,
-                (drawRect).left,
-                (drawRect).top,
-                (drawRect).right,
-                (drawRect).bottom,
-                true);
-        } else if (ScreenshotEditorHasHoveredWindow(m_editorState)) {
-            RECT activeRect = ScreenshotEditorHoveredRect(m_editorState);
-            int activeLeft = activeRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-            int activeTop = activeRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-            int activeRight = activeRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-            int activeBottom = activeRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
-            if (activeLeft < 0) activeLeft = 0;
-            if (activeTop < 0) activeTop = 0;
-            if (activeRight > width) activeRight = width;
-            if (activeBottom > height) activeBottom = height;
-
-            clearRect(activeLeft, activeTop, activeRight, activeBottom);
-            drawBorder(activeLeft, activeTop, activeRight, activeBottom);
-            // S-B-24: lastDrawn sole on m_editorState.
-            ScreenshotEditorSyncLastDrawn(
-                m_editorState,
-                (ScreenshotEditorHoveredRect(m_editorState)).left,
-                (ScreenshotEditorHoveredRect(m_editorState)).top,
-                (ScreenshotEditorHoveredRect(m_editorState)).right,
-                (ScreenshotEditorHoveredRect(m_editorState)).bottom,
-                false);
-        } else {
-            // S-B-24: lastDrawn sole on m_editorState.
-            ScreenshotEditorSyncLastDrawn(
-                m_editorState,
-                0,
-                0,
-                0,
-                0,
-                false);
-        }
+        // Hover/DragCreate shortcut hint panel is rendered below after drag box.
+        RECT lastScreenRect = {};
+        bool lastWasSmart = false;
+        const HoverBoxLocal hoverBox = ResolveHoverBoxLocal(width, height, &lastScreenRect, &lastWasSmart);
+        PaintHoverRegionLocal(0, 0, width, height, hoverBox, true, false);
+        // S-B-24: lastDrawn sole on m_editorState.
+        ScreenshotEditorSyncLastDrawn(
+            m_editorState,
+            lastScreenRect.left,
+            lastScreenRect.top,
+            lastScreenRect.right,
+            lastScreenRect.bottom,
+            lastWasSmart);
 
         if (ScreenshotEditorIsCropDragging(m_editorState)) {
             RECT cropRect = ScreenshotEditorCropDragRect(m_editorState);
@@ -548,6 +430,14 @@ void OverlayWindow::UpdateScreenshotOverlay() {
                 drawBorder(cropLeft, cropTop, cropRight, cropBottom);
             }
         }
+        DrawHoverCrosshairLocal(POINT{
+            ScreenshotEditorCropCurrentX(m_editorState),
+            ScreenshotEditorCropCurrentY(m_editorState)
+        });
+    }
+
+    if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        DrawScreenshotShortcutHintPanel();
     }
 
     // Toast (e.g. "Color Copied" after pressing C in the hover magnifier).

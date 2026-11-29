@@ -21,3 +21,16 @@ RECT ApplyAdjustActionToRectLocal(RECT startRect, AdjustAction action, POINT anc
 RECT ApplyCenteredAspectRatioToRectLocal(RECT rect, double aspectRatio, const RECT& bounds, int minCropSize);
 
 RECT ApplyAspectRatioToRectLocal(RECT rect, AdjustAction action, double aspectRatio, const RECT& bounds, int minCropSize);
+
+bool ScreenshotClampRepeatSelectionRect(RECT lastRect, const RECT& bounds, int minCropSize, RECT* outRect);
+
+bool ScreenshotApplyNumericBounds(
+    int x,
+    int y,
+    int width,
+    int height,
+    const RECT& bounds,
+    int minCropSize,
+    bool keepAspectRatio,
+    double lockedAspectRatio,
+    RECT* outRect);

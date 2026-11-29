@@ -7,27 +7,66 @@
 #include "screenshot/ScreenshotAnnotationLegacy.h"
 #include "screenshot/ScreenshotOverlayRuntime.h"
 #include "screenshot/HoverMagnifierWidget.h"
+#include "screenshot/InPlaceOcrOverlay.h"
 #include "screenshot/ScreenshotFontCache.h"
 #include "screenshot/annotation/AnnotationHistory.h"
 #include "screenshot/annotation/AnnotationModel.h"
 #include "screenshot/annotation/AnnotationEditSession.h"
 #include "screenshot/editor/ScreenshotEditorState.h"
 #include "screenshot/editor/ScreenshotAnnotationSelection.h"
+#include "ocr/QrCodeDetector.h"
+#include "ocr/AutoRedactDetector.h"
 #include <vector>
 #include <mutex>
 #include <cmath>
 #include <memory>
 #include <string>
+#include <thread>
 
 // Persistent SV-plane pixels are keyed only by (hue, width, height). The
 // color-picker surface owns rebuild and blit behavior; OverlayWindow only
 // contains this typed render cache for the surface lifetime.
-struct ScreenshotColorPickerSvCache {
-    std::vector<DWORD> pixels;
-    int hue = -1;
+struct ScreenshotShortcutHintMeasuredRowCache {
+    std::vector<int> chipWidths;
+    int labelW = 0;
+    int totalChipsW = 0;
+};
+
+struct ScreenshotShortcutHintSpriteCache {
+    int stage = 0;
+    bool hasHoveredWindow = false;
+    bool hasSmartRect = false;
+    bool browserFallback = false;
+    bool colorPickerEnabled = false;
+    bool colorPickerUserEnabled = true;
+    bool annotationSelected = false;
+    bool drawingBrokenLinePath = false;
+    bool keepAspectRatio = false;
+    int doubleClickAction = 1;
+    bool undoRedoShortcutEnabled = false;
+    bool hasLastSelection = false;
+    int dpi = 0;
+    bool isChinese = false;
+
+    int maxPanelW = 0;
+    int maxPanelH = 0;
+    int panelW = 0;
+    int panelH = 0;
+    int cachedLineHeight = 0;
+    int cachedChipH = 0;
+    size_t cachedVisibleRows = 0;
+    bool measureValid = false;
+    std::vector<ScreenshotShortcutHintMeasuredRowCache> measuredRows;
+
     int width = 0;
     int height = 0;
+    int panelOffsetX = 0;
+    int panelOffsetY = 0;
+    std::vector<DWORD> pixels;
 };
+
+struct PinnedAnnotationSessionPayload;
+struct OverlayQrWorkerState;
 
 class OverlayWindow {
 public:
@@ -36,6 +75,15 @@ public:
     using CropCallback = std::function<void(HWND, RECT, HBITMAP, bool /*copyOnly*/)>;
     using ScreenshotCommandCallback =
         std::function<bool(ScreenshotToolbarCommand, HWND, RECT, HBITMAP, bool)>;
+    using PinPayloadCallback = std::function<bool(
+        HWND,
+        RECT,
+        HBITMAP,
+        bool,
+        std::unique_ptr<PinnedAnnotationSessionPayload>)>;
+    using ClosedCallback = std::function<void()>;
+    using InPlaceOcrRequestCallback = std::function<bool(HWND, RECT, HBITMAP)>;
+    using TextTranslateRequestCallback = std::function<bool(HWND, RECT, const std::wstring&)>;
 
     // enableSilentOcrCopy: OCR crop sessions only — Adjust-state Shift+C runs the
     // silent copy path (copyOnly=true). Other crop modes leave Shift+C inert.
@@ -45,12 +93,41 @@ public:
 
     void Show();
     bool IsValid() const { return m_window && IsWindow(m_window); }
+    HWND GetHwnd() const { return m_window; }
+    bool DeliverInPlaceOcrResult(uint64_t progressId, OcrOutput out);
+    void DeliverAutoRedactResult(uint64_t generation, AutoRedactOverlayResult payload);
+    void SetClosedCallback(ClosedCallback cb) { m_onClosed = std::move(cb); }
+    void SetInPlaceOcrCallbacks(
+        InPlaceOcrRequestCallback onInPlaceOcr,
+        TextTranslateRequestCallback onTranslateText) {
+        m_onInPlaceOcrRequest = std::move(onInPlaceOcr);
+        m_onTranslateTextRequest = std::move(onTranslateText);
+    }
+    using AutoRedactRequestCallback = std::function<bool(
+        HWND targetWindow,
+        UINT completionMessage,
+        uint64_t generation,
+        RECT sourceRect,
+        HBITMAP croppedBitmap,
+        bool wholeLine,
+        int mosaicMode)>;
+    void SetAutoRedactCallback(AutoRedactRequestCallback cb) {
+        m_onAutoRedactRequest = std::move(cb);
+    }
+    void SetPinPayloadCallback(PinPayloadCallback cb) {
+        m_onPinPayload = std::move(cb);
+    }
+    void SetLastSelectionRect(const RECT& rect) {
+        m_lastSelectionRect = rect;
+        m_hasLastSelectionRect = (rect.right > rect.left && rect.bottom > rect.top);
+    }
 
 private:
     HWND m_window = nullptr;
     HWND m_targetWindow = nullptr;
     CropCallback m_onCropped;
     ScreenshotCommandCallback m_onScreenshotCommand;
+    PinPayloadCallback m_onPinPayload;
     bool m_enableSilentOcrCopy = false;
     // S-B-23: isScreenshotMode sole on m_editorState.
 
@@ -83,6 +160,47 @@ private:
 
     // S-B-13: toolbarRect sole on m_editorState.
     std::vector<ScreenshotToolbarButton> m_screenshotToolbarButtons;
+    std::vector<RECT> m_screenshotToolbarAvoidRectsLocal;
+    ScreenshotShortcutHintSpriteCache m_screenshotHintSpriteCache;
+    RECT m_screenshotHintPanelRectLocal = {};
+    RECT m_screenshotHintDirtyRectLocal = {};
+    RECT m_screenshotHintWorkAreaLocal = {};
+    RECT m_screenshotHintToastRectLocal = {};
+    SIZE m_screenshotHintPanelSize = {};
+    HMONITOR m_screenshotHintLastMonitor = nullptr;
+    int m_screenshotHintDpi = 96;
+    int m_screenshotHintCornerOrdinal = 0;
+    bool m_screenshotHintLastObscured = false;
+    bool m_screenshotHintVisible = false;
+    ClosedCallback m_onClosed;
+    InPlaceOcrRequestCallback m_onInPlaceOcrRequest;
+    TextTranslateRequestCallback m_onTranslateTextRequest;
+    using AutoRedactRequestCallback = std::function<bool(
+        HWND targetWindow,
+        UINT completionMessage,
+        uint64_t generation,
+        RECT sourceRect,
+        HBITMAP croppedBitmap,
+        bool wholeLine,
+        int mosaicMode)>;
+    AutoRedactRequestCallback m_onAutoRedactRequest;
+    InPlaceOcrOverlay m_inPlaceOcr;
+    RECT m_cropLabelRectLocal = {};
+    RECT m_lastSelectionRect = {};
+    bool m_hasLastSelectionRect = false;
+    int m_screenshotDoubleClickAction = 1;
+    QrDetectionResult m_qrResult;
+    bool m_qrExpanded = false;
+    RECT m_qrBadgeRectLocal = {};
+    RECT m_qrCardRectLocal = {};
+    RECT m_qrCopyRectLocal = {};
+    RECT m_qrOpenRectLocal = {};
+    uint64_t m_qrSessionId = 1;
+    uint64_t m_qrSelectionGen = 0;
+    std::shared_ptr<OverlayQrWorkerState> m_qrState;
+    uint64_t m_autoRedactGen = 0;
+    POINT m_hoverCrosshairLocal = { -1, -1 };
+    bool m_hoverCrosshairDrawn = false;
     // S-E-EXIT E3: Host projection member deleted. Document = sole store;
     // ephemeral ProjectOrdered(Document, draft) for render/hit/export.
     // S-E-7..9: Document sole store.
@@ -157,6 +275,36 @@ private:
     void FreeBitmap();
 
     // S-E-6: GetCropRect deleted; pure ScreenshotEditorCropDragRect sole.
+    struct HoverBoxLocal {
+        bool hasBox = false;
+        bool dashed = false;
+        RECT rect = {};
+    };
+    HoverBoxLocal ResolveHoverBoxLocal(
+        int surfaceWidth,
+        int surfaceHeight,
+        RECT* outScreenRect = nullptr,
+        bool* outWasSmart = nullptr) const;
+    void DrawBorderRectClippedLocal(
+        int left,
+        int top,
+        int right,
+        int bottom,
+        DWORD color,
+        int thickness,
+        bool dashed,
+        int clipLeft,
+        int clipTop,
+        int clipRight,
+        int clipBottom);
+    void PaintHoverRegionLocal(
+        int dirtyLeft,
+        int dirtyTop,
+        int dirtyRight,
+        int dirtyBottom,
+        const HoverBoxLocal& box,
+        bool screenshotHover,
+        bool paintShadeBackground);
     void UpdateOverlay();
     void UpdateScreenshotOverlay();
     void UpdateOverlayPartial(const RECT& dirtyRect);
@@ -179,10 +327,29 @@ private:
     void ClearSmartHoverSelection(POINT suppressPoint);
     void DrawCropLabel(int cropLeft, int cropTop, int cropRight, int cropBottom);
     void DrawHintText();
+    void DrawScreenshotShortcutHintPanel();
+    void CompositeScreenshotShortcutHintSprite(const RECT* clipLocal = nullptr);
+    bool TryGetActiveScreenshotToastRectLocal(RECT& outRect, int* outTextW = nullptr, int* outTextH = nullptr);
+    bool EvaluateScreenshotHintHoverState(POINT cursorScreen, HMONITOR& outMonitor, bool& outObscured) const;
     void DrawScreenshotToolbar();
     void DrawScreenshotAnnotations();
     bool HitTestScreenshotToolbar(POINT pt, ScreenshotToolbarCommand& command) const;
     void HandleScreenshotToolbarCommand(ScreenshotToolbarCommand command, POINT pt);
+    bool OpenCropBoundsDialog();
+    void ApplyRepeatLastSelectionShortcut();
+    void StartOverlayInPlaceOcr();
+    void ScheduleQrDetection();
+    void CancelQrDetection();
+    void StartQrDetectionNow();
+    void StartAutoRedactScan();
+    bool HandleQrBadgeLButtonDown(POINT pt);
+    void DrawCropGuidesLocal(int cropLeft, int cropTop, int cropRight, int cropBottom);
+    void DrawHoverCrosshairLocal(POINT cursorScreen);
+    void UpdateHoverCrosshairIncremental(POINT cursorScreen);
+    void DrawQrDetectionOverlayLocal(int cropLeft, int cropTop, int cropRight, int cropBottom);
+    bool TryExtractCleanCropBgra(const RECT& cropScreen, std::vector<DWORD>& outPixels, int& outW, int& outH) const;
+    HBITMAP CreateCleanCropBitmap(const RECT& cropScreen) const;
+    InPlaceOcrDisplayTransform BuildOverlayInPlaceOcrTransform() const;
     void RunScreenshotCommand(ScreenshotToolbarCommand command);
     HBITMAP CreateScreenshotResultBitmap(const RECT& rect, bool* alphaPremultiplied = nullptr) const;
     // S-C-1: IsScreenshotToolCommand deleted; pure ScreenshotIsDrawingToolCommand.

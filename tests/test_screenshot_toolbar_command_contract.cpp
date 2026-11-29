@@ -68,6 +68,17 @@ int main() {
     Expect(ScreenshotIsLongShotCloseShortcut(0x1b, false, false, false), "LongShot Escape closes");
     Expect(!ScreenshotIsLongShotCloseShortcut(0x1b, true, false, false), "LongShot Ctrl+Escape does not close");
     Expect(!ScreenshotIsLongShotCloseShortcut('C', false, false, false), "LongShot C does not close");
+    Expect(ScreenshotIsUndoShortcut('Z', true, false, false), "Ctrl+Z triggers Undo");
+    Expect(!ScreenshotIsUndoShortcut('Z', true, true, false), "Ctrl+Shift+Z does not trigger Undo");
+    Expect(!ScreenshotIsUndoShortcut('Z', false, false, false), "bare Z does not trigger Undo");
+    Expect(ScreenshotIsRedoShortcut('Y', true, false, false), "Ctrl+Y triggers Redo");
+    Expect(ScreenshotIsRedoShortcut('Z', true, true, false), "Ctrl+Shift+Z triggers Redo");
+    Expect(!ScreenshotIsRedoShortcut('Y', false, false, false), "bare Y does not trigger Redo");
+    Expect(!ScreenshotIsRedoShortcut('Z', true, true, true), "Ctrl+Shift+Alt+Z does not trigger Redo");
+    Expect(ScreenshotIsRepeatSelectionShortcut('R', false, false, false), "bare R triggers RepeatSelection");
+    Expect(!ScreenshotIsRepeatSelectionShortcut('R', true, false, false), "Ctrl+R does not trigger RepeatSelection");
+    Expect(!ScreenshotIsRepeatSelectionShortcut('R', false, true, false), "Shift+R does not trigger RepeatSelection");
+    Expect(!ScreenshotIsRepeatSelectionShortcut('R', false, false, true), "Alt+R does not trigger RepeatSelection");
     Expect(OcrCopyToastWindow::AutoCloseMs == 3000, "OCR copy toast auto closes after 3 seconds");
     Expect(OcrCopyToastWindow::FadeDurationMs == 300, "OCR copy toast fades over 300ms");
 

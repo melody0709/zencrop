@@ -14,6 +14,7 @@ public:
     static constexpr UINT FadeDurationMs = 300;
 
     void Show();
+    void ShowWithText(const std::wstring& text);
 
 private:
     enum class Phase { Hidden, FadeIn, Visible, FadeOut };

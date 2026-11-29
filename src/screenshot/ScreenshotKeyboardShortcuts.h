@@ -35,3 +35,31 @@ constexpr bool ScreenshotIsLongShotCloseShortcut(
     // 0x1b is VK_ESCAPE; keep this policy header independent of windows.h.
     return virtualKey == 0x1bu && !ctrl && !shift && !alt;
 }
+
+constexpr bool ScreenshotIsUndoShortcut(
+    unsigned int virtualKey,
+    bool ctrl,
+    bool shift,
+    bool alt)
+{
+    return virtualKey == 'Z' && ctrl && !shift && !alt;
+}
+
+constexpr bool ScreenshotIsRedoShortcut(
+    unsigned int virtualKey,
+    bool ctrl,
+    bool shift,
+    bool alt)
+{
+    return (virtualKey == 'Y' && ctrl && !shift && !alt) ||
+           (virtualKey == 'Z' && ctrl && shift && !alt);
+}
+
+constexpr bool ScreenshotIsRepeatSelectionShortcut(
+    unsigned int virtualKey,
+    bool ctrl,
+    bool shift,
+    bool alt)
+{
+    return virtualKey == 'R' && !ctrl && !shift && !alt;
+}

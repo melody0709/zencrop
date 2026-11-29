@@ -40,8 +40,9 @@ bool OverlayWindow::IsEditingScreenshotText() const {
     if (AnnotationEditSessionHasDraft(m_annotationEditSession) &&
         AnnotationEditSessionDraft(m_annotationEditSession).id ==
             ScreenshotEditorTextEditingId(m_editorState)) {
-        return AnnotationEditSessionDraft(m_annotationEditSession).type ==
-            ScreenshotToolbarCommand::ToolText;
+        const auto t = AnnotationEditSessionDraft(m_annotationEditSession).type;
+        return t == ScreenshotToolbarCommand::ToolText ||
+               t == ScreenshotToolbarCommand::ToolSpeechBubble;
     }
     // S-E-EXIT E3: text-editing type from Document by pure id (no Host projection).
     const std::wstring editingId = ScreenshotEditorTextEditingId(m_editorState);
@@ -50,7 +51,8 @@ bool OverlayWindow::IsEditingScreenshotText() const {
             m_annotationDocument, editingId, editingAnn)) {
         return false;
     }
-    return editingAnn.type == ScreenshotToolbarCommand::ToolText;
+    return editingAnn.type == ScreenshotToolbarCommand::ToolText ||
+           editingAnn.type == ScreenshotToolbarCommand::ToolSpeechBubble;
 }
 
 void OverlayWindow::CommitScreenshotTextEdit(bool removeEmpty) {
@@ -116,7 +118,8 @@ void OverlayWindow::CommitScreenshotTextEdit(bool removeEmpty) {
         }
     ScreenshotEditorSyncPendingTextAnnotationCreateId(m_editorState, L"");
         AnnotationEditSessionClear(m_annotationEditSession);
-    } else if (ann.type == ScreenshotToolbarCommand::ToolText &&
+    } else if ((ann.type == ScreenshotToolbarCommand::ToolText ||
+                ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) &&
         AnnotationEditSessionHasBeforeFor(m_annotationEditSession, ann.id)) {
         // S-E-30 / S-E-CLOSE-6 / S-E-EXIT E3: text modify commit Document-first; no Host rebuild.
         AnnotationSnapshot after;
@@ -376,10 +379,11 @@ bool OverlayWindow::HandleScreenshotTextKeyDown(WPARAM wParam) {
     switch (wParam) {
     case VK_ESCAPE:
         CommitScreenshotTextEdit(true);
-        if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolText)) {
+        if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolText) ||
+            ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolSpeechBubble)) {
             ScreenshotApplyToolbarToolSession(
                 m_editorState,
-                ScreenshotToolbarCommand::ToolText,
+                ScreenshotEditorActiveTool(m_editorState),
                 m_annotationHistory.canUndo(),
                 m_annotationHistory.canRedo());
         }
@@ -821,7 +825,8 @@ bool OverlayWindow::HandleScreenshotLButtonDown(HWND hwnd, POINT pt) {
             selectedAnnForHandle, pt,
             ScreenshotEditorToolStyleOf(m_editorState).geometryPenWidth);
         const bool selectedIsText =
-            selectedAnnStorage.type == ScreenshotToolbarCommand::ToolText;
+            selectedAnnStorage.type == ScreenshotToolbarCommand::ToolText ||
+            selectedAnnStorage.type == ScreenshotToolbarCommand::ToolSpeechBubble;
         if (selectedIsText) {
             const auto& selectedTextAnn = selectedAnnStorage;
             const bool textFrameMove =
@@ -923,7 +928,8 @@ ScreenshotEditorSetAnnotationOriginalTextFontSize(m_editorState, TextAnnotationF
             // S-B-19: annotation geometry scratch sole on m_editorState.
             ScreenshotEditorSetAnnotationOriginalRect(m_editorState, (ann.start).x, (ann.start).y, (ann.end).x, (ann.end).y);
             if (IsRectLikeScreenshotAnnotationLocal(ann) ||
-                ann.type == ScreenshotToolbarCommand::ToolText) {
+                ann.type == ScreenshotToolbarCommand::ToolText ||
+                ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) {
                 RECT originalRect = GetRectLikeAnnotationRectLocal(ann);
                 // S-B-19: annotation geometry scratch sole on m_editorState.
                 ScreenshotEditorSetAnnotationOriginalRect(m_editorState, originalRect.left, originalRect.top, originalRect.right, originalRect.bottom);
@@ -933,7 +939,7 @@ ScreenshotEditorSetAnnotationOriginalTextFontSize(m_editorState, TextAnnotationF
 ScreenshotEditorSetAnnotationOriginalAux(m_editorState, ann.auxPoint.x, ann.auxPoint.y);
 ScreenshotEditorSetAnnotationOriginalRoundedRadius(m_editorState, ann.roundedRadius);
 ScreenshotEditorSetAnnotationOriginalAngle(m_editorState, ann.angle);
-ScreenshotEditorSetAnnotationOriginalTextFontSize(m_editorState, ann.type == ScreenshotToolbarCommand::ToolText ? TextAnnotationFontSizeFLocal(ann) : 0.0);
+ScreenshotEditorSetAnnotationOriginalTextFontSize(m_editorState, (ann.type == ScreenshotToolbarCommand::ToolText || ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) ? TextAnnotationFontSizeFLocal(ann) : 0.0);
             RECT originalSource = ann.type == ScreenshotToolbarCommand::ToolMagnifier ?
                 ScreenshotMagnifierSourceRect(ann) :
                 ScreenshotAnnotationNormalizeRect(ann.magnifierSourceStart, ann.magnifierSourceEnd);
@@ -1012,8 +1018,10 @@ ScreenshotEditorSetAnnotationOriginalTextFontSize(m_editorState, ann.type == Scr
             annStorage = orderedHitAnns[static_cast<size_t>(orderedHit)];
         }
         const auto& ann = annStorage;
-        if (ann.type == ScreenshotToolbarCommand::ToolText &&
-            ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolText)) {
+        if ((ann.type == ScreenshotToolbarCommand::ToolText &&
+             ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolText)) ||
+            (ann.type == ScreenshotToolbarCommand::ToolSpeechBubble &&
+             ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolSpeechBubble))) {
             ScreenshotAnnotationHandle textHandle = ScreenshotAnnotationHitTestHandleLocal(
                 ann, pt, ScreenshotEditorToolStyleOf(m_editorState).geometryPenWidth);
             if (textHandle == ScreenshotAnnotationHandle::TopRight) {
@@ -1432,7 +1440,8 @@ bool OverlayWindow::HandleScreenshotMouseMove(POINT pt) {
             return true;
         }
         auto& ann = AnnotationEditSessionDraft(m_annotationEditSession);
-        if (ann.type == ScreenshotToolbarCommand::ToolArrow) {
+        if (ann.type == ScreenshotToolbarCommand::ToolArrow ||
+            ann.type == ScreenshotToolbarCommand::ToolMeasure) {
             if (ScreenshotEditorActiveAnnotationHandle(m_editorState) == ScreenshotAnnotationHandle::StartPoint) {
                 ann.start = clamped;
                 ann.end = POINT{ ScreenshotEditorAnnotationOriginalEndX(m_editorState), ScreenshotEditorAnnotationOriginalEndY(m_editorState) };
@@ -1468,6 +1477,30 @@ bool OverlayWindow::HandleScreenshotMouseMove(POINT pt) {
                        ann.points.size() >= 2) {
                 ann.points.back() = clamped;
             }
+        } else if (ann.type == ScreenshotToolbarCommand::ToolSpeechBubble) {
+            RECT original = NormalizeRectLocal({
+                ScreenshotEditorAnnotationOriginalStartX(m_editorState),
+                ScreenshotEditorAnnotationOriginalStartY(m_editorState),
+                ScreenshotEditorAnnotationOriginalEndX(m_editorState),
+                ScreenshotEditorAnnotationOriginalEndY(m_editorState)
+            });
+            const AdjustAction resizeAction =
+                AdjustActionFromScreenshotHandleLocal(ScreenshotEditorActiveAnnotationHandle(m_editorState));
+            POINT resizePoint = clamped;
+            if (!IsZeroAngleLocal(ScreenshotEditorAnnotationOriginalAngle(m_editorState))) {
+                resizePoint = UnrotatePointAroundCenterLocal(
+                    clamped,
+                    ScreenshotAnnotationRectCenter(original),
+                    ScreenshotEditorAnnotationOriginalAngle(m_editorState));
+            }
+            RECT resized = ApplyAdjustActionToRectLocal(
+                original,
+                resizeAction,
+                GetResizeDragStartPointLocal(original, resizeAction, resizePoint),
+                resizePoint,
+                ScaleScreenshotSelectionMetricLocal(48));
+            ann.start = { resized.left, resized.top };
+            ann.end = { resized.right, resized.bottom };
         } else if (ann.type == ScreenshotToolbarCommand::ToolText) {
             RECT original = NormalizeRectLocal({
                 ScreenshotEditorAnnotationOriginalStartX(m_editorState),
@@ -1787,15 +1820,24 @@ bool OverlayWindow::HandleScreenshotLButtonUp(HWND hwnd) {
         static_cast<int>(m_screenshotBrokenLinePoints.size()));
             }
         }
+        const ScreenshotToolbarCommand activeTool = ScreenshotEditorActiveTool(m_editorState);
         if ((dx * dx + dy * dy) >= (ClickThreshold * ClickThreshold) ||
-            (isFreehandPath && ScreenshotEditorHasFreehandPoints(m_editorState))) {
+            (isFreehandPath && ScreenshotEditorHasFreehandPoints(m_editorState)) ||
+            activeTool == ScreenshotToolbarCommand::ToolSpeechBubble) {
             // Dual-write consume: create style from pure editor active tool.
-            const ScreenshotToolbarCommand activeTool = ScreenshotEditorActiveTool(m_editorState);
             ScreenshotAnnotation ann;
             ann.type = activeTool;
             ann.start = ClampPointToRectLocal(POINT{ ScreenshotEditorAnnotationStartX(m_editorState), ScreenshotEditorAnnotationStartY(m_editorState) }, ScreenshotEditorCropRect(m_editorState));
             ann.end = end;
-            ann.text = L"Text";
+            if (activeTool == ScreenshotToolbarCommand::ToolSpeechBubble &&
+                (dx * dx + dy * dy) < (ClickThreshold * ClickThreshold)) {
+                const RECT crop = ScreenshotEditorCropRect(m_editorState);
+                ann.end = {
+                    (std::min)(crop.right, ann.start.x + ScaleScreenshotSelectionMetricLocal(180)),
+                    (std::min)(crop.bottom, ann.start.y + ScaleScreenshotSelectionMetricLocal(64))
+                };
+            }
+            ann.text = (activeTool == ScreenshotToolbarCommand::ToolSpeechBubble) ? std::wstring() : L"Text";
             ann.serialNumber = 0;
             ann.ellipse = false;
             ann.filling = ScreenshotEditorIsFillingEnabled(m_editorState);
@@ -1822,7 +1864,8 @@ bool OverlayWindow::HandleScreenshotLButtonUp(HWND hwnd) {
                     // S-H residual: pure sole highlight style (Host dual body deleted).
                     ScreenshotAnnotationApplyHighLightStyle(ann, m_editorState);
                 }
-            } else if (activeTool == ScreenshotToolbarCommand::ToolArrow) {
+            } else if (activeTool == ScreenshotToolbarCommand::ToolArrow ||
+                activeTool == ScreenshotToolbarCommand::ToolMeasure) {
                 ann.points = { ann.start, ann.end };
             } else if (activeTool == ScreenshotToolbarCommand::ToolPencil) {
                 ann.points = m_screenshotFreehandPoints;
@@ -1850,7 +1893,7 @@ bool OverlayWindow::HandleScreenshotLButtonUp(HWND hwnd) {
                 ScreenshotMagnifierSetSourceRect(ann, ScreenshotMagnifierFallbackSourceRect(ann));
             }
             // S-E-22: Document-first create; Host vector is GDI projection after Document.
-            ScreenshotAnnotationDocumentCreate(m_annotationDocument, ann, m_editorState);
+            const int createdIdx = ScreenshotAnnotationDocumentCreate(m_annotationDocument, ann, m_editorState);
 
             // S-E-31: create history snapshot sole (Document product-read; Host convert recovery inside).
             // S-E-50: layout index from ResolveSelectedIndex (id sole; index short-life).
@@ -1861,6 +1904,20 @@ bool OverlayWindow::HandleScreenshotLButtonUp(HWND hwnd) {
                 ScreenshotAnnotationDocumentCommitCreateSnapshot(
                     m_annotationDocument, ann, idx, snap);
                 m_annotationHistory.pushCreate(id.empty() ? ann.id : id, snap);
+            }
+            if (activeTool == ScreenshotToolbarCommand::ToolSpeechBubble) {
+                ScreenshotEditorSyncTextEditingById(m_editorState, createdIdx, ann.id);
+                ScreenshotEditorSyncTextEditCaret(m_editorState, 0, -1);
+                ScreenshotEditorSyncPendingTextAnnotationCreateId(m_editorState, L"");
+                AnnotationEditSessionBeginModify(
+                    m_annotationEditSession,
+                    ScreenshotAnnotationDocumentCaptureBeforeSnapshot(
+                        m_annotationDocument, ann, createdIdx),
+                    &ann);
+                ImmAssociateContextEx(hwnd, nullptr, IACE_DEFAULT);
+                SetForegroundWindow(hwnd);
+                SetFocus(hwnd);
+                UpdateScreenshotTextImePosition();
             }
         }
     ScreenshotEditorSetDrawingAnnotation(m_editorState, false);

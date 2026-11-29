@@ -1,5 +1,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include "screenshot/OverlayWindow.h"
+#include "core/GdiHandles.h"
+#include "core/Language.h"
+#include "screenshot/CropAdjustMath.h"
 
 #include "screenshot/ScreenshotAnnotationGeometry.h"
 #include "screenshot/ScreenshotAnnotationHelpers.h"
@@ -82,6 +85,7 @@ void OverlayWindow::LoadScreenshotToolSettings() {
     ScreenshotSettings settings = LoadScreenshotSettings();
 
     ScreenshotEditorSelectToolWithHistory(m_editorState, ScreenshotToolbarCommand::Confirm, m_annotationHistory.canUndo(), m_annotationHistory.canRedo());
+    m_screenshotDoubleClickAction = (std::clamp)(settings.doubleClickAction, 0, 3);
     m_editorState.toolGroupMemory.geometryTool = ScreenshotNormalizeToolGroup(
         ScreenshotToolFromSettingId(settings.annotationGeometryTool, ScreenshotToolbarCommand::ToolGeometry),
         ScreenshotToolbarCommand::ToolGeometry,
@@ -89,7 +93,8 @@ void OverlayWindow::LoadScreenshotToolSettings() {
     m_editorState.toolGroupMemory.markerTool = ScreenshotNormalizeToolGroup(
         ScreenshotToolFromSettingId(settings.annotationMarkerTool, ScreenshotToolbarCommand::ToolMarker),
         ScreenshotToolbarCommand::ToolMarker,
-        ScreenshotToolbarCommand::ToolPencil, ScreenshotToolbarCommand::ToolMarker);
+        ScreenshotToolbarCommand::ToolPencil, ScreenshotToolbarCommand::ToolMarker,
+        ScreenshotToolbarCommand::ToolMeasure);
     m_editorState.toolGroupMemory.arrowTool = ScreenshotNormalizeToolGroup(
         ScreenshotToolFromSettingId(settings.annotationArrowTool, ScreenshotToolbarCommand::ToolArrow),
         ScreenshotToolbarCommand::ToolArrow,
@@ -98,7 +103,8 @@ void OverlayWindow::LoadScreenshotToolSettings() {
     m_editorState.toolGroupMemory.textTool = ScreenshotNormalizeToolGroup(
         ScreenshotToolFromSettingId(settings.annotationTextTool, ScreenshotToolbarCommand::ToolText),
         ScreenshotToolbarCommand::ToolText,
-        ScreenshotToolbarCommand::ToolText, ScreenshotToolbarCommand::ToolWatermark);
+        ScreenshotToolbarCommand::ToolText, ScreenshotToolbarCommand::ToolWatermark,
+        ScreenshotToolbarCommand::ToolSpeechBubble);
     m_editorState.toolGroupMemory.mosaicTool = ScreenshotNormalizeToolGroup(
         ScreenshotToolFromSettingId(settings.annotationMosaicTool, ScreenshotToolbarCommand::ToolMosaic),
         ScreenshotToolbarCommand::ToolMosaic,
@@ -111,13 +117,15 @@ void OverlayWindow::LoadScreenshotToolSettings() {
         activeTool == ScreenshotToolbarCommand::ToolHighLight) {
         m_editorState.toolGroupMemory.geometryTool = activeTool;
     } else if (activeTool == ScreenshotToolbarCommand::ToolPencil ||
-        activeTool == ScreenshotToolbarCommand::ToolMarker) {
+        activeTool == ScreenshotToolbarCommand::ToolMarker ||
+        activeTool == ScreenshotToolbarCommand::ToolMeasure) {
         m_editorState.toolGroupMemory.markerTool = activeTool;
     } else if (activeTool == ScreenshotToolbarCommand::ToolArrow ||
         activeTool == ScreenshotToolbarCommand::ToolBrokenLine ||
         activeTool == ScreenshotToolbarCommand::ToolMagnifier) {
         m_editorState.toolGroupMemory.arrowTool = activeTool;
     } else if (activeTool == ScreenshotToolbarCommand::ToolText ||
+        activeTool == ScreenshotToolbarCommand::ToolSpeechBubble ||
         activeTool == ScreenshotToolbarCommand::ToolWatermark) {
         m_editorState.toolGroupMemory.textTool = activeTool;
     } else if (activeTool == ScreenshotToolbarCommand::ToolMosaic) {
@@ -192,6 +200,8 @@ void OverlayWindow::LoadScreenshotToolSettings() {
     m_editorState.postProcessStyle.roundedCornerRadius = (std::min)((std::max)(settings.roundedCornerRadius, 0), 0x3c);
     m_editorState.cropPrefs.keepAspectRatio = false;
     m_editorState.cropPrefs.aspectRatio = 0.0;
+    m_editorState.cropPrefs.showCropGuides = settings.screenshotShowCropGuides;
+    m_editorState.toolStyle.syncToolColors = settings.screenshotSyncToolColors;
     m_editorState.postProcessStyle.enableEveryScreenshot = settings.postProcessEnabledEveryScreenshot;
     m_editorState.postProcessStyle.mode = (std::min)((std::max)(settings.postProcessMode, 1), 2);
     m_editorState.postProcessStyle.shadowSize = (std::min)((std::max)(settings.postProcessShadowSize, 0), 100);
@@ -308,6 +318,8 @@ void OverlayWindow::SaveScreenshotToolSettings() {
     settings.hoverMagnifierPower = m_editorState.hoverMagnifierPrefs.power;
     settings.hoverMagnifierColorFormat = m_editorState.hoverMagnifierPrefs.colorFormat;
     settings.hoverMagnifierShowCoord = m_editorState.hoverMagnifierPrefs.showCoord;
+    settings.screenshotSyncToolColors = m_editorState.toolStyle.syncToolColors;
+    settings.screenshotShowCropGuides = m_editorState.cropPrefs.showCropGuides;
 
     SaveScreenshotSettings(settings);
     // S-B-12: toolSettingsDirty sole on m_editorState.
@@ -826,4 +838,308 @@ void OverlayWindow::RestoreDefaultToolbarState() {
     m_editorState.cropPrefs.aspectRatio = aspectRatio;
     m_editorState.postProcessStyle.enabled = postProcessEnabled;
     // LoadScreenshotToolSettings already Syncs; re-mirror fields restored after load.
+}
+
+namespace {
+
+constexpr wchar_t kCropBoundsDlgClass[] = L"ZenCrop.CropBoundsDialog";
+std::once_flag s_cropBoundsDlgClassReg;
+
+constexpr int kBoundsEditX = 4101;
+constexpr int kBoundsEditY = 4102;
+constexpr int kBoundsEditW = 4103;
+constexpr int kBoundsEditH = 4104;
+constexpr int kBoundsCheckRatio = 4105;
+
+struct CropBoundsDialogState {
+    int dpi = 96;
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+    bool keepAspect = false;
+    double aspectRatio = 1.0;
+    bool accepted = false;
+    bool updatingRatio = false;
+    HFONT fontHandle() const { return font.get(); }
+    zencrop::ScopedHFONT font;
+    HWND hEditX = nullptr;
+    HWND hEditY = nullptr;
+    HWND hEditW = nullptr;
+    HWND hEditH = nullptr;
+    HWND hCheckRatio = nullptr;
+};
+
+int BoundsScale(int px, int dpi) {
+    return MulDiv(px, (std::max)(96, dpi), 96);
+}
+
+bool TryParseDlgInt(HWND edit, int& outVal) {
+    if (!edit) return false;
+    wchar_t buf[64] = {};
+    GetWindowTextW(edit, buf, 64);
+    wchar_t* endPtr = nullptr;
+    const long parsed = std::wcstol(buf, &endPtr, 10);
+    if (endPtr == buf) return false;
+    while (*endPtr == L' ' || *endPtr == L'\t') ++endPtr;
+    if (*endPtr != L'\0') return false;
+    outVal = static_cast<int>(parsed);
+    return true;
+}
+
+void SetDlgIntText(HWND edit, int value) {
+    if (!edit) return;
+    SetWindowTextW(edit, std::to_wstring(value).c_str());
+}
+
+LRESULT CALLBACK CropBoundsDialogProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* state = reinterpret_cast<CropBoundsDialogState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    switch (msg) {
+    case WM_NCCREATE: {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        state = reinterpret_cast<CropBoundsDialogState*>(cs->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(state));
+        return TRUE;
+    }
+    case WM_CREATE: {
+        if (!state) return -1;
+        const int dpi = state->dpi;
+        const auto S = [dpi](int px) { return BoundsScale(px, dpi); };
+        const bool zh = S::IsChinese();
+
+        state->font.reset(CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+            DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI"));
+        const HINSTANCE hInst = GetModuleHandleW(nullptr);
+        auto setFont = [&](HWND ctrl) {
+            if (ctrl && state->font) {
+                SendMessageW(ctrl, WM_SETFONT, reinterpret_cast<WPARAM>(state->font.get()), TRUE);
+            }
+        };
+
+        const int margin = S(16);
+        const int labelW = S(42);
+        const int editW = S(78);
+        const int colGap = S(16);
+        const int rowH = S(24);
+        const int rowGap = S(12);
+        const int col2X = margin + labelW + editW + colGap;
+
+        HWND lX = CreateWindowExW(0, L"STATIC", L"X:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            margin, margin, labelW, rowH, hwnd, nullptr, hInst, nullptr);
+        state->hEditX = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            margin + labelW, margin, editW, rowH, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBoundsEditX)), hInst, nullptr);
+
+        HWND lY = CreateWindowExW(0, L"STATIC", L"Y:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            col2X, margin, labelW, rowH, hwnd, nullptr, hInst, nullptr);
+        state->hEditY = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            col2X + labelW, margin, editW, rowH, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBoundsEditY)), hInst, nullptr);
+
+        const int row2Y = margin + rowH + rowGap;
+        HWND lW = CreateWindowExW(0, L"STATIC", zh ? L"\u5bbd(W):" : L"W:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            margin, row2Y, labelW, rowH, hwnd, nullptr, hInst, nullptr);
+        state->hEditW = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            margin + labelW, row2Y, editW, rowH, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBoundsEditW)), hInst, nullptr);
+
+        HWND lH = CreateWindowExW(0, L"STATIC", zh ? L"\u9ad8(H):" : L"H:", WS_CHILD | WS_VISIBLE | SS_CENTERIMAGE,
+            col2X, row2Y, labelW, rowH, hwnd, nullptr, hInst, nullptr);
+        state->hEditH = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+            col2X + labelW, row2Y, editW, rowH, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBoundsEditH)), hInst, nullptr);
+
+        const int row3Y = row2Y + rowH + rowGap;
+        state->hCheckRatio = CreateWindowExW(0, L"BUTTON", zh ? L"\u9501\u5b9a\u5bbd\u9ad8\u6bd4" : L"Lock aspect ratio",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+            margin, row3Y, labelW * 2 + editW * 2 + colGap, S(22),
+            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kBoundsCheckRatio)), hInst, nullptr);
+
+        const int btnY = row3Y + S(22) + S(14);
+        const int btnW = S(84);
+        const int btnH = S(28);
+        const int totalClientW = col2X + labelW + editW + margin;
+        HWND bOk = CreateWindowExW(0, L"BUTTON", zh ? L"\u786e\u5b9a" : L"OK",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON,
+            totalClientW - margin - btnW * 2 - S(10), btnY, btnW, btnH,
+            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDOK)), hInst, nullptr);
+        HWND bCancel = CreateWindowExW(0, L"BUTTON", zh ? L"\u53d6\u6d88" : L"Cancel",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            totalClientW - margin - btnW, btnY, btnW, btnH,
+            hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(IDCANCEL)), hInst, nullptr);
+
+        for (HWND ctrl : { lX, state->hEditX, lY, state->hEditY, lW, state->hEditW, lH, state->hEditH, state->hCheckRatio, bOk, bCancel }) {
+            setFont(ctrl);
+        }
+
+        state->updatingRatio = true;
+        SetDlgIntText(state->hEditX, state->x);
+        SetDlgIntText(state->hEditY, state->y);
+        SetDlgIntText(state->hEditW, state->w);
+        SetDlgIntText(state->hEditH, state->h);
+        state->updatingRatio = false;
+        SendMessageW(state->hCheckRatio, BM_SETCHECK, state->keepAspect ? BST_CHECKED : BST_UNCHECKED, 0);
+        SetFocus(state->hEditW);
+        SendMessageW(state->hEditW, EM_SETSEL, 0, -1);
+        return FALSE;
+    }
+    case WM_COMMAND: {
+        if (!state) break;
+        const int id = LOWORD(wParam);
+        const int code = HIWORD(wParam);
+        if (id == kBoundsCheckRatio && code == BN_CLICKED) {
+            state->keepAspect = (SendMessageW(state->hCheckRatio, BM_GETCHECK, 0, 0) == BST_CHECKED);
+            if (state->keepAspect) {
+                int w = 0, h = 0;
+                if (TryParseDlgInt(state->hEditW, w) && TryParseDlgInt(state->hEditH, h) && w > 0 && h > 0) {
+                    state->aspectRatio = static_cast<double>(w) / static_cast<double>(h);
+                }
+            }
+            return 0;
+        }
+        if ((id == kBoundsEditW || id == kBoundsEditH) && code == EN_CHANGE && !state->updatingRatio && state->keepAspect && state->aspectRatio > 0.0) {
+            int val = 0;
+            if (id == kBoundsEditW && TryParseDlgInt(state->hEditW, val) && val > 0) {
+                state->updatingRatio = true;
+                SetDlgIntText(state->hEditH, (std::max)(1, static_cast<int>(std::lround(static_cast<double>(val) / state->aspectRatio))));
+                state->updatingRatio = false;
+            } else if (id == kBoundsEditH && TryParseDlgInt(state->hEditH, val) && val > 0) {
+                state->updatingRatio = true;
+                SetDlgIntText(state->hEditW, (std::max)(1, static_cast<int>(std::lround(static_cast<double>(val) * state->aspectRatio))));
+                state->updatingRatio = false;
+            }
+            return 0;
+        }
+        if (id == IDOK) {
+            int nx = state->x, ny = state->y, nw = state->w, nh = state->h;
+            if (TryParseDlgInt(state->hEditX, nx) &&
+                TryParseDlgInt(state->hEditY, ny) &&
+                TryParseDlgInt(state->hEditW, nw) &&
+                TryParseDlgInt(state->hEditH, nh)) {
+                state->x = nx;
+                state->y = ny;
+                state->w = nw;
+                state->h = nh;
+                state->keepAspect = (SendMessageW(state->hCheckRatio, BM_GETCHECK, 0, 0) == BST_CHECKED);
+                state->accepted = true;
+                DestroyWindow(hwnd);
+            } else {
+                MessageBeep(MB_ICONWARNING);
+            }
+            return 0;
+        }
+        if (id == IDCANCEL) {
+            DestroyWindow(hwnd);
+            return 0;
+        }
+        break;
+    }
+    case WM_CLOSE:
+        DestroyWindow(hwnd);
+        return 0;
+    case WM_DESTROY:
+        if (state) {
+            state->font.reset();
+        }
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
+} // namespace
+
+bool OverlayWindow::OpenCropBoundsDialog() {
+    if (!m_window || !IsWindow(m_window) || m_state != OverlayState::Adjust) {
+        return false;
+    }
+    const RECT current = ScreenshotEditorCropRect(m_editorState);
+    const int curW = current.right - current.left;
+    const int curH = current.bottom - current.top;
+    if (curW <= 0 || curH <= 0) return false;
+
+    std::call_once(s_cropBoundsDlgClassReg, []() {
+        WNDCLASSEXW wcex = { sizeof(wcex) };
+        wcex.style = CS_HREDRAW | CS_VREDRAW;
+        wcex.hInstance = GetModuleHandleW(nullptr);
+        wcex.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+        wcex.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+        wcex.lpszClassName = kCropBoundsDlgClass;
+        wcex.lpfnWndProc = CropBoundsDialogProc;
+        RegisterClassExW(&wcex);
+    });
+
+    CropBoundsDialogState state;
+    state.dpi = static_cast<int>(GetDpiForWindow(m_window));
+    if (state.dpi <= 0) state.dpi = 96;
+    state.x = current.left;
+    state.y = current.top;
+    state.w = curW;
+    state.h = curH;
+    state.keepAspect = ScreenshotEditorIsKeepAspectRatio(m_editorState);
+    state.aspectRatio = (ScreenshotEditorAspectRatio(m_editorState) > 0.0)
+        ? ScreenshotEditorAspectRatio(m_editorState)
+        : (static_cast<double>(curW) / static_cast<double>(curH));
+
+    const auto S = [&](int px) { return BoundsScale(px, state.dpi); };
+    const int clientW = S(16 * 2 + 42 * 2 + 78 * 2 + 16);
+    const int clientH = S(16 + 24 + 12 + 24 + 12 + 22 + 14 + 28 + 16);
+    const DWORD style = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_CLIPCHILDREN;
+    const DWORD exStyle = WS_EX_DLGMODALFRAME | WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    RECT winRc = { 0, 0, clientW, clientH };
+    AdjustWindowRectEx(&winRc, style, FALSE, exStyle);
+    const int winW = winRc.right - winRc.left;
+    const int winH = winRc.bottom - winRc.top;
+
+    POINT anchor = { (current.left + current.right) / 2, (current.top + current.bottom) / 2 };
+    HMONITOR mon = MonitorFromPoint(anchor, MONITOR_DEFAULTTONEAREST);
+    MONITORINFO mi = { sizeof(mi) };
+    GetMonitorInfoW(mon, &mi);
+    const int posX = mi.rcWork.left + ((mi.rcWork.right - mi.rcWork.left) - winW) / 2;
+    const int posY = mi.rcWork.top + ((mi.rcWork.bottom - mi.rcWork.top) - winH) / 2;
+
+    ReleaseCapture();
+    HWND dlg = CreateWindowExW(exStyle, kCropBoundsDlgClass,
+        S::IsChinese() ? L"\u8c03\u6574\u9009\u533a\u5750\u6807\u4e0e\u5c3a\u5bf8" : L"Selection Bounds",
+        style, posX, posY, winW, winH, m_window, nullptr, GetModuleHandleW(nullptr), &state);
+    if (!dlg) {
+        if (m_window && IsWindow(m_window)) {
+            SetFocus(m_window);
+            SetCapture(m_window);
+        }
+        return false;
+    }
+
+    EnableWindow(m_window, FALSE);
+    ShowWindow(dlg, SW_SHOW);
+    UpdateWindow(dlg);
+
+    MSG msg = {};
+    while (IsWindow(dlg) && GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (!IsDialogMessageW(dlg, &msg)) {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+
+    if (m_window && IsWindow(m_window)) {
+        EnableWindow(m_window, TRUE);
+        SetFocus(m_window);
+        SetCapture(m_window);
+    }
+
+    if (!state.accepted) {
+        return false;
+    }
+
+    const RECT bounds = ScreenshotEditorCropBounds(m_editorState);
+    RECT updated = current;
+    const double ratio = state.aspectRatio > 0.0 ? state.aspectRatio : (static_cast<double>(curW) / static_cast<double>(curH));
+    if (!ScreenshotApplyNumericBounds(state.x, state.y, state.w, state.h, bounds, MinCropSize, state.keepAspect, ratio, &updated)) {
+        return false;
+    }
+    m_editorState.cropPrefs.keepAspectRatio = state.keepAspect;
+    m_editorState.cropPrefs.aspectRatio = state.keepAspect
+        ? (static_cast<double>(updated.right - updated.left) / static_cast<double>((std::max)(1L, updated.bottom - updated.top)))
+        : 0.0;
+    ScreenshotEditorSyncCropRect(m_editorState, updated.left, updated.top, updated.right, updated.bottom);
+    ClampCropRect();
+    UpdateOverlay();
+    return true;
 }

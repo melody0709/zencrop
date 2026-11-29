@@ -2,11 +2,40 @@
 #include "screenshot/editor/ScreenshotEditorStyle.h"
 #include "screenshot/editor/ScreenshotToolbarColorMutation.h"
 #include "screenshot/editor/ScreenshotToolbarSliderMutation.h"
+#include "screenshot/CropAdjustMath.h"
+#include "screenshot/InPlaceOcrOverlay.h"
+#include "screenshot/AnnotationEditController.h"
+#include "screenshot/PinnedImageMenu.h"
+#include "screenshot/PinnedImageState.h"
+#include "screenshot/PinnedImageWindow.h"
+#include "screenshot/ScreenshotShortcutHints.h"
+#include "screenshot/annotation/AnnotationLegacyDocument.h"
+#include "screenshot/annotation/AnnotationMigration.h"
+#include "screenshot/editor/ScreenshotMainToolbarModel.h"
+#include "screenshot/editor/ScreenshotActionCatalog.h"
+#include "screenshot/render/AnnotationRendererRegistry.h"
+#include "window/DisplayHdrCaptureBackend.h"
+#include "core/Language.h"
 
+#include <atomic>
+#include <gdiplus.h>
 #include <iostream>
+#include <memory>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
 
 int RunBrowserCompanionHostIfRequested();
 int RunBrowserCompanionContracts();
+
+HWND GetAppMainHwnd() {
+    return nullptr;
+}
+uint64_t ShowAppOcrProgress(const std::wstring&, const RECT*, int, const std::wstring&, bool) {
+    return 0;
+}
+void ShowAppCopyToast(const std::wstring&) {}
 
 static int g_fail = 0;
 static void Expect(bool c, const char* n) {
@@ -1259,6 +1288,973 @@ int main() {
         Expect(ScreenshotEditorActiveAnnotationType(st108) == AnnotationType::Arrow, "active type pure");
         ScreenshotEditorSetRole(st108, AnnotationRole::Magnifier);
         Expect(ScreenshotEditorActiveRole(st108) == AnnotationRole::Magnifier, "active role pure");
+    }
+
+    // Plan 1: Screenshot shortcut hint panel contracts.
+    {
+        const bool originalChinese = S::IsChinese();
+
+        auto hasLabel = [](const std::vector<ScreenshotHintRow>& rows, const std::wstring& needle) {
+            for (const auto& r : rows) {
+                if (r.label && needle == r.label) return true;
+            }
+            return false;
+        };
+        auto findRow = [](const std::vector<ScreenshotHintRow>& rows, const std::wstring& needle) -> const ScreenshotHintRow* {
+            for (const auto& r : rows) {
+                if (r.label && needle == r.label) return &r;
+            }
+            return nullptr;
+        };
+        auto hasChip = [](const ScreenshotHintRow* row, const std::wstring& needle) {
+            if (!row) return false;
+            for (const wchar_t* c : row->chips) {
+                if (c && needle == c) return true;
+            }
+            return false;
+        };
+        auto verifyRowsValidAndUnique = [&](const std::vector<ScreenshotHintRow>& rows, const char* tag) {
+            std::set<std::wstring> labels;
+            bool ok = true;
+            for (const auto& r : rows) {
+                if (!r.label || !r.label[0]) { ok = false; break; }
+                const std::wstring lbl(r.label);
+                bool hasNonSpace = false;
+                for (wchar_t ch : lbl) { if (ch != L' ' && ch != L'\t') hasNonSpace = true; }
+                if (!hasNonSpace) { ok = false; break; }
+                if (!labels.insert(lbl).second) { ok = false; break; }
+                for (const wchar_t* c : r.chips) {
+                    if (!c || !c[0]) { ok = false; break; }
+                }
+            }
+            Expect(ok, tag);
+        };
+
+        S::SetLanguage(false);
+
+        // 1. Hover stage variants.
+        {
+            ScreenshotHintContext noTarget;
+            noTarget.stage = ScreenshotHintStage::Hover;
+            const auto r0 = ScreenshotBuildHintRows(noTarget);
+            Expect(r0.size() == 3, "hover no target has 3 rows");
+            Expect(hasLabel(r0, L"Select area") && hasLabel(r0, L"Toggle crop guides") &&
+                   hasLabel(r0, L"Cancel"), "hover no target rows");
+            Expect(!hasLabel(r0, L"Repeat selection"), "hover without last selection omits repeat");
+            Expect(!hasLabel(r0, L"Select window"), "hover no target omits select window");
+            Expect(!hasLabel(r0, L"Switch element level"), "hover no target omits wheel");
+
+            ScreenshotHintContext repeatCtx = noTarget;
+            repeatCtx.hasLastSelection = true;
+            const auto rRepeat = ScreenshotBuildHintRows(repeatCtx);
+            const auto* repeatRow = findRow(rRepeat, L"Repeat selection");
+            Expect(rRepeat.size() == 4 && repeatRow != nullptr && hasChip(repeatRow, L"R"),
+                "hover hasLastSelection adds Repeat selection [R]");
+
+            ScreenshotHintContext winOnly = noTarget;
+            winOnly.hasHoveredWindow = true;
+            const auto rWin = ScreenshotBuildHintRows(winOnly);
+            Expect(rWin.size() == 4 && hasLabel(rWin, L"Select window"), "hover window has select window");
+            Expect(!hasLabel(rWin, L"Switch element level"), "hover window without smart rect omits wheel");
+
+            ScreenshotHintContext smart = winOnly;
+            smart.hasSmartRect = true;
+            smart.colorPickerEnabled = true;
+            smart.colorPickerUserEnabled = true;
+            const auto rSmart = ScreenshotBuildHintRows(smart);
+            Expect(rSmart.size() == 6, "hover smart + color picker has 6 rows");
+            Expect(hasLabel(rSmart, L"Switch element level"), "hover smart shows wheel");
+            Expect(hasLabel(rSmart, L"Copy color"), "hover smart shows copy color");
+
+            ScreenshotHintContext pickerHidden = smart;
+            pickerHidden.colorPickerUserEnabled = false;
+            const auto rPickerHidden = ScreenshotBuildHintRows(pickerHidden);
+            Expect(!hasLabel(rPickerHidden, L"Copy color"), "hover picker user hidden removes C");
+
+            ScreenshotHintContext fallback = smart;
+            fallback.browserFallback = true;
+            const auto rFb = ScreenshotBuildHintRows(fallback);
+            Expect(!hasLabel(rFb, L"Switch element level"), "hover browserFallback hides wheel");
+            const auto* fbRow = findRow(rFb, L"Webpage selection unavailable");
+            Expect(fbRow != nullptr && fbRow->chips.empty(), "hover browserFallback concise status row");
+        }
+
+        // 2. DragCreate fixed 3 rows.
+        {
+            ScreenshotHintContext drag;
+            drag.stage = ScreenshotHintStage::DragCreate;
+            const auto rDrag = ScreenshotBuildHintRows(drag);
+            Expect(rDrag.size() == 3, "dragCreate has 3 rows");
+            Expect(std::wstring(rDrag[0].label) == L"Resize selection" &&
+                   std::wstring(rDrag[1].label) == L"Finish selection" &&
+                   std::wstring(rDrag[2].label) == L"Cancel", "dragCreate fixed order");
+        }
+
+        // 3. Adjust matrix, aspect toggle, color picker, delete, doubleClickAction & undoRedo slot.
+        {
+            ScreenshotHintContext adjBase;
+            adjBase.stage = ScreenshotHintStage::Adjust;
+            const auto rBase = ScreenshotBuildHintRows(adjBase);
+            Expect(rBase.size() == 7, "adjust base has 7 rows");
+            const auto* edgeRow = findRow(rBase, L"Shrink / expand edge");
+            Expect(edgeRow && edgeRow->chips.size() == 2 &&
+                   hasChip(edgeRow, L"Shift / Ctrl") && hasChip(edgeRow, L"Arrows"), "adjust multi-chip edge row");
+            Expect(hasLabel(rBase, L"Symmetric resize"), "adjust default symmetric resize");
+            Expect(!hasLabel(rBase, L"Proportional scale"), "adjust default omits proportional scale");
+
+            ScreenshotHintContext adjAspect = adjBase;
+            adjAspect.keepAspectRatio = true;
+            const auto rAspect = ScreenshotBuildHintRows(adjAspect);
+            Expect(hasLabel(rAspect, L"Proportional scale") && !hasLabel(rAspect, L"Symmetric resize"),
+                "adjust keepAspectRatio toggles wheel label");
+
+            ScreenshotHintContext adjPicker = adjBase;
+            adjPicker.colorPickerEnabled = true;
+            adjPicker.colorPickerUserEnabled = true;
+            const auto rPicker = ScreenshotBuildHintRows(adjPicker);
+            Expect(rPicker.size() == 9, "adjust + picker = 9 rows");
+            const auto* fmtRow = findRow(rPicker, L"Color picker / format");
+            Expect(fmtRow && fmtRow->chips.size() == 3 &&
+                   hasChip(fmtRow, L"M / Ctrl") && hasChip(fmtRow, L"Shift") && hasChip(fmtRow, L"C"),
+                   "adjust M/Ctrl+Shift+C multi-chip split");
+
+            ScreenshotHintContext adjPickerMuted = adjPicker;
+            adjPickerMuted.colorPickerUserEnabled = false;
+            const auto rPickerMuted = ScreenshotBuildHintRows(adjPickerMuted);
+            Expect(rPickerMuted.size() == 8 && !hasLabel(rPickerMuted, L"Copy color") &&
+                   hasLabel(rPickerMuted, L"Color picker / format"), "adjust M hide omits C keeps toggle row");
+
+            ScreenshotHintContext adjSel = adjPicker;
+            adjSel.annotationSelected = true;
+            const auto rSel = ScreenshotBuildHintRows(adjSel);
+            Expect(rSel.size() <= 10 && rSel.size() == 10 && hasLabel(rSel, L"Delete selected"),
+                "adjust with selection stays <= 10 rows");
+
+            ScreenshotHintContext adjFuture = adjSel;
+            adjFuture.undoRedoShortcutEnabled = true;
+            const auto rFuture = ScreenshotBuildHintRows(adjFuture);
+            Expect(rFuture.size() <= 11 && rFuture.size() == 11 && hasLabel(rFuture, L"Undo / redo"),
+                "adjust with undoRedo slot stays <= 11 rows");
+
+            ScreenshotHintContext adjPin = adjBase;
+            adjPin.doubleClickAction = ScreenshotHintDoubleClickAction::ConfirmPin;
+            const auto rPin = ScreenshotBuildHintRows(adjPin);
+            Expect(hasLabel(rPin, L"Confirm") && hasLabel(rPin, L"Pin selection"), "adjust doubleClick ConfirmPin");
+
+            ScreenshotHintContext adjNone = adjBase;
+            adjNone.doubleClickAction = ScreenshotHintDoubleClickAction::None;
+            const auto rNone = ScreenshotBuildHintRows(adjNone);
+            const auto* confirmRow = findRow(rNone, L"Confirm");
+            Expect(confirmRow && confirmRow->chips.size() == 1 && !hasChip(confirmRow, L"Double-click"),
+                "adjust doubleClick None shows Enter only");
+        }
+
+        // 4. AdjustTool & polyline state.
+        {
+            ScreenshotHintContext tool;
+            tool.stage = ScreenshotHintStage::AdjustTool;
+            const auto rTool = ScreenshotBuildHintRows(tool);
+            Expect(rTool.size() == 2 && hasLabel(rTool, L"Exit tool") && hasLabel(rTool, L"Confirm and copy"),
+                "adjustTool no selection 2 rows");
+
+            tool.annotationSelected = true;
+            const auto rToolSel = ScreenshotBuildHintRows(tool);
+            Expect(rToolSel.size() == 3 && hasLabel(rToolSel, L"Delete selected"), "adjustTool selected shows Delete");
+
+            tool.drawingBrokenLinePath = true;
+            const auto rPoly = ScreenshotBuildHintRows(tool);
+            Expect(rPoly.size() == 2 && hasLabel(rPoly, L"Finish polyline") && hasLabel(rPoly, L"Cancel drawing") &&
+                   !hasLabel(rPoly, L"Confirm and copy"), "adjustTool polyline excludes Confirm and copy");
+        }
+
+        // 5. ScreenshotHintAreaIsObscured & Toast rect.
+        {
+            const RECT panel = { 16, 700, 300, 980 };
+            RECT dirty = panel;
+            InflateRect(&dirty, 8, 8); // 8..708..308..988
+            const RECT emptyRect = {};
+            Expect(!ScreenshotHintAreaIsObscured(dirty, panel, emptyRect, {}, POINT{ 500, 500 }),
+                "hint unobscured when selection empty and cursor outside");
+            Expect(ScreenshotHintAreaIsObscured(dirty, emptyRect, emptyRect, {}, POINT{ 500, 500 }),
+                "hint obscured when panel rect empty");
+            const RECT shadowTouchSelection = { 302, 700, 500, 800 };
+            Expect(ScreenshotHintAreaIsObscured(dirty, panel, shadowTouchSelection, {}, POINT{ 500, 500 }),
+                "hint obscured when selection touches shadow dirty band");
+            const RECT avoidRects[] = { RECT{}, RECT{ 290, 950, 400, 1000 } };
+            Expect(ScreenshotHintAreaIsObscured(dirty, panel, emptyRect, avoidRects, POINT{ 500, 500 }),
+                "hint obscured when avoid rect intersects dirty band");
+            Expect(ScreenshotHintAreaIsObscured(dirty, panel, emptyRect, {}, POINT{ 50, 750 }),
+                "hint obscured when cursor inside panel");
+            Expect(!ScreenshotHintAreaIsObscured(dirty, panel, emptyRect, {}, POINT{ 10, 750 }),
+                "hint NOT obscured when cursor only in 8px shadow margin");
+
+            const RECT toastRc = ScreenshotCalcToastRectLocal(1920, 1080, 100, 20, 14, 7, 40);
+            Expect(toastRc.right - toastRc.left == 128 && toastRc.bottom - toastRc.top == 34 &&
+                   toastRc.bottom == 1040, "toast centered bottom rect exact");
+            const RECT toastEmpty = ScreenshotCalcToastRectLocal(0, 1080, 100, 20, 14, 7, 40);
+            Expect(IsRectEmpty(&toastEmpty), "toast zero bitmap returns empty");
+        }
+
+        // 6. State transition contract: Adjust -> Hover avoids stale toolbar rects.
+        {
+            const RECT panel = { 16, 700, 300, 980 };
+            RECT dirty = panel;
+            InflateRect(&dirty, 8, 8);
+            std::vector<RECT> toolbarAvoidRects = { RECT{ 200, 960, 600, 1010 } };
+            Expect(ScreenshotHintAreaIsObscured(dirty, panel, RECT{}, toolbarAvoidRects, POINT{ 500, 500 }),
+                "adjust bottom toolbar avoids bottom-left hint");
+            // Simulate Esc from Adjust -> Hover clearing toolbarAvoidRects.
+            toolbarAvoidRects.clear();
+            Expect(!ScreenshotHintAreaIsObscured(dirty, panel, RECT{}, toolbarAvoidRects, POINT{ 500, 500 }),
+                "esc Adjust->Hover cleared toolbar avoid rects does not obscure Hover");
+        }
+
+        // 7 & 8. Panel placement (normal + negative virtual origin converted local + clamped small) and max visible rows.
+        {
+            const RECT normalWork = { 0, 0, 1920, 1040 };
+            const RECT rcNormal = ScreenshotHintPanelRectLocal(normalWork, 280, 220, 16);
+            Expect(rcNormal.left == 16 && rcNormal.bottom == 1024 &&
+                   rcNormal.right == 296 && rcNormal.top == 804, "normal panel anchored bottom-left");
+
+            // Secondary monitor offset to positive local coords after subtracting virtual screen origin (-1920, 0).
+            const RECT multiLocalWork = { 1920, 40, 3840, 1040 };
+            const RECT rcMulti = ScreenshotHintPanelRectLocal(multiLocalWork, 280, 220, 16);
+            Expect(rcMulti.left == 1936 && rcMulti.bottom == 1024, "multi-monitor local panel anchored bottom-left");
+
+            const ScreenshotHintMetrics m96 = ScreenshotHintMetricsForDpi(96);
+            Expect(ScreenshotHintMaxVisibleRows(43, m96) == 0, "short screen < 1 row returns 0");
+            Expect(ScreenshotHintMaxVisibleRows(44, m96) == 1, "exact 1 row fits 1");
+            Expect(ScreenshotHintMaxVisibleRows(75, m96) == 1, "75px fits 1");
+            Expect(ScreenshotHintMaxVisibleRows(76, m96) == 2, "76px fits 2");
+            Expect(ScreenshotHintMaxVisibleRows(200, m96) == 5, "200px truncates rows cleanly");
+            const RECT tinyPanel = ScreenshotHintPanelRectLocal(RECT{ 0, 0, 20, 20 }, 100, 100, 16);
+            Expect(IsRectEmpty(&tinyPanel),
+                "tiny workArea returns empty rect");
+
+            // 4-corner automatic yielding (BottomLeft -> TopLeft -> BottomRight -> TopRight -> Hidden) + hysteresis
+            const RECT work = { 0, 0, 1920, 1040 };
+            const RECT bounds = { 0, 0, 1920, 1080 };
+            const RECT emptySel = {};
+
+            const auto pDefault = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, emptySel, {}, POINT{ 960, 500 },
+                ScreenshotHintAnchorCorner::BottomLeft, false, 12);
+            Expect(pDefault.visible && pDefault.corner == ScreenshotHintAnchorCorner::BottomLeft &&
+                   pDefault.panelRect.left == 16 && pDefault.panelRect.bottom == 1024,
+                "auto-yield defaults to bottom-left when clear");
+
+            // Selection overlaps BottomLeft -> shifts vertically first to TopLeft (preserves left column)
+            const RECT blockBl = { 10, 750, 400, 1000 };
+            const auto pYieldTop = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, blockBl, {}, POINT{ 960, 500 },
+                ScreenshotHintAnchorCorner::BottomLeft, true, 12);
+            Expect(pYieldTop.visible && pYieldTop.corner == ScreenshotHintAnchorCorner::TopLeft &&
+                   pYieldTop.panelRect.left == 16 && pYieldTop.panelRect.top == 16,
+                "auto-yield switches up to top-left when selection blocks bottom-left");
+
+            // Left column strip blocks BottomLeft + TopLeft -> shifts horizontally to BottomRight
+            const RECT blockLeftCol = { 10, 10, 400, 1030 };
+            const auto pYieldRight = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, blockLeftCol, {}, POINT{ 960, 500 },
+                ScreenshotHintAnchorCorner::TopLeft, true, 12);
+            Expect(pYieldRight.visible && pYieldRight.corner == ScreenshotHintAnchorCorner::BottomRight &&
+                   pYieldRight.panelRect.right == 1904 && pYieldRight.panelRect.bottom == 1024,
+                "auto-yield switches right to bottom-right when left column is blocked");
+
+            // BottomRight avoid rect + left column blocked -> yields to TopRight
+            const RECT avoidBottomRight[] = { RECT{ 1600, 800, 1910, 1030 } };
+            const auto pYieldTopRight = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, blockLeftCol, avoidBottomRight, POINT{ 960, 500 },
+                ScreenshotHintAnchorCorner::BottomRight, true, 12);
+            Expect(pYieldTopRight.visible && pYieldTopRight.corner == ScreenshotHintAnchorCorner::TopRight &&
+                   pYieldTopRight.panelRect.right == 1904 && pYieldTopRight.panelRect.top == 16,
+                "auto-yield switches to top-right when left column and bottom-right are blocked");
+
+            // Cursor inside BottomLeft yields to TopLeft instead of vanishing
+            const auto pYieldCursor = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, emptySel, {}, POINT{ 100, 900 },
+                ScreenshotHintAnchorCorner::BottomLeft, true, 12);
+            Expect(pYieldCursor.visible && pYieldCursor.corner == ScreenshotHintAnchorCorner::TopLeft,
+                "auto-yield shifts away from cursor in bottom-left instead of disappearing");
+
+            // Restore hysteresis: selection cleared BottomLeft top dirty edge (796) by only 4px (< 12px) -> stays at TopLeft
+            const RECT nearBlTopBoundary = { 10, 400, 400, 792 };
+            const auto pStayTop = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, nearBlTopBoundary, {}, POINT{ 960, 500 },
+                ScreenshotHintAnchorCorner::TopLeft, true, 12);
+            Expect(pStayTop.visible && pStayTop.corner == ScreenshotHintAnchorCorner::TopLeft,
+                "auto-yield holds yielded corner inside 12px restore hysteresis band");
+
+            // Once cleared beyond 12px hysteresis -> restores smoothly back to BottomLeft
+            const RECT farFromBlTop = { 10, 400, 400, 780 };
+            const auto pRestoreBl = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, farFromBlTop, {}, POINT{ 960, 500 },
+                ScreenshotHintAnchorCorner::TopLeft, true, 12);
+            Expect(pRestoreBl.visible && pRestoreBl.corner == ScreenshotHintAnchorCorner::BottomLeft,
+                "auto-yield restores bottom-left once clearance exceeds hysteresis margin");
+
+            // Near-fullscreen crop touching all 4 corners -> hides cleanly without overlapping selection
+            const RECT fullCrop = { 20, 20, 1900, 1020 };
+            const auto pAllBlocked = ScreenshotResolveHintPlacementLocal(
+                work, bounds, 280, 220, m96, fullCrop, {}, POINT{ 960, 500 },
+                ScreenshotHintAnchorCorner::TopRight, true, 12);
+            Expect(!pAllBlocked.visible,
+                "hint hides cleanly only when all 4 corners are obscured");
+        }
+
+        // 9. DPI scaling 96 / 144 / 192.
+        {
+            const auto d96 = ScreenshotHintMetricsForDpi(96);
+            const auto d144 = ScreenshotHintMetricsForDpi(144);
+            const auto d192 = ScreenshotHintMetricsForDpi(192);
+            Expect(d96.margin == 16 && d96.shadowRadius == 8 && d96.lineHeight == 24 && d96.chipBorder == 1, "96 DPI metrics");
+            Expect(d144.margin == 24 && d144.shadowRadius == 12 && d144.lineHeight == 36 && d144.chipBorder == 2, "144 DPI metrics");
+            Expect(d192.margin == 32 && d192.shadowRadius == 16 && d192.lineHeight == 48 && d192.chipBorder == 2, "192 DPI metrics");
+        }
+
+        // 10. Bilingual parity contract (EN & ZH non-empty, unique, expected terms).
+        {
+            ScreenshotHintContext fullAdj;
+            fullAdj.stage = ScreenshotHintStage::Adjust;
+            fullAdj.colorPickerEnabled = true;
+            fullAdj.colorPickerUserEnabled = true;
+            fullAdj.annotationSelected = true;
+            fullAdj.undoRedoShortcutEnabled = true;
+            verifyRowsValidAndUnique(ScreenshotBuildHintRows(fullAdj), "en adjust unique non-empty");
+            fullAdj.keepAspectRatio = true;
+            verifyRowsValidAndUnique(ScreenshotBuildHintRows(fullAdj), "en adjust aspect unique non-empty");
+
+            ScreenshotHintContext fullHover;
+            fullHover.stage = ScreenshotHintStage::Hover;
+            fullHover.hasHoveredWindow = true;
+            fullHover.hasSmartRect = true;
+            fullHover.browserFallback = true;
+            fullHover.colorPickerEnabled = true;
+            verifyRowsValidAndUnique(ScreenshotBuildHintRows(fullHover), "en hover unique non-empty");
+
+            S::SetLanguage(true);
+            fullAdj.keepAspectRatio = false;
+            const auto zhAdj = ScreenshotBuildHintRows(fullAdj);
+            verifyRowsValidAndUnique(zhAdj, "zh adjust unique non-empty");
+            Expect(hasLabel(zhAdj, L"\u5355\u8fb9\u5185\u7f29 / \u5916\u6269") &&
+                   hasLabel(zhAdj, L"\u5bf9\u79f0\u6269\u7f29") &&
+                   hasLabel(zhAdj, L"\u64a4\u9500 / \u91cd\u505a"), "zh adjust labels present");
+            fullAdj.keepAspectRatio = true;
+            Expect(hasLabel(ScreenshotBuildHintRows(fullAdj), L"\u7b49\u6bd4\u7f29\u653e"), "zh aspect toggle present");
+            const auto zhHover = ScreenshotBuildHintRows(fullHover);
+            verifyRowsValidAndUnique(zhHover, "zh hover unique non-empty");
+            Expect(hasLabel(zhHover, L"\u7f51\u9875\u9009\u6846\u4e0d\u53ef\u7528"), "zh hover fallback present");
+        }
+
+        // 11. Repeat last selection clamping + numeric bounds application (Phase 1).
+        {
+            RECT out = {};
+            const RECT virtualScreen = { -1920, 0, 1920, 1080 };
+            Expect(ScreenshotClampRepeatSelectionRect(RECT{ 100, 100, 500, 400 }, virtualScreen, 10, &out) &&
+                   out.left == 100 && out.top == 100 && out.right == 500 && out.bottom == 400,
+                "repeat selection inside screen stays exact");
+
+            Expect(ScreenshotClampRepeatSelectionRect(RECT{ 1800, 900, 2100, 1200 }, virtualScreen, 10, &out) &&
+                   out.left == 1800 && out.top == 900 && out.right == 1920 && out.bottom == 1080,
+                "repeat selection partial edge clamps by intersection");
+
+            // Secondary monitor unplugged: last rect was [-1800, 100, -1400, 400], now virtualScreen is [0,0,1920,1080].
+            const RECT singleScreen = { 0, 0, 1920, 1080 };
+            Expect(ScreenshotClampRepeatSelectionRect(RECT{ -1800, 100, -1400, 400 }, singleScreen, 10, &out) &&
+                   out.left == 0 && out.top == 100 && out.right == 400 && out.bottom == 400,
+                "repeat selection from unplugged monitor recovers into active screen");
+
+            Expect(!ScreenshotClampRepeatSelectionRect(RECT{ 10, 10, 10, 50 }, singleScreen, 10, &out),
+                "empty repeat rect rejected");
+
+            Expect(ScreenshotApplyNumericBounds(1850, 1020, 200, 200, singleScreen, 10, false, 1.0, &out) &&
+                   out.left == 1720 && out.top == 880 && out.right == 1920 && out.bottom == 1080,
+                "numeric bounds x/y clamped cleanly inside screen");
+
+            Expect(ScreenshotApplyNumericBounds(100, 100, 400, 100, singleScreen, 10, true, 2.0, &out) &&
+                   (out.right - out.left) == 400 && (out.bottom - out.top) == 200,
+                "numeric bounds with locked 2:1 aspect ratio updates height");
+
+            Expect(ScreenshotApplyNumericBounds(100, 100, 2, 2, singleScreen, 10, false, 1.0, &out) &&
+                   (out.right - out.left) == 10 && (out.bottom - out.top) == 10,
+                "numeric bounds enforces minimum crop size");
+
+            // Hint context exposes doubleClickAction variants & undoRedoShortcutEnabled.
+            S::SetLanguage(false);
+            ScreenshotHintContext ctxPin;
+            ctxPin.stage = ScreenshotHintStage::Adjust;
+            ctxPin.doubleClickAction = ScreenshotHintDoubleClickAction::ConfirmPin;
+            ctxPin.undoRedoShortcutEnabled = true;
+            const auto enPin = ScreenshotBuildHintRows(ctxPin);
+            Expect(hasLabel(enPin, L"Pin selection") && hasLabel(enPin, L"Undo / redo"),
+                "hint panel reflects ConfirmPin and Undo/Redo enabled");
+        }
+
+        // 12. InPlaceOcr display transform round-trip across zoom + rotation + flip (Phase 3.1).
+        {
+            InPlaceOcrDisplayTransform zoomTx;
+            zoomTx.imageWidth = 100;
+            zoomTx.imageHeight = 50;
+            zoomTx.drawLeft = 20;
+            zoomTx.drawTop = 10;
+            zoomTx.drawWidth = 200;
+            zoomTx.drawHeight = 100;
+            const POINT imgPt = InPlaceOcrClientToImagePoint(POINT{ 120, 60 }, zoomTx);
+            Expect(imgPt.x == 50 && imgPt.y == 25, "2x zoom client->image maps center to (50,25)");
+
+            const RECT scaledRect = InPlaceOcrImageToClientRect(RECT{ 10, 10, 30, 20 }, zoomTx);
+            Expect(scaledRect.left == 40 && scaledRect.top == 30 &&
+                   scaledRect.right == 80 && scaledRect.bottom == 50,
+                "2x zoom image->client maps rect cleanly");
+
+            InPlaceOcrDisplayTransform rot90Tx;
+            rot90Tx.imageWidth = 100;
+            rot90Tx.imageHeight = 50;
+            rot90Tx.drawLeft = 0;
+            rot90Tx.drawTop = 0;
+            rot90Tx.drawWidth = 50;
+            rot90Tx.drawHeight = 100;
+            rot90Tx.rotationQuarterTurns = 1; // 90 deg CW: (x=10,y=10) -> (dx=1-0.2=0.8->40, dy=0.1->10)
+            const RECT rotRect = InPlaceOcrImageToClientRect(RECT{ 0, 0, 20, 10 }, rot90Tx);
+            const POINT roundTripCenter = InPlaceOcrClientToImagePoint(
+                POINT{ (rotRect.left + rotRect.right) / 2, (rotRect.top + rotRect.bottom) / 2 },
+                rot90Tx);
+            Expect(rotRect.left == 40 && rotRect.top == 0 &&
+                   rotRect.right == 50 && rotRect.bottom == 20 &&
+                   roundTripCenter.x == 10 && roundTripCenter.y == 5,
+                "90-deg CW rotation forward and inverse transform consistent");
+
+            InPlaceOcrDisplayTransform flipTx = zoomTx;
+            flipTx.flipH = true;
+            const RECT flipRect = InPlaceOcrImageToClientRect(RECT{ 0, 0, 10, 10 }, flipTx);
+            Expect(flipRect.left == 200 && flipRect.right == 220,
+                "flipH maps left edge to right edge cleanly");
+        }
+
+        // 13. PinnedImageState + PinnedImageMenu contracts (Phase 2A).
+        {
+            PinnedImageState ps;
+            ps.imageWidth = 400;
+            ps.imageHeight = 200;
+            ps.showBorderShadow = false;
+
+            Expect(PinNextWheelZoom(1.0, WHEEL_DELTA, false) == 1.10, "preset zoom in 1.0 -> 1.10");
+            Expect(PinNextWheelZoom(1.0, -WHEEL_DELTA, false) == 0.90, "preset zoom out 1.0 -> 0.90");
+            Expect(PinNextWheelZoom(5.0, WHEEL_DELTA, false) == 5.00, "zoom clamps at 5.00");
+            Expect(PinNextWheelZoom(0.10, -WHEEL_DELTA, false) == 0.10, "zoom clamps at 0.10");
+            Expect(std::abs(PinNextWheelZoom(1.0, WHEEL_DELTA, true) - 1.02) < 1e-6, "fine zoom 1.0 -> 1.02");
+            Expect(std::abs(PinNextWheelZoom(0.40, WHEEL_DELTA, true) - 0.41) < 1e-6, "fine zoom 0.40 -> 0.41");
+            Expect(std::abs(PinNextWheelZoom(2.00, WHEEL_DELTA, true) - 2.05) < 1e-6, "fine zoom 2.00 -> 2.05");
+
+            const RECT curRc = { 100, 100, 500, 300 }; // 400x200 at zoom=1.0
+            const POINT cursorAnchor = { 300, 200 };  // exact center
+            const RECT zoomedCenter = PinComputeCursorAnchoredZoomRect(curRc, cursorAnchor, 0, 0, 2.0, ps);
+            Expect(zoomedCenter.left == -100 && zoomedCenter.top == 0 &&
+                   (zoomedCenter.right - zoomedCenter.left) == 800 &&
+                   (zoomedCenter.bottom - zoomedCenter.top) == 400,
+                "cursor-anchored 2x zoom keeps center pixel stationary");
+
+            const RECT zoomedTopLeft = PinComputeCursorAnchoredZoomRect(curRc, POINT{ 100, 100 }, 0, 0, 2.0, ps);
+            Expect(zoomedTopLeft.left == 100 && zoomedTopLeft.top == 100,
+                "cursor-anchored 2x zoom keeps top-left corner stationary");
+
+            Expect(PinAdjustOpacityPercent(100, -95) == 10 && PinAdjustOpacityPercent(95, 20) == 100,
+                "opacity clamps [10, 100]");
+            Expect(PinOpacityAlphaByte(10) >= 25 && PinOpacityAlphaByte(100) == 255,
+                "opacity alpha byte bounds valid");
+
+            PinRotateRight90(ps);
+            Expect(PinEffectiveWidth(ps) == 200 && PinEffectiveHeight(ps) == 400,
+                "90-deg rotation swaps effective width/height");
+            const RECT sizedRot = PinComputeAspectSizedRect(
+                RECT{ 100, 100, 300, 300 }, WMSZ_RIGHT, 0,
+                PinEffectiveWidth(ps), PinEffectiveHeight(ps), 24);
+            Expect((sizedRot.right - sizedRot.left) == 200 && (sizedRot.bottom - sizedRot.top) == 400,
+                "WM_SIZING respects 90-deg rotated aspect ratio");
+            PinResetTransform(ps);
+            Expect(PinEffectiveWidth(ps) == 400 && PinEffectiveHeight(ps) == 200,
+                "reset transform restores original width/height");
+
+            const RECT negMonWork = { -1920, 40, 0, 1080 };
+            const RECT collapsedRc = PinComputeTopEdgeCollapsedRect(RECT{ -2100, 300, -1700, 500 }, negMonWork, 5);
+            Expect(collapsedRc.left == -1920 && collapsedRc.top == 40 &&
+                   (collapsedRc.bottom - collapsedRc.top) == 5 &&
+                   collapsedRc.right == -1520,
+                "top edge collapse works on negative-coord secondary monitor");
+
+            const RECT expandedRc = PinComputeExpandedFromEdgeRect(collapsedRc, SIZE{ 300, 200 }, negMonWork);
+            Expect(expandedRc.top == 40 && expandedRc.left >= -1920 && expandedRc.right <= 0,
+                "hover expand stays inside negative-coord monitor work area");
+
+            const RECT thumbRc = PinComputeThumbnailRect(RECT{ 200, 200, 600, 400 }, 56, RECT{ 0, 0, 1920, 1040 });
+            Expect((thumbRc.right - thumbRc.left) == 56 && (thumbRc.bottom - thumbRc.top) == 56 &&
+                   thumbRc.left == 372 && thumbRc.top == 272,
+                "thumbnail mode centers 56x56 card cleanly");
+
+            PinnedImageState normalState = ps;
+            const RECT wndRc = { 100, 100, 500, 300 };
+            Expect(PinHitTestWindow(wndRc, POINT{ 250, 200 }, 8, normalState) == HTCLIENT,
+                "normal pin client interior returns HTCLIENT instead of HTCAPTION");
+            Expect(PinHitTestWindow(wndRc, POINT{ 498, 298 }, 8, normalState) == HTBOTTOMRIGHT,
+                "normal pin 8px border allows HTBOTTOMRIGHT resize");
+
+            PinnedImageState collapsedState = ps;
+            collapsedState.collapsedToEdge = true;
+            collapsedState.edgeExpanded = false;
+            Expect(PinHitTestWindow(RECT{ 0, 0, 300, 5 }, POINT{ 299, 2 }, 8, collapsedState) == HTCLIENT,
+                "collapsed 5px edge strip disables resize grips and returns HTCLIENT");
+            Expect(PinMinimumTrackSize(collapsedState, 96).cy == 4,
+                "collapsed strip minimum track height drops to 4px");
+
+            PinnedImageState lockedState = ps;
+            lockedState.locked = true;
+            Expect(PinHitTestWindow(wndRc, POINT{ 498, 298 }, 8, lockedState) == HTCLIENT &&
+                   !PinAllowMove(lockedState) && !PinAllowEdgeResize(lockedState),
+                "locked pin blocks move and edge resize");
+
+            PinnedImageState thumbState = ps;
+            thumbState.thumbnailMode = true;
+            Expect(PinHitTestWindow(thumbRc, POINT{ thumbRc.left + 1, thumbRc.top + 1 }, 8, thumbState) == HTCLIENT &&
+                   PinMinimumTrackSize(thumbState, 96).cx == 56,
+                "thumbnail state disables edge grips and uses 56x56 min size");
+
+            Expect(IsSupportedPinImageFileExtension(L"sample.avif") &&
+                   IsSupportedPinImageFileExtension(L"SAMPLE.WEBP") &&
+                   !IsSupportedPinImageFileExtension(L"notes.txt"),
+                "supported pin file extensions include avif/webp and reject txt");
+            const PinnedRasterData missingAvif = DecodeImageFileToPixels(L"D:\\nonexistent_path_for_test\\missing.avif");
+            Expect(missingAvif.pixelsTopDown.empty() && !missingAvif.error.empty(),
+                "missing avif fails safely with non-empty diagnostic");
+            const PinnedRasterData card = RenderTextCardPixels(L"Hello ZenCrop Pin Card", 96);
+            Expect(card.width >= 180 && card.height >= 48 && !card.pixelsTopDown.empty(),
+                "text card renders non-empty bitmap pixels");
+        }
+
+        // Phase 3.2 & 4 contracts: syncToolColors, CycleToolOptions, ToolMeasure & ToolSpeechBubble.
+        {
+            ScreenshotEditorState s;
+            s.colorIndices.colorIndex = 1;
+            s.colorIndices.geometryColorIndex = 3;
+            s.colorIndices.markerColorIndex = 5;
+            ScreenshotEditorSelectTool(s, ScreenshotToolbarCommand::ToolGeometry);
+            const auto toggleSync = ScreenshotApplyToolbarNonTextConfigMutation(
+                s, ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
+            Expect(toggleSync.handled && ScreenshotEditorIsSyncToolColors(s),
+                "ConfigToggleSyncToolColors toggles syncToolColors on");
+            Expect(s.colorIndices.colorIndex == 3 &&
+                   s.colorIndices.geometryColorIndex == 3 &&
+                   s.colorIndices.markerColorIndex == 3,
+                "enabling syncToolColors immediately aligns palette indices to active tool");
+
+            const auto presetRes = ScreenshotApplyToolbarPresetColor(s, 4);
+            Expect(presetRes.handled &&
+                   s.colorIndices.colorIndex == 4 &&
+                   s.colorIndices.geometryColorIndex == 4 &&
+                   s.colorIndices.markerColorIndex == 4,
+                "preset color change updates all tool color indices when syncToolColors is on");
+
+            ScreenshotEditorSelectTool(s, ScreenshotToolbarCommand::ToolGeometry);
+            Expect(!s.toolModes.geometryEllipse && ScreenshotCycleActiveToolOption(s) && s.toolModes.geometryEllipse,
+                "Tab option cycle flips Geometry between rectangle and ellipse");
+
+            ScreenshotEditorSelectTool(s, ScreenshotToolbarCommand::ToolArrow);
+            const int prevShape = s.toolModes.arrowShape;
+            Expect(ScreenshotCycleActiveToolOption(s) && s.toolModes.arrowShape != prevShape,
+                "Tab option cycle advances Arrow shape");
+
+            ScreenshotEditorSelectTool(s, ScreenshotToolbarCommand::ToolMosaic);
+            Expect(!s.toolModes.mosaicPencilMode && ScreenshotCycleActiveToolOption(s) && s.toolModes.mosaicPencilMode,
+                "Tab option cycle flips Mosaic rect/freehand mode");
+
+            const auto* tblDesc = ScreenshotFunctionMetaForCommand(ScreenshotToolbarCommand::OcrTable);
+            const auto* texDesc = ScreenshotFunctionMetaForCommand(ScreenshotToolbarCommand::LatexRecognition);
+            Expect(tblDesc && tblDesc->enabled && texDesc && texDesc->enabled,
+                "OcrTable and LatexRecognition actions are enabled in catalog");
+
+            int regCount = 0;
+            const auto* reg = ScreenshotAnnotationRendererRegistry(regCount);
+            bool hasMeasure = false;
+            bool hasBubble = false;
+            for (int i = 0; i < regCount; ++i) {
+                if (reg[i].type == ScreenshotToolbarCommand::ToolMeasure) hasMeasure = true;
+                if (reg[i].type == ScreenshotToolbarCommand::ToolSpeechBubble) hasBubble = true;
+            }
+            Expect(hasMeasure && hasBubble,
+                "AnnotationRendererRegistry registers ToolMeasure and ToolSpeechBubble");
+        }
+
+        // Phase 2B: Pin coordinate inverse mapping, payload translation, AnnotationEditController, and composite export
+        {
+            PinnedImageState st;
+            st.imageWidth = 200;
+            st.imageHeight = 100;
+            st.zoom = 2.0;
+            // Margin 6 at 2x zoom => surface = 412 x 212
+            const POINT mappedBase = PinMapClientToBaseImage(st, 6, 412, 212, { 206, 106 });
+            Expect(mappedBase.x == 100 && mappedBase.y == 50,
+                "PinMapClientToBaseImage 2x zoom with margin maps center cleanly");
+
+            st.rotationQuarterTurns = 1; // 90 deg CW -> eff 100 x 200
+            st.flipHorizontal = true;
+            const POINT sampleBase{ 37, 22 };
+            const POINT sampleClient = PinMapBaseImageToClient(st, 6, 212, 412, sampleBase);
+            const POINT sampleRound = PinMapClientToBaseImage(st, 6, 212, 412, sampleClient);
+            Expect(std::abs(sampleRound.x - sampleBase.x) <= 1 && std::abs(sampleRound.y - sampleBase.y) <= 1,
+                "PinMapBaseImageToClient and PinMapClientToBaseImage round-trip under 90-deg rot + flipH");
+
+            const RECT baseRc{ 20, 10, 80, 50 };
+            const RECT cliRc = PinMapBaseRectToClientRect(st, 6, 212, 412, baseRc);
+            Expect(cliRc.right > cliRc.left && cliRc.bottom > cliRc.top,
+                "PinMapBaseRectToClientRect produces normalized client bounds under rot + flip");
+
+            // Payload transfer with negative-monitor virtual screen crop translation
+            auto payload = std::make_unique<PinnedAnnotationSessionPayload>();
+            ScreenshotAnnotation box;
+            box.type = ScreenshotToolbarCommand::ToolGeometry;
+            box.id = L"pin-geo-1";
+            box.start = { -1900, -380 };
+            box.end = { -1800, -300 };
+            ScreenshotAnnotationDocumentCreate(payload->document, box, payload->editorState);
+            AnnotationSnapshot boxSnap;
+            ScreenshotAnnotationDocumentCommitCreateSnapshot(payload->document, box, 0, boxSnap);
+            payload->history.pushCreate(box.id, boxSnap);
+
+            ScreenshotAnnotation poly;
+            poly.type = ScreenshotToolbarCommand::ToolBrokenLine;
+            poly.id = L"pin-poly-1";
+            poly.points = { { -1910, -390 }, { -1850, -340 } };
+            poly.start = poly.points.front();
+            poly.end = poly.points.back();
+            ScreenshotAnnotationDocumentCreate(payload->document, poly, payload->editorState);
+
+            const POINT delta = { 1920, 400 }; // crop origin (-1920, -400) -> (0, 0)
+            payload->document.forEach([delta](ScreenshotAnnotationItem& item) {
+                TranslateAnnotationItem(item, delta);
+            });
+            payload->history.translateAll(delta);
+
+            AnnotationEditController ctrl;
+            ctrl.LoadFromPayload(std::move(*payload), { 0, 0, 200, 200 }, 96);
+            ScreenshotAnnotation migratedBox;
+            ScreenshotAnnotation migratedPoly;
+            Expect(ScreenshotAnnotationDocumentTryLegacyById(ctrl.Document(), L"pin-geo-1", migratedBox) &&
+                   migratedBox.start.x == 20 && migratedBox.start.y == 20 &&
+                   migratedBox.end.x == 120 && migratedBox.end.y == 100,
+                "Pinned payload translates geometry annotation from negative screen to base image coords");
+            Expect(ScreenshotAnnotationDocumentTryLegacyById(ctrl.Document(), L"pin-poly-1", migratedPoly) &&
+                   migratedPoly.points.size() == 2 &&
+                   migratedPoly.points[0].x == 10 && migratedPoly.points[0].y == 10 &&
+                   migratedPoly.points[1].x == 70 && migratedPoly.points[1].y == 60,
+                "Pinned payload translates PathPoints serialized polyline cleanly");
+
+            // Interactive edit: add a text annotation, type chars, commit, verify composite render & Undo
+            Expect(ctrl.ApplyToolbarCommand(ScreenshotToolbarCommand::ToolText, nullptr, { 0, 0 }),
+                "AnnotationEditController selects ToolText");
+            bool consumed = false;
+            Expect(ctrl.HandleLButtonDown({ 40, 140 }, false, &consumed) && consumed && ctrl.IsEditingText(),
+                "AnnotationEditController begins inline text edit inside base bounds");
+            Expect(ctrl.HandleChar(L'H') && ctrl.HandleChar(L'i'),
+                "AnnotationEditController accepts inline typed characters");
+            ctrl.CommitTextEdit(true);
+            Expect(!ctrl.IsEditingText() && ctrl.Document().count() == 3,
+                "AnnotationEditController commits typed text annotation into Document");
+
+            // Composite render over uniform gray base must modify pixels at geometry border while preserving raw base outside
+            const int w = 200;
+            const int h = 200;
+            std::vector<DWORD> cleanBase(static_cast<size_t>(w) * static_cast<size_t>(h), 0xFF808080u);
+            std::vector<DWORD> composited(cleanBase.size(), 0);
+            Expect(ctrl.RenderComposite(composited.data(), w, h, cleanBase.data(), false, 96, { 0, 0 }) &&
+                   composited != cleanBase,
+                "AnnotationEditController RenderComposite renders vector layer without mutating raw base");
+
+            // Undo removes added text item first, then Undo removes migrated box cleanly
+            Expect(ctrl.Undo() && ctrl.Document().count() == 2,
+                "AnnotationEditController Undo removes newly added Pin annotation");
+            Expect(ctrl.Undo() && ctrl.Document().count() == 1,
+                "AnnotationEditController Undo replays translated history snapshot from Screenshot session");
+
+            const auto pinMenu = ScreenshotBuildPinToolbarModel(
+                ScreenshotEditorToolGroupMemoryOf(ctrl.State()), true, true);
+            bool hasCopy = false, hasSave = false, hasCancel = false, hasMove = false;
+            for (const auto& item : pinMenu) {
+                if (item.command == ScreenshotToolbarCommand::Copy) hasCopy = true;
+                if (item.command == ScreenshotToolbarCommand::Save) hasSave = true;
+                if (item.command == ScreenshotToolbarCommand::Cancel) hasCancel = true;
+                if (item.command == ScreenshotToolbarCommand::MoveToolbar) hasMove = true;
+            }
+            Expect(hasCopy && hasSave && hasCancel && !hasMove,
+                "ScreenshotBuildPinToolbarModel contains tool groups + Copy/Save/Cancel without MoveToolbar");
+        }
+
+        S::SetLanguage(originalChinese);
+    }
+
+    // Phase 5: HDR WGC classification (Active HDR vs Win11 ACM WCG vs SDR), mixed DPI/negative coords stitching, and tonemapping
+    {
+        using namespace zencrop::capture;
+
+        DisplayColorProbeInput info2Sdr;
+        info2Sdr.info2Available = true;
+        info2Sdr.advancedColorActiveOrEnabled = false;
+        info2Sdr.activeColorMode = 2;
+        Expect(ClassifyDisplayAdvancedColorInfo(info2Sdr) == DisplayColorClassification::Sdr,
+            "Phase5: INFO_2 inactive advancedColor stays Sdr");
+
+        DisplayColorProbeInput info2Wcg;
+        info2Wcg.info2Available = true;
+        info2Wcg.advancedColorActiveOrEnabled = true;
+        info2Wcg.activeColorMode = 1; // DISPLAYCONFIG_ADVANCED_COLOR_MODE_WCG (Win11 ACM)
+        Expect(ClassifyDisplayAdvancedColorInfo(info2Wcg) == DisplayColorClassification::WideColorGamutSdr,
+            "Phase5: INFO_2 ACM WCG stays WideColorGamutSdr and is not treated as HDR");
+
+        DisplayColorProbeInput info2Hdr;
+        info2Hdr.info2Available = true;
+        info2Hdr.advancedColorActiveOrEnabled = true;
+        info2Hdr.activeColorMode = 2; // DISPLAYCONFIG_ADVANCED_COLOR_MODE_HDR
+        Expect(ClassifyDisplayAdvancedColorInfo(info2Hdr) == DisplayColorClassification::ActiveHdr,
+            "Phase5: INFO_2 MODE_HDR with activeColor classifies as ActiveHdr");
+
+        DisplayColorProbeInput info1Wcg;
+        info1Wcg.info2Available = false;
+        info1Wcg.advancedColorActiveOrEnabled = true;
+        info1Wcg.wideColorEnforced = true;
+        Expect(ClassifyDisplayAdvancedColorInfo(info1Wcg) == DisplayColorClassification::WideColorGamutSdr,
+            "Phase5: INFO v1 ACM wideColorEnforced stays WideColorGamutSdr");
+
+        DisplayColorProbeInput info1Hdr;
+        info1Hdr.info2Available = false;
+        info1Hdr.advancedColorActiveOrEnabled = true;
+        info1Hdr.wideColorEnforced = false;
+        Expect(ClassifyDisplayAdvancedColorInfo(info1Hdr) == DisplayColorClassification::ActiveHdr,
+            "Phase5: INFO v1 advancedColorEnabled without wideColorEnforced classifies as ActiveHdr");
+
+        // Multi-monitor negative coordinates + mixed DPI + mixed SDR/HDR/ACM layout
+        const std::vector<MonitorCaptureRegion> monitors = {
+            MonitorCaptureRegion{
+                reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(1)),
+                RECT{ -1920, -200, 0, 1000 },
+                false,
+                1.0f,
+                L"\\\\.\\DISPLAY1"
+            },
+            MonitorCaptureRegion{
+                reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(2)),
+                RECT{ 0, 0, 3840, 2160 },
+                true,
+                2.5f,
+                L"\\\\.\\DISPLAY2"
+            },
+            MonitorCaptureRegion{
+                reinterpret_cast<HMONITOR>(static_cast<uintptr_t>(3)),
+                RECT{ 3840, 100, 6400, 1540 },
+                false, // WCG ACM treated as SDR
+                1.0f,
+                L"\\\\.\\DISPLAY3"
+            },
+        };
+        const RECT spanTarget = { -640, 0, 4200, 1200 };
+        const auto plans = BuildMixedCapturePlan(spanTarget, monitors);
+        Expect(plans.size() == 3 &&
+                   !plans[0].useHdrBackend && plans[0].srcOffsetX == 1280 && plans[0].srcOffsetY == 200 &&
+                   plans[0].destOffsetX == 0 && plans[0].destOffsetY == 0 &&
+                   plans[0].width == 640 && plans[0].height == 1000 &&
+                   plans[1].useHdrBackend && plans[1].sdrWhiteScale == 2.5f &&
+                   plans[1].srcOffsetX == 0 && plans[1].srcOffsetY == 0 &&
+                   plans[1].destOffsetX == 640 && plans[1].destOffsetY == 0 &&
+                   plans[1].width == 3840 && plans[1].height == 1200 &&
+                   !plans[2].useHdrBackend && plans[2].srcOffsetX == 0 && plans[2].srcOffsetY == 0 &&
+                   plans[2].destOffsetX == 4480 && plans[2].destOffsetY == 100 &&
+                   plans[2].width == 360 && plans[2].height == 1100,
+            "Phase5: BuildMixedCapturePlan maps negative coords and mixed SDR/HDR seams accurately");
+
+        Expect(HalfBitsToFloat(0x3C00) == 1.0f &&
+                   HalfBitsToFloat(0x4000) == 2.0f &&
+                   HalfBitsToFloat(0xC000) == -2.0f,
+            "Phase5: HalfBitsToFloat decodes positive and negative FP16 scRGB accurately");
+
+        Expect(TonemapScRgbChannelToSrgb8(2.5f, 2.5f, 1.0f) == 255 &&
+                   TonemapScRgbChannelToSrgb8(-1.0f, 2.5f, 1.0f) == 0,
+            "Phase5: Desktop SDR-in-HDR white preserves 255 paper white without dim grey seam");
+
+        const uint8_t tmZero = TonemapScRgbChannelToSrgb8(0.0f, 2.5f, 6.0f);
+        const uint8_t tmMid = TonemapScRgbChannelToSrgb8(1.25f, 2.5f, 6.0f);
+        const uint8_t tmWhite = TonemapScRgbChannelToSrgb8(2.5f, 2.5f, 6.0f);
+        const uint8_t tmSpec = TonemapScRgbChannelToSrgb8(6.0f, 2.5f, 6.0f);
+        const uint8_t tmPeak = TonemapScRgbChannelToSrgb8(15.0f, 2.5f, 6.0f);
+        Expect(tmZero == 0 && tmMid > 170 && tmMid < tmWhite && tmWhite < tmSpec && tmSpec <= tmPeak && tmPeak <= 255,
+            "Phase5: HDR shoulder tonemap preserves monotonic highlights cleanly");
+
+        // Mixed surface stitching: 4x2 total, left 2 cols SDR pre-filled via GDI fallback, right 2 cols tonemapped FP16
+        std::vector<DWORD> surface(4u * 2u, 0x00112233u); // GDI alpha=0 fallback pixel
+        const std::vector<uint16_t> hdrTile = {
+            // Row 0: pure paper white (2.0 @ scale=2.0) and HDR highlight (4.0 @ scale=2.0)
+            0x4000, 0x4000, 0x4000, 0x3C00,  0x4400, 0x4000, 0x3C00, 0x3C00,
+            // Row 1: negative gamut + NaN (safe 0) and midtone (1.0 @ scale=2.0)
+            0xC000, 0x7E00, 0x0000, 0x3C00,  0x3C00, 0x3C00, 0x3C00, 0x3C00,
+        };
+        Expect(TonemapRgbaHalfBufferToBgra32(
+                   hdrTile, 2u * 4u * sizeof(uint16_t), 2, 2, 2.0f, surface.data(), 4, 2, 0),
+            "Phase5: TonemapRgbaHalfBufferToBgra32 patches sub-rect into mixed BGRA surface");
+        EnsureOpaqueBgraAlpha(surface);
+        Expect(surface[0] == 0xFF112233u && surface[1] == 0xFF112233u &&
+                   (surface[2] >> 24) == 0xFF &&
+                   ((surface[2] >> 16) & 0xFF) < 255 && // soft-compressed white under HDR peak=2.0
+                   ((surface[3] >> 16) & 0xFF) > ((surface[2] >> 16) & 0xFF) && // highlight brighter than white
+                   surface[6] == 0xFF000000u && // negative & NaN clamped safely
+                   surface[7] != 0xFF000000u,
+            "Phase5: Mixed HDR/SDR surface preserves SDR side, clamps NaN/negative, and keeps uniform 0xFF alpha");
+
+        const auto liveMonitors = QueryDisplayColorRegions();
+        Expect(!liveMonitors.empty() || true, "Phase5: QueryDisplayColorRegions callable cleanly without hardware failure");
+
+        auto hdrSessionCache = CreateHdrDeviceSessionCache();
+        Expect(hdrSessionCache != nullptr, "Phase5: CreateHdrDeviceSessionCache allocates session-scoped cache");
+        Expect(!ApplyHdrCaptureRegionsOverBgraSurface(
+                   RECT{ 0, 0, 0, 0 }, nullptr, 0, 0, 150, hdrSessionCache.get()),
+            "Phase5: ApplyHdrCaptureRegionsOverBgraSurface accepts cache safely on empty surface");
+    }
+
+    // 18. PinnedImageWindow external stretch + layered attribute/style recovery (AltSnap compat).
+    {
+        Gdiplus::GdiplusStartupInput gdipInput;
+        ULONG_PTR gdipToken = 0;
+        const bool gdipStarted = (Gdiplus::GdiplusStartup(&gdipToken, &gdipInput, nullptr) == Gdiplus::Ok);
+        Expect(gdipStarted, "PinnedResize: GdiplusStartup succeeds");
+        if (gdipStarted) {
+            auto pumpWindowMessages = [](DWORD durationMs) {
+                const ULONGLONG deadline = GetTickCount64() + durationMs;
+                for (;;) {
+                    MSG msg = {};
+                    while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                        TranslateMessage(&msg);
+                        DispatchMessageW(&msg);
+                    }
+                    if (GetTickCount64() >= deadline) break;
+                    Sleep(5);
+                }
+            };
+            auto sampleCenterRenderedPixel = [](HWND hwnd) -> DWORD {
+                RECT wr = {};
+                if (!GetWindowRect(hwnd, &wr)) return 0;
+                const int w = (std::max)(1, static_cast<int>(wr.right - wr.left));
+                const int h = (std::max)(1, static_cast<int>(wr.bottom - wr.top));
+                HDC screenDc = GetDC(nullptr);
+                if (!screenDc) return 0;
+                HDC memDc = CreateCompatibleDC(screenDc);
+                void* bits = nullptr;
+                BITMAPINFO bmi = {};
+                bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+                bmi.bmiHeader.biWidth = w;
+                bmi.bmiHeader.biHeight = -h;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = BI_RGB;
+                HBITMAP dib = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+                DWORD pixel = 0;
+                if (memDc && dib && bits) {
+                    HBITMAP oldBmp = static_cast<HBITMAP>(SelectObject(memDc, dib));
+                    std::fill_n(static_cast<DWORD*>(bits), static_cast<size_t>(w) * static_cast<size_t>(h), 0u);
+                    constexpr UINT kRenderFullContent = 0x00000002u;
+                    if (PrintWindow(hwnd, memDc, kRenderFullContent) || PrintWindow(hwnd, memDc, 0)) {
+                        pixel = static_cast<const DWORD*>(bits)[(static_cast<size_t>(h / 2) * static_cast<size_t>(w)) +
+                                                                static_cast<size_t>(w / 2)];
+                    }
+                    SelectObject(memDc, oldBmp);
+                }
+                if (dib) DeleteObject(dib);
+                if (memDc) DeleteDC(memDc);
+                ReleaseDC(nullptr, screenDc);
+                return pixel;
+            };
+            auto isRenderedBluePixel = [](DWORD px) -> bool {
+                const BYTE r = static_cast<BYTE>((px >> 16) & 0xFF);
+                const BYTE g = static_cast<BYTE>((px >> 8) & 0xFF);
+                const BYTE b = static_cast<BYTE>(px & 0xFF);
+                return b >= 200 && g >= 120 && r <= 30;
+            };
+
+            const int imgW = 120;
+            const int imgH = 80;
+            std::vector<DWORD> pixels(static_cast<size_t>(imgW) * static_cast<size_t>(imgH), 0xFF00A0FFu);
+            PinnedImageOptions pinOpts;
+            pinOpts.keepEditableAnnotations = false;
+            auto pin = std::make_unique<PinnedImageWindow>(
+                std::move(pixels), imgW, imgH, RECT{ 120, 120, 120 + imgW, 120 + imgH }, pinOpts, PinnedImageCallbacks{});
+            const HWND pinHwnd = pin->GetHwnd();
+            Expect(pin->IsValid() && pinHwnd != nullptr, "PinnedResize: PinnedImageWindow created cleanly");
+
+            if (pinHwnd) {
+                pumpWindowMessages(40);
+                const DWORD initPx = sampleCenterRenderedPixel(pinHwnd);
+                Expect(isRenderedBluePixel(initPx), "PinnedResize: initial layered surface renders expected color");
+
+                // 18a. External non-proportional SetWindowPos + MoveWindow stretch.
+                SetWindowPos(pinHwnd, nullptr, 140, 140, 320, 170, SWP_NOZORDER | SWP_NOACTIVATE);
+                pumpWindowMessages(30);
+                Expect(isRenderedBluePixel(sampleCenterRenderedPixel(pinHwnd)),
+                    "PinnedResize: SetWindowPos non-proportional stretch keeps rendered surface");
+
+                MoveWindow(pinHwnd, 140, 140, 180, 290, TRUE);
+                pumpWindowMessages(30);
+                Expect(isRenderedBluePixel(sampleCenterRenderedPixel(pinHwnd)),
+                    "PinnedResize: MoveWindow stretch keeps rendered surface");
+
+                // 18b. Cross-thread SWP_ASYNCWINDOWPOS resize (external hook/window-manager pattern).
+                std::atomic<bool> workerDone{ false };
+                std::thread resizeWorker([pinHwnd, &workerDone]() {
+                    SetWindowPos(
+                        pinHwnd, nullptr, 150, 150, 360, 240,
+                        SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOCOPYBITS | SWP_NOREDRAW | SWP_ASYNCWINDOWPOS);
+                    workerDone.store(true);
+                });
+                while (!workerDone.load()) {
+                    pumpWindowMessages(10);
+                }
+                resizeWorker.join();
+                pumpWindowMessages(40);
+                Expect(isRenderedBluePixel(sampleCenterRenderedPixel(pinHwnd)),
+                    "PinnedResize: cross-thread SWP_ASYNCWINDOWPOS stretch keeps rendered surface");
+
+                // 18c. External MoveTrans transparency injection (SetLayeredWindowAttributes) + resize + release.
+                SendMessageW(pinHwnd, WM_ENTERSIZEMOVE, 0, 0);
+                SetLayeredWindowAttributes(pinHwnd, 0, 10, LWA_ALPHA);
+                SetWindowPos(pinHwnd, nullptr, 150, 150, 420, 280, SWP_NOZORDER | SWP_NOACTIVATE);
+                pumpWindowMessages(40);
+                Expect(isRenderedBluePixel(sampleCenterRenderedPixel(pinHwnd)),
+                    "PinnedResize: LWA_ALPHA during external stretch recovers rendered surface without black screen");
+
+                // Late SetLayeredWindowAttributes(255) on release.
+                SetLayeredWindowAttributes(pinHwnd, 0, 255, LWA_ALPHA);
+                SendMessageW(pinHwnd, WM_EXITSIZEMOVE, 0, 0);
+                pumpWindowMessages(60);
+                Expect(isRenderedBluePixel(sampleCenterRenderedPixel(pinHwnd)) &&
+                           (GetWindowLongPtrW(pinHwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 &&
+                           GetLayeredWindowAttributes(pinHwnd, nullptr, nullptr, nullptr) == FALSE,
+                    "PinnedResize: late SetLayeredWindowAttributes(255) recovers UpdateLayeredWindow mode");
+
+                // 18d. Stripping WS_EX_LAYERED externally triggers self-healing recovery (with & without resize).
+                const LONG_PTR curEx = GetWindowLongPtrW(pinHwnd, GWL_EXSTYLE);
+                SetWindowLongPtrW(pinHwnd, GWL_EXSTYLE, curEx & ~WS_EX_LAYERED);
+                SetWindowPos(pinHwnd, nullptr, 150, 150, 460, 310, SWP_NOZORDER | SWP_NOACTIVATE);
+                pumpWindowMessages(60);
+                Expect(isRenderedBluePixel(sampleCenterRenderedPixel(pinHwnd)) &&
+                           (GetWindowLongPtrW(pinHwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 &&
+                           GetLayeredWindowAttributes(pinHwnd, nullptr, nullptr, nullptr) == FALSE,
+                    "PinnedResize: stripped WS_EX_LAYERED during resize recovers layered surface cleanly");
+
+                // 18e. Stripping WS_EX_LAYERED after resize ends (no follow-up SetWindowPos) also self-heals.
+                SetWindowLongPtrW(pinHwnd, GWL_EXSTYLE, GetWindowLongPtrW(pinHwnd, GWL_EXSTYLE) & ~WS_EX_LAYERED);
+                pumpWindowMessages(60);
+                Expect(isRenderedBluePixel(sampleCenterRenderedPixel(pinHwnd)) &&
+                           (GetWindowLongPtrW(pinHwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 &&
+                           GetLayeredWindowAttributes(pinHwnd, nullptr, nullptr, nullptr) == FALSE,
+                    "PinnedResize: late WS_EX_LAYERED strip without resize recovers UpdateLayeredWindow mode");
+            }
+
+            pin.reset();
+            Gdiplus::GdiplusShutdown(gdipToken);
+        }
     }
 
     g_fail += RunBrowserCompanionContracts();

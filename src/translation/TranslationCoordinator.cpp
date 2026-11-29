@@ -531,7 +531,9 @@ TranslationStartResult TranslationCoordinator::OpenTextEntry(
         owner_ = owner;
         sourceRect_ = selectedContext.anchorRect;
         completionOcrMessage_ = 0;
-        completionTranslationMessage_ = WM_APP_SELECTION_TRANSLATION_DONE;
+        completionTranslationMessage_ = selectedContext.routeToScreenshotSession
+            ? WM_APP_SCREENSHOT_TRANSLATION_DONE
+            : WM_APP_SELECTION_TRANSLATION_DONE;
         settings_ = latest;
         selectedSourceLanguage_ = windowRequest.sourceLanguage;
         selectedTargetLanguage_ = windowRequest.targetLanguage;
@@ -639,7 +641,9 @@ TranslationStartResult TranslationCoordinator::StartSelection(
     owner_ = owner;
     sourceRect_ = selectedContext.anchorRect;
     completionOcrMessage_ = 0;
-    completionTranslationMessage_ = WM_APP_SELECTION_TRANSLATION_DONE;
+    completionTranslationMessage_ = selectedContext.routeToScreenshotSession
+        ? WM_APP_SCREENSHOT_TRANSLATION_DONE
+        : WM_APP_SELECTION_TRANSLATION_DONE;
     settings_ = std::move(latest);
     if (reuseWindow) {
         resultWindow_->PrepareForReuse(selectedContext.anchorRect);

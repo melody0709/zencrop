@@ -36,18 +36,18 @@ ZenCrop is implemented as a native Windows C++23 application structured into 7 s
    - Smoke Targets: `smoke_zencrop_core`, `smoke_zencrop_image`.
 
 2. **L1: Platform Layer (`zencrop_platform`)**
-   - `src/window/`: Window modes (`OverlayWindow`, `ReparentWindow`, `ThumbnailWindow`, `ViewportWindow`, `AlwaysOnTop`).
-   - `src/detect/`: MSAA/UIA high-performance UI element boundary search (`SmartDetector`, `SmartDetectorThread`).
-   - `src/net/`: WinHTTP HTTP client (`Network`), local mini HTTP server (`MiniHttpServer`), and local VLM lifecycle management (`LlamaServerManager`).
+   - `src/window/`: Window modes (`ReparentWindow`, `ThumbnailWindow`, `ViewportWindow`, `AlwaysOnTop`), window capture privacy (`WindowCapturePrivacy`), and cross-monitor Active HDR WGC + Tonemap capture (`DisplayHdrCaptureBackend`).
+   - `src/detect/`: MSAA/UIA high-performance UI element boundary search (`SmartDetector`, `SmartDetectorThread`) and WebSocket/Native companion client (`BrowserDomDetector`).
+   - `src/net/`: WinHTTP HTTP client (`Network`), local loopback WebSocket server (`BrowserCompanionWebSocket`), local mini HTTP server (`MiniHttpServer`), and local VLM lifecycle management (`LlamaServerManager`).
    - Smoke Target: `smoke_zencrop_platform`.
 
 3. **L2: OCR Domain Layer (`zencrop_ocr`)**
-   - Engine abstractions (`OcrEngine`), layout analysis (`LayoutEngine` via ONNX Runtime), PaddleOCR local/cloud document materializers, and batch pipeline processing (`src/ocr/batch/`, `src/ocr/document/`).
+   - Engine abstractions (`OcrEngine`, `IVisionOcrPort`), layout analysis (`LayoutEngine` via ONNX Runtime), PaddleOCR local/cloud document materializers, text/word geometry (`OcrTextGeometry`), table/LaTeX service & preview (`ScreenshotTableLatexService`, `TableLatexPreviewWindow`), OpenCV QR detection (`QrCodeDetector`), smart PII/visual redaction (`AutoRedactDetector`), and batch pipeline processing (`src/ocr/batch/`, `src/ocr/document/`).
    - Smoke Target: `smoke_zencrop_ocr`.
 
 4. **L3: Feature Domain Layer**
-   - **`zencrop_shot` (`src/screenshot/`)**: Interactive screenshot canvas, annotation documents, zoom magnifier, pin-to-screen, and long-shot scrolling stitcher (`longshot/`).
-   - **`zencrop_translate` (`src/translation/`)**: Multi-engine translation coordinator, prompt composer, and result popups.
+   - **`zencrop_shot` (`src/screenshot/`)**: Interactive screenshot overlay (`OverlayWindow`), 4-corner auto-yielding shortcut hint panel (`ScreenshotShortcutHints`), annotation documents & extracted `AnnotationEditController`, zoom magnifier, pin-to-screen workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), in-place OCR text selection (`InPlaceOcrOverlay`), and long-shot scrolling stitcher (`longshot/`).
+   - **`zencrop_translate` (`src/translation/`)**: Multi-engine translation coordinator, prompt composer, `VisionOcrPortAdapter` (injected into L2 via L5 composition root), and result popups.
    - `src/selection/`: Text acquisition transactions and selection helpers.
    - Smoke Targets: `smoke_zencrop_shot`, `smoke_zencrop_translate`.
 

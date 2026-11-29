@@ -46,9 +46,9 @@ inline const ScreenshotFunctionActionMeta* ScreenshotFunctionActionsTable(size_t
         { ScreenshotToolbarCommand::Save, L"Save", L"Save image", 0xe61d, ScreenshotFunctionVisibility::AlwaysShow, true },
         { ScreenshotToolbarCommand::Cancel, L"Close", L"Close", 0xe62e, ScreenshotFunctionVisibility::AlwaysShow, true },
         { ScreenshotToolbarCommand::Copy, L"Copy", L"Copy and close", 0xe607, ScreenshotFunctionVisibility::AlwaysShow, true },
-        { ScreenshotToolbarCommand::OcrTable, L"OcrTable", L"Table recognition", 0xe64a, ScreenshotFunctionVisibility::MoreTools, false },
+        { ScreenshotToolbarCommand::OcrTable, L"OcrTable", L"Table recognition", 0xe64a, ScreenshotFunctionVisibility::MoreTools, true },
         { ScreenshotToolbarCommand::QuickSave, L"QuickSave", L"Quick save", 0xe647, ScreenshotFunctionVisibility::MoreTools, true },
-        { ScreenshotToolbarCommand::LatexRecognition, L"LatexRecognition", L"LaTeX recognition", 0xe6a8, ScreenshotFunctionVisibility::MoreTools, false },
+        { ScreenshotToolbarCommand::LatexRecognition, L"LatexRecognition", L"LaTeX recognition", 0xe6a8, ScreenshotFunctionVisibility::MoreTools, true },
         { ScreenshotToolbarCommand::WinRoi, L"WinRoi", L"Window Pin", 0xe661, ScreenshotFunctionVisibility::MoreTools, false },
         { ScreenshotToolbarCommand::Print, L"Print", L"Print", 0xe666, ScreenshotFunctionVisibility::AlwaysHide, false },
     };
@@ -67,6 +67,8 @@ inline unsigned int ScreenshotToolbarIconForCommand(ScreenshotToolbarCommand com
     case ScreenshotToolbarCommand::ToolBrokenLine: return 0xe600;
     case ScreenshotToolbarCommand::ToolMagnifier: return 0xe848;
     case ScreenshotToolbarCommand::ToolText: return 0xf307;
+    case ScreenshotToolbarCommand::ToolSpeechBubble: return 0xf307;
+    case ScreenshotToolbarCommand::ToolMeasure: return 0xe631;
     case ScreenshotToolbarCommand::ToolWatermark: return 0xe831;
     case ScreenshotToolbarCommand::ToolSerial: return 0xe620;
     case ScreenshotToolbarCommand::ToolMosaic: return 0xe60f;

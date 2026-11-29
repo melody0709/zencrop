@@ -22,20 +22,35 @@ using namespace Windows::Globalization;
 struct OcrLineResult {
     std::wstring text;
     RECT bounds;
+    std::vector<OcrWordBox> words;
 };
 
-static RECT GetLineBounds(const OcrLine& line) {
-    RECT r = { INT_MAX, INT_MAX, 0, 0 };
+static std::vector<OcrWordBox> CollectLineWords(const OcrLine& line) {
+    std::vector<OcrWordBox> words;
     for (auto&& word : line.Words()) {
         auto rect = word.BoundingRect();
-        int left = (int)rect.X;
-        int top = (int)rect.Y;
-        int right = left + (int)rect.Width;
-        int bottom = top + (int)rect.Height;
-        if (left < r.left) r.left = left;
-        if (top < r.top) r.top = top;
-        if (right > r.right) r.right = right;
-        if (bottom > r.bottom) r.bottom = bottom;
+        OcrWordBox wb;
+        wb.text = std::wstring(word.Text());
+        wb.bounds = {
+            static_cast<LONG>(rect.X),
+            static_cast<LONG>(rect.Y),
+            static_cast<LONG>(rect.X) + static_cast<LONG>(rect.Width),
+            static_cast<LONG>(rect.Y) + static_cast<LONG>(rect.Height)
+        };
+        if (!wb.text.empty() && wb.bounds.right > wb.bounds.left && wb.bounds.bottom > wb.bounds.top) {
+            words.push_back(std::move(wb));
+        }
+    }
+    return words;
+}
+
+static RECT GetLineBoundsFromWords(const std::vector<OcrWordBox>& words) {
+    RECT r = { INT_MAX, INT_MAX, 0, 0 };
+    for (const auto& w : words) {
+        if (w.bounds.left < r.left) r.left = w.bounds.left;
+        if (w.bounds.top < r.top) r.top = w.bounds.top;
+        if (w.bounds.right > r.right) r.right = w.bounds.right;
+        if (w.bounds.bottom > r.bottom) r.bottom = w.bounds.bottom;
     }
     return r;
 }
@@ -63,7 +78,8 @@ static std::vector<OcrLineResult> RecognizeWithEngine(OcrEngine& engine, Softwar
     for (auto&& line : ocrResult.Lines()) {
         OcrLineResult lr;
         lr.text = std::wstring(line.Text());
-        lr.bounds = GetLineBounds(line);
+        lr.words = CollectLineWords(line);
+        lr.bounds = GetLineBoundsFromWords(lr.words);
         if (!lr.text.empty() && lr.bounds.right > lr.bounds.left && lr.bounds.bottom > lr.bounds.top) {
             results.push_back(std::move(lr));
         }
@@ -181,6 +197,8 @@ static DWORD WINAPI LocalOcrWorkerThread(LPVOID param) {
         int width = 0, height = 0;
         std::vector<uint8_t> pixels;
         GetBitmapBits32(pParams->hBitmap, width, height, pixels);
+        result.rasterWidth = width;
+        result.rasterHeight = height;
 
         OcrSettings ocrSettings = LoadOcrSettings();
         std::wstring targetLang = ocrSettings.language;
@@ -225,6 +243,12 @@ static DWORD WINAPI LocalOcrWorkerThread(LPVOID param) {
                 for (auto& lr : lines) {
                     if (!text.empty()) text += L"\r\n";
                     text += lr.text;
+                    OcrTextLineBox lb;
+                    lb.text = lr.text;
+                    lb.bounds = lr.bounds;
+                    lb.words = std::move(lr.words);
+                    lb.exactWordBounds = !lb.words.empty();
+                    result.textLines.push_back(std::move(lb));
                 }
             } else {
                 std::vector<std::vector<OcrLineResult>> allResults;
@@ -236,6 +260,12 @@ static DWORD WINAPI LocalOcrWorkerThread(LPVOID param) {
                 for (auto& lr : merged) {
                     if (!text.empty()) text += L"\r\n";
                     text += lr.text;
+                    OcrTextLineBox lb;
+                    lb.text = lr.text;
+                    lb.bounds = lr.bounds;
+                    lb.words = std::move(lr.words);
+                    lb.exactWordBounds = !lb.words.empty();
+                    result.textLines.push_back(std::move(lb));
                 }
             }
         } else {
@@ -268,8 +298,18 @@ static DWORD WINAPI LocalOcrWorkerThread(LPVOID param) {
             auto ocrResult = engine.RecognizeAsync(bitmap).get();
             auto lines = ocrResult.Lines();
             for (auto&& line : lines) {
+                std::wstring lineText(line.Text());
+                if (lineText.empty()) continue;
                 if (!text.empty()) text += L"\r\n";
-                text += std::wstring(line.Text());
+                text += lineText;
+                OcrTextLineBox lb;
+                lb.text = std::move(lineText);
+                lb.words = CollectLineWords(line);
+                lb.bounds = GetLineBoundsFromWords(lb.words);
+                lb.exactWordBounds = !lb.words.empty();
+                if (lb.bounds.right > lb.bounds.left && lb.bounds.bottom > lb.bounds.top) {
+                    result.textLines.push_back(std::move(lb));
+                }
             }
         }
 

@@ -406,3 +406,149 @@ inline bool ScreenshotAnnotationMakeHighLightRenderInfo(
     out.angle = IsRotatableGeometryScreenshotAnnotationLocal(ann) ? ann.angle : 0.0;
     return true;
 }
+
+inline void ScreenshotAnnotationRenderMeasureLocal(
+    HDC hdc,
+    const AnnotationDocument& document,
+    const ScreenshotAnnotation& ann,
+    POINT localStart,
+    POINT localEnd,
+    int fallbackPenWidth)
+{
+    if (!hdc || ann.type != ScreenshotToolbarCommand::ToolMeasure) return;
+    const auto style = ScreenshotAnnotationResolveGeometryArrowDrawStyle(document, ann);
+    const COLORREF color = style.usesCustomColor
+        ? style.customColor
+        : ScreenshotPresetColorLocal(style.colorIndex);
+    const int penWidth = (std::max)(1, (std::min)(6, style.penWidth > 0 ? style.penWidth : fallbackPenWidth));
+
+    Gdiplus::Graphics graphics(hdc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+
+    const double dx = static_cast<double>(localEnd.x - localStart.x);
+    const double dy = static_cast<double>(localEnd.y - localStart.y);
+    const double length = std::hypot(dx, dy);
+    if (length < 1.0) return;
+
+    const Gdiplus::Color gpColor(255, GetRValue(color), GetGValue(color), GetBValue(color));
+    Gdiplus::Pen pen(gpColor, static_cast<Gdiplus::REAL>(penWidth));
+    graphics.DrawLine(&pen,
+        static_cast<Gdiplus::REAL>(localStart.x), static_cast<Gdiplus::REAL>(localStart.y),
+        static_cast<Gdiplus::REAL>(localEnd.x), static_cast<Gdiplus::REAL>(localEnd.y));
+
+    const double ux = dx / length;
+    const double uy = dy / length;
+    const double nx = -uy;
+    const double ny = ux;
+    const double tickLen = static_cast<double>(penWidth * 3 + 5);
+    auto drawTick = [&](POINT pt) {
+        graphics.DrawLine(&pen,
+            static_cast<Gdiplus::REAL>(pt.x - nx * tickLen), static_cast<Gdiplus::REAL>(pt.y - ny * tickLen),
+            static_cast<Gdiplus::REAL>(pt.x + nx * tickLen), static_cast<Gdiplus::REAL>(pt.y + ny * tickLen));
+    };
+    drawTick(localStart);
+    drawTick(localEnd);
+
+    const int absDx = static_cast<int>(std::abs(localEnd.x - localStart.x));
+    const int absDy = static_cast<int>(std::abs(localEnd.y - localStart.y));
+    const int pxLen = static_cast<int>(std::lround(length));
+    const double angleDeg = std::atan2(-dy, dx) * 180.0 / 3.14159265358979323846;
+
+    wchar_t label[96] = {};
+    // Format distance + delta + angle cleanly with swprintf? Keep zero printf increase — use std::format!
+    (void)label;
+    const std::wstring text = std::format(L"{} px ({}\x00D7{}, {:.1f}\u00B0)", pxLen, absDx, absDy, angleDeg);
+
+    Gdiplus::FontFamily segoe(L"Segoe UI");
+    const Gdiplus::FontFamily* family = segoe.IsAvailable() ? &segoe : Gdiplus::FontFamily::GenericSansSerif();
+    Gdiplus::Font font(family, 12.0f, Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::StringFormat fmt;
+    fmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+    fmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+    Gdiplus::RectF measured;
+    graphics.MeasureString(text.c_str(), -1, &font, Gdiplus::PointF(0, 0), &fmt, &measured);
+    const Gdiplus::REAL pillW = measured.Width + 14.0f;
+    const Gdiplus::REAL pillH = measured.Height + 6.0f;
+    const Gdiplus::REAL cx = static_cast<Gdiplus::REAL>(localStart.x + localEnd.x) * 0.5f;
+    const Gdiplus::REAL cy = static_cast<Gdiplus::REAL>(localStart.y + localEnd.y) * 0.5f;
+    const Gdiplus::RectF pillRc(cx - pillW * 0.5f, cy - pillH - 6.0f, pillW, pillH);
+
+    Gdiplus::SolidBrush pillBg(Gdiplus::Color(225, 24, 24, 27));
+    Gdiplus::SolidBrush pillText(Gdiplus::Color(255, 250, 250, 250));
+    graphics.FillRectangle(&pillBg, pillRc);
+    graphics.DrawRectangle(&pen, pillRc);
+    graphics.DrawString(text.c_str(), -1, &font, pillRc, &fmt, &pillText);
+}
+
+inline void ScreenshotAnnotationRenderSpeechBubbleLocal(
+    HDC hdc,
+    const AnnotationDocument& document,
+    const ScreenshotAnnotation& ann,
+    RECT localRect,
+    const std::wstring& emptyPlaceholder,
+    const std::wstring& fallbackFontFamily,
+    bool editing)
+{
+    if (!hdc || ann.type != ScreenshotToolbarCommand::ToolSpeechBubble) return;
+    const auto textStyle = ScreenshotAnnotationResolveTextDrawStyle(document, ann);
+    const COLORREF accentColor = textStyle.usesCustomColor
+        ? textStyle.customColor
+        : ScreenshotPresetColorLocal(textStyle.colorIndex);
+
+    const int w = (std::max)(24, static_cast<int>(localRect.right - localRect.left));
+    const int h = (std::max)(24, static_cast<int>(localRect.bottom - localRect.top));
+    const int radius = (std::min)(12, (std::min)(w, h) / 4);
+    const int tailH = (std::max)(10, (std::min)(20, h / 3));
+    const int tailBaseX1 = localRect.left + w / 5;
+    const int tailBaseX2 = localRect.left + (std::min)(w - radius - 4, w / 5 + 16);
+    const int tailTipX = localRect.left + (std::max)(4, w / 8);
+    const int tailTipY = localRect.bottom + tailH;
+
+    {
+        Gdiplus::Graphics graphics(hdc);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+        Gdiplus::GraphicsPath path;
+        const int d = radius * 2;
+        path.AddArc(localRect.left, localRect.top, d, d, 180, 90);
+        path.AddArc(localRect.right - d, localRect.top, d, d, 270, 90);
+        path.AddArc(localRect.right - d, localRect.bottom - d, d, d, 0, 90);
+        path.AddLine(localRect.right - radius, localRect.bottom, tailBaseX2, localRect.bottom);
+        path.AddLine(tailBaseX2, localRect.bottom, tailTipX, tailTipY);
+        path.AddLine(tailTipX, tailTipY, tailBaseX1, localRect.bottom);
+        path.AddArc(localRect.left, localRect.bottom - d, d, d, 90, 90);
+        path.CloseFigure();
+
+        Gdiplus::SolidBrush fillBrush(Gdiplus::Color(242, 255, 255, 255));
+        Gdiplus::Pen borderPen(Gdiplus::Color(255, GetRValue(accentColor), GetGValue(accentColor), GetBValue(accentColor)), 2.0f);
+        graphics.FillPath(&fillBrush, &path);
+        graphics.DrawPath(&borderPen, &path);
+    }
+
+    const int fontSize = textStyle.fontSize > 0 ? textStyle.fontSize : TextAnnotationFontSizeLocal(ann);
+    const std::wstring fontFamily = !textStyle.fontFamily.empty()
+        ? textStyle.fontFamily
+        : (fallbackFontFamily.empty() ? L"Microsoft YaHei" : fallbackFontFamily);
+    const std::wstring visible = (!editing && ann.text.empty()) ? emptyPlaceholder : ann.text;
+    ScreenshotDrawTextAnnotationLocal(
+        hdc,
+        localRect,
+        visible,
+        accentColor,
+        fontFamily,
+        fontSize,
+        textStyle.bold,
+        textStyle.italics,
+        false,
+        RGB(255, 255, 255),
+        0,
+        0,
+        0,
+        textStyle.outline,
+        textStyle.outlineColor,
+        textStyle.outlineSize,
+        true,
+        0.0);
+}

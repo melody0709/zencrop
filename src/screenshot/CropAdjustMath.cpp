@@ -270,3 +270,77 @@ RECT ApplyAspectRatioToRectLocal(
 
     return ApplyCenteredAspectRatioToRectLocal(rect, aspectRatio, bounds, minCropSize);
 }
+
+bool ScreenshotClampRepeatSelectionRect(RECT lastRect, const RECT& bounds, int minCropSize, RECT* outRect) {
+    if (!outRect) return false;
+    const int minSize = (std::max)(1, minCropSize);
+    const int boundsW = bounds.right - bounds.left;
+    const int boundsH = bounds.bottom - bounds.top;
+    const int lastW = lastRect.right - lastRect.left;
+    const int lastH = lastRect.bottom - lastRect.top;
+    if (boundsW < minSize || boundsH < minSize || lastW <= 0 || lastH <= 0) {
+        return false;
+    }
+
+    RECT clamped = {};
+    if (IntersectRect(&clamped, &lastRect, &bounds) &&
+        (clamped.right - clamped.left) >= minSize &&
+        (clamped.bottom - clamped.top) >= minSize) {
+        *outRect = clamped;
+        return true;
+    }
+
+    // Disconnected secondary monitor / resized desktop: preserve size clipped
+    // into bounds so Hover -> R still recovers cleanly without out-of-bounds.
+    const int w = (std::clamp)(lastW, minSize, boundsW);
+    const int h = (std::clamp)(lastH, minSize, boundsH);
+    const int x = (std::clamp)(static_cast<int>(lastRect.left), static_cast<int>(bounds.left), static_cast<int>(bounds.right - w));
+    const int y = (std::clamp)(static_cast<int>(lastRect.top), static_cast<int>(bounds.top), static_cast<int>(bounds.bottom - h));
+    *outRect = { x, y, x + w, y + h };
+    return true;
+}
+
+bool ScreenshotApplyNumericBounds(
+    int x,
+    int y,
+    int width,
+    int height,
+    const RECT& bounds,
+    int minCropSize,
+    bool keepAspectRatio,
+    double lockedAspectRatio,
+    RECT* outRect) {
+    if (!outRect) return false;
+    const int minSize = (std::max)(1, minCropSize);
+    const int boundsW = bounds.right - bounds.left;
+    const int boundsH = bounds.bottom - bounds.top;
+    if (boundsW < minSize || boundsH < minSize) {
+        return false;
+    }
+
+    int clampedW = (std::clamp)(width, minSize, boundsW);
+    int clampedH = (std::clamp)(height, minSize, boundsH);
+    if (keepAspectRatio && lockedAspectRatio > 0.0) {
+        int ratioH = static_cast<int>(std::lround(static_cast<double>(clampedW) / lockedAspectRatio));
+        if (ratioH > boundsH) {
+            clampedH = boundsH;
+            clampedW = (std::clamp)(
+                static_cast<int>(std::lround(static_cast<double>(clampedH) * lockedAspectRatio)),
+                minSize,
+                boundsW);
+        } else if (ratioH < minSize) {
+            clampedH = minSize;
+            clampedW = (std::clamp)(
+                static_cast<int>(std::lround(static_cast<double>(clampedH) * lockedAspectRatio)),
+                minSize,
+                boundsW);
+        } else {
+            clampedH = ratioH;
+        }
+    }
+
+    const int clampedX = (std::clamp)(x, static_cast<int>(bounds.left), static_cast<int>(bounds.right - clampedW));
+    const int clampedY = (std::clamp)(y, static_cast<int>(bounds.top), static_cast<int>(bounds.bottom - clampedH));
+    *outRect = { clampedX, clampedY, clampedX + clampedW, clampedY + clampedH };
+    return true;
+}

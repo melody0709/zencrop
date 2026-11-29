@@ -37,6 +37,7 @@ public:
     std::vector<AnnotationHistoryEntry> redoGroup();
 
     bool applyUndoRedo(bool redo, ScreenshotAnnotationModel& document, ScreenshotEditorState& state);
+    void translateAll(POINT delta);
 
     // Clear
     void clear();

@@ -9,3 +9,5 @@
 ScreenshotAnnotationItem convertLegacyAnnotation(const ScreenshotAnnotation& legacy, int index = -1);
 void EnsureLegacyAnnotationId(ScreenshotAnnotation& legacy);
 ScreenshotAnnotation LegacyAnnotationFromSnapshot(const AnnotationSnapshot& snap, const std::wstring& fallbackId = L"");
+void TranslateAnnotationSnapshot(AnnotationSnapshot& snap, POINT delta);
+void TranslateAnnotationItem(ScreenshotAnnotationItem& item, POINT delta);

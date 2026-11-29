@@ -20,11 +20,13 @@ AnnotationType ToolCommandToAnnotationType(ScreenshotToolbarCommand cmd) {
     switch (cmd) {
         case ScreenshotToolbarCommand::ToolGeometry:   return AnnotationType::Geometry;
         case ScreenshotToolbarCommand::ToolArrow:      return AnnotationType::Arrow;
+        case ScreenshotToolbarCommand::ToolMeasure:    return AnnotationType::Arrow;
         case ScreenshotToolbarCommand::ToolBrokenLine: return AnnotationType::BrokenLine;
         case ScreenshotToolbarCommand::ToolPencil:     return AnnotationType::Pencil;
         case ScreenshotToolbarCommand::ToolMarker:     return AnnotationType::Marker;
         case ScreenshotToolbarCommand::ToolMosaic:     return AnnotationType::Mosaic;
         case ScreenshotToolbarCommand::ToolText:       return AnnotationType::Text;
+        case ScreenshotToolbarCommand::ToolSpeechBubble: return AnnotationType::Text;
         case ScreenshotToolbarCommand::ToolEraser:     return AnnotationType::Eraser;
         case ScreenshotToolbarCommand::ToolSerial:     return AnnotationType::Serial;
         default:                                       return AnnotationType::None;

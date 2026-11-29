@@ -730,7 +730,7 @@ function Get-DefaultBaseline {
     return @{
         schemaVersion = '1.0.0'
         recordedAt    = '2026-09-23'
-        version       = '3.4.0'
+        version       = '3.5.0'
         metrics       = @{
             includeCycles             = 0
             forbiddenEdges            = 0

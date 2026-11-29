@@ -310,7 +310,9 @@ void ClearHotkeyEdit(HWND parent, int ctrlId) {
 bool HasHotkeyConflict(const HotkeySettings& hs) {
     HotkeyConfig keys[] = { hs.reparent, hs.thumbnail, hs.viewport,
         hs.closeReparent, hs.alwaysOnTop, hs.screenshot, hs.ocr, hs.ocrAlt,
-        hs.selectionTranslate };
+        hs.selectionTranslate, hs.screenshotFocusedWindow,
+        hs.screenshotFullscreen, hs.screenshotDelay,
+        hs.pinClipboard, hs.toggleAllPinsClickThrough };
     const int count = (int)(sizeof(keys) / sizeof(keys[0]));
     for (int i = 0; i < count; i++) {
         if (keys[i].IsEmpty()) continue;
@@ -339,6 +341,11 @@ bool HasExactCtrlCHotkey(const HotkeySettings& hotkeys) {
         hotkeys.ocr,
         hotkeys.ocrAlt,
         hotkeys.selectionTranslate,
+        hotkeys.screenshotFocusedWindow,
+        hotkeys.screenshotFullscreen,
+        hotkeys.screenshotDelay,
+        hotkeys.pinClipboard,
+        hotkeys.toggleAllPinsClickThrough,
     };
     return std::any_of(std::begin(keys), std::end(keys), IsExactCtrlC);
 }

@@ -6,11 +6,13 @@
 #include "core/WideFormatLabels.h"
 #include "core/WideColorUtils.h"
 #include "screenshot/ToolbarIconRenderer.h"
+#include "screenshot/PinnedAnnotationToolbarWindow.h"
 #include "screenshot/ScreenshotAnnotationGeometry.h"
 #include "screenshot/ScreenshotAnnotationHelpers.h"
 #include "screenshot/ScreenshotFontCache.h"
 #include "screenshot/ScreenshotImageUtils.h"
 #include "screenshot/ScreenshotPixelUtils.h"
+#include "screenshot/ScreenshotShortcutHints.h"
 #include "screenshot/ScreenshotToolbarText.h"
 #include "screenshot/annotation/AnnotationLegacyDocument.h"
 #include "screenshot/editor/ScreenshotActionCatalog.h"
@@ -26,12 +28,15 @@
 #include "screenshot/overlay/OverlayWindowScreenshot.ArrowGeometry.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <gdiplus.h>
+#include <span>
 #include <string>
 #include <utility>
 #include <vector>
 #include <windows.h>
+#include <shellscalingapi.h>
 
 // S-H-CLOSE-7: real translation unit (was OverlayWindowScreenshot.ToolbarRender.inl).
 // Class-method residual → Host method TU. No product semantic change.
@@ -41,7 +46,7 @@ static constexpr int kScreenshotMosaicStrengthMaxLocal = 28;
 
 static void DrawScreenshotToolbarTooltip(const ScreenshotEditorState& editorState,
     DWORD* pixels, int bitmapWidth, int bitmapHeight, HDC memDc,
-    ScreenshotFontCache& fontCache, int dpi, RECT limitLocal)
+    ScreenshotFontCache& fontCache, int dpi, RECT limitLocal, RECT* outTooltipRect = nullptr)
 {
     if (!ScreenshotEditorIsToolbarTooltipVisible(editorState) || !ScreenshotEditorHasHoveredToolbarLabel(editorState)) return;
 
@@ -71,6 +76,7 @@ static void DrawScreenshotToolbarTooltip(const ScreenshotEditorState& editorStat
     if (tipY < 0) tipY = 0;
 
     RECT tip = { tipX, tipY, tipX + tipW, tipY + tipH };
+    if (outTooltipRect) *outTooltipRect = tip;
     ScreenshotDrawBlurredRoundedShadowLocal(pixels, bitmapWidth, bitmapHeight, tip, scale(4), scale(8), RGB(0, 0, 0), 90);
     FillRoundedRectPixelsLocal(pixels, bitmapWidth, bitmapHeight, tip, scale(4), 0xF218181B);
     StrokeRectPixelsLocal(pixels, bitmapWidth, bitmapHeight, tip, 0xFF52525B, scale(1));
@@ -346,7 +352,7 @@ static void ScreenshotDrawMainToolbarMenuSurfaces(
     const std::vector<ScreenshotToolbarModelItem>& items, ScreenshotToolbarDrawContext& draw,
     RECT toolbarLocal, RECT limitLocal, bool hideBottomToolbar, int screenOriginX, int screenOriginY,
     DWORD surface, DWORD foreground, DWORD disabled, DWORD colorMain, DWORD muted, DWORD divider,
-    std::vector<ScreenshotToolbarButton>& buttons)
+    std::vector<ScreenshotToolbarButton>& buttons, RECT* outMoreSurfaceRect = nullptr)
 {
     if (hideBottomToolbar) return;
     auto pushHit = [&](RECT local, ScreenshotToolbarCommand command, const wchar_t* label, bool enabled) {
@@ -435,6 +441,7 @@ static void ScreenshotDrawMainToolbarMenuSurfaces(
 
         RECT panel = ScreenshotToolbarClampRectToLimit({ panelX, panelY, panelX + panelW, panelY + panelH }, limitLocal);
         RECT surfaceRc = { panel.left + shadow, panel.top + shadow, panel.right - shadow, panel.bottom - shadow };
+        if (outMoreSurfaceRect) *outMoreSurfaceRect = surfaceRc;
         draw.DrawSoftPanelShadow(surfaceRc, draw.Scale(8));
         FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, surfaceRc, draw.Scale(8), surface);
         const int gridX = surfaceRc.left + panelPad, gridY = surfaceRc.top + panelPad;
@@ -949,6 +956,9 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::Spacer, L"", 8);
         add(ConfigControlKind::GapLine, L"", 12);
         add(ConfigControlKind::ColorPalette, L"");
+        add(ConfigControlKind::Toggle, L"Sync colors", 0,
+            ScreenshotEditorIsSyncToolColors(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
         break;
     case ScreenshotToolbarCommand::ToolHighLight:
         add(ConfigControlKind::GapLine, L"", 12);
@@ -963,6 +973,9 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::Size, L"Stroke Width", 0, false, 0xe631,
             markerPenWidthText.c_str(), ScreenshotToolbarCommand::ConfigPenWidth);
         add(ConfigControlKind::ColorPalette, L"");
+        add(ConfigControlKind::Toggle, L"Sync colors", 0,
+            ScreenshotEditorIsSyncToolColors(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
         break;
     case ScreenshotToolbarCommand::ToolPencil:
         add(ConfigControlKind::Spacer, L"", 8);
@@ -973,6 +986,9 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
             pencilPenWidthText.c_str(), ScreenshotToolbarCommand::ConfigPenWidth);
         add(ConfigControlKind::Spacer, L"", 8);
         add(ConfigControlKind::ColorPalette, L"");
+        add(ConfigControlKind::Toggle, L"Sync colors", 0,
+            ScreenshotEditorIsSyncToolColors(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
         break;
     case ScreenshotToolbarCommand::ToolMarker:
         add(ConfigControlKind::IconRadioGroup, L"PathMode", 64, !ScreenshotEditorIsMarkerPencilMode(editorState),
@@ -983,6 +999,9 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::Combo, markerBlendText, 120, false,
             0, L"", ScreenshotToolbarCommand::ConfigMarkerBlendMode);
         add(ConfigControlKind::ColorPalette, L"");
+        add(ConfigControlKind::Toggle, L"Sync colors", 0,
+            ScreenshotEditorIsSyncToolColors(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
         break;
     case ScreenshotToolbarCommand::ToolArrow:
         add(ConfigControlKind::Spacer, L"", 8);
@@ -995,6 +1014,17 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::Size, L"", 0, false, 0xe631,
             arrowPenWidthText.c_str(), ScreenshotToolbarCommand::ConfigPenWidth);
         add(ConfigControlKind::ColorPalette, L"");
+        add(ConfigControlKind::Toggle, L"Sync colors", 0,
+            ScreenshotEditorIsSyncToolColors(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
+        break;
+    case ScreenshotToolbarCommand::ToolMeasure:
+        add(ConfigControlKind::Size, L"", 0, false, 0xe631,
+            arrowPenWidthText.c_str(), ScreenshotToolbarCommand::ConfigPenWidth);
+        add(ConfigControlKind::ColorPalette, L"");
+        add(ConfigControlKind::Toggle, L"Sync colors", 0,
+            ScreenshotEditorIsSyncToolColors(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
         break;
     case ScreenshotToolbarCommand::ToolBrokenLine:
         add(ConfigControlKind::IconRadioGroup, L"BrokenLineMode", 64, ScreenshotEditorBrokenLineMode(editorState) == 0,
@@ -1031,6 +1061,7 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
             0, L"", ScreenshotToolbarCommand::ConfigToggleMagnifierShadow);
         add(ConfigControlKind::ColorPalette, L"");
         break;
+    case ScreenshotToolbarCommand::ToolSpeechBubble:
     case ScreenshotToolbarCommand::ToolText:
         add(ConfigControlKind::TextIconButton, L"", 30, ScreenshotEditorIsTextBold(editorState),
             0xe6a1, L"", ScreenshotToolbarCommand::ConfigTextBold);
@@ -1046,6 +1077,9 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::Combo, textFontSizeText.c_str(), 80, false,
             0, L"", ScreenshotToolbarCommand::ConfigTextFontSizeCombo);
         add(ConfigControlKind::ColorPalette, L"");
+        add(ConfigControlKind::Toggle, L"Sync colors", 0,
+            ScreenshotEditorIsSyncToolColors(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleSyncToolColors);
         break;
     case ScreenshotToolbarCommand::ToolWatermark:
         add(ConfigControlKind::FloatIconButton, L"Content", 86, false,
@@ -1089,6 +1123,12 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
             0, L"", ScreenshotToolbarCommand::ConfigMosaicMode);
         add(ConfigControlKind::Slider, L"", 160, false,
             0, L"", ScreenshotToolbarCommand::ConfigMosaicStrengthSet);
+        add(ConfigControlKind::GapLine, L"", 12);
+        add(ConfigControlKind::Button, L"Auto Redact", 0, false,
+            0, L"", ScreenshotToolbarCommand::ConfigAutoMosaicRun);
+        add(ConfigControlKind::Toggle, L"Whole line", 0,
+            ScreenshotEditorIsAutoMosaicWholeLine(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine);
         break;
     case ScreenshotToolbarCommand::ToolEraser:
         add(ConfigControlKind::IconRadioGroup, L"PathMode", 64, !ScreenshotEditorIsEraserPencilMode(editorState),
@@ -2078,7 +2118,7 @@ static void ScreenshotDrawToolbarConfigColorPickerSurface(
     const ScreenshotEditorState& state, ScreenshotColorPickerSvCache& svCache,
     ScreenshotToolbarDrawContext& draw, RECT toolbarLocal, int screenOriginX, int screenOriginY,
     DWORD surface, DWORD defaultHover, DWORD foreground, DWORD colorMain,
-    std::vector<ScreenshotToolbarButton>& buttons)
+    std::vector<ScreenshotToolbarButton>& buttons, RECT* outPanelRect = nullptr)
 {
     auto pushHit = [&](RECT local, ScreenshotToolbarCommand command, const wchar_t* label, bool enabled) {
         ScreenshotToolbarPushHitButton(buttons, local, screenOriginX, screenOriginY, command, label, enabled);
@@ -2088,6 +2128,7 @@ static void ScreenshotDrawToolbarConfigColorPickerSurface(
     const int panelW = draw.Scale(380);
     const int panelH = draw.Scale(584);
     RECT panel = ScreenshotToolbarPlaceConfigTertiaryPanel(draw, anchor, panelW, panelH);
+    if (outPanelRect) *outPanelRect = panel;
     ScreenshotDrawToolbarConfigTertiaryPanelSurface(draw, panel, surface, screenOriginX, screenOriginY, buttons);
     StrokeRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, panel, 0xFF3F3F3F, draw.Scale(1));
 
@@ -2218,6 +2259,7 @@ static void ScreenshotDrawToolbarConfigColorPickerSurface(
 
 void OverlayWindow::DrawScreenshotToolbar() {
     m_screenshotToolbarButtons.clear();
+    m_screenshotToolbarAvoidRectsLocal.clear();
     // S-B-13: toolbar rect sole on m_editorState.
     ScreenshotEditorSyncToolbarRect(m_editorState, 0, 0, 0, 0);
 
@@ -2360,11 +2402,12 @@ void OverlayWindow::DrawScreenshotToolbar() {
         limitLocal, bottomToolbarAvoidLocal, toolbarLocal, screenOriginX, screenOriginY,
         surface, defaultHover, foreground, colorMain, accent, backdrop, m_screenshotToolbarButtons);
 
+    RECT moreSurfaceRect = {};
     ScreenshotDrawMainToolbarMenuSurfaces(
         m_editorState, pureFunctionArea, items, draw, toolbarLocal, limitLocal,
         hideBottomToolbar, screenOriginX, screenOriginY,
         surface, foreground, disabled, colorMain, muted, divider,
-        m_screenshotToolbarButtons);
+        m_screenshotToolbarButtons, &moreSurfaceRect);
 
     const std::vector<ConfigControl> controls =
         ScreenshotBuildToolbarConfigModel(
@@ -2373,6 +2416,7 @@ void OverlayWindow::DrawScreenshotToolbar() {
         m_editorState, controls, draw, toolbarLocal, screenOriginX, screenOriginY, surface, surfaceSecondary,
         background, defaultHover, foreground, muted, colorMain, divider, dangerSoft, dangerText, m_screenshotToolbarButtons);
 
+    RECT colorPickerRect = {};
     if (!controls.empty()) {
         const ScreenshotConfigTertiaryDrawResult tertiaryResult =
             ScreenshotDrawToolbarConfigTertiaryMenuSliderSurfaces(
@@ -2382,11 +2426,872 @@ void OverlayWindow::DrawScreenshotToolbar() {
             ScreenshotEditorIsOpenTertiary(m_editorState, ScreenshotToolbarCommand::ConfigOpenColorPalette)) {
             ScreenshotDrawToolbarConfigColorPickerSurface(
                 m_editorState, m_screenshotColorPickerSvCache, draw, toolbarLocal, screenOriginX, screenOriginY,
-                surface, defaultHover, foreground, colorMain, m_screenshotToolbarButtons);
+                surface, defaultHover, foreground, colorMain, m_screenshotToolbarButtons, &colorPickerRect);
         }
         ForceOpaquePixelsLocal(m_pixels, m_bitmapWidth, m_bitmapHeight, configPanel);
     }
 
+    RECT tooltipRect = {};
     DrawScreenshotToolbarTooltip(m_editorState, m_pixels, m_bitmapWidth, m_bitmapHeight,
-        m_memDc, m_toolbarFontCache, dpi, limitLocal);
+        m_memDc, m_toolbarFontCache, dpi, limitLocal, &tooltipRect);
+
+    auto pushAvoidLocal = [&](RECT rc) {
+        if (rc.right > rc.left && rc.bottom > rc.top) {
+            m_screenshotToolbarAvoidRectsLocal.push_back(rc);
+        }
+    };
+    if (!hideBottomToolbar) {
+        pushAvoidLocal(toolbarLocal);
+    }
+    pushAvoidLocal(configPanel);
+    pushAvoidLocal(moreSurfaceRect);
+    pushAvoidLocal(colorPickerRect);
+    pushAvoidLocal(tooltipRect);
+    for (const auto& button : m_screenshotToolbarButtons) {
+        pushAvoidLocal(RECT{
+            button.rect.left - screenOriginX,
+            button.rect.top - screenOriginY,
+            button.rect.right - screenOriginX,
+            button.rect.bottom - screenOriginY
+        });
+    }
+}
+
+namespace {
+
+constexpr DWORD kScreenshotToastDisplayMsLocal = 1500;
+
+void CompositePremulSourceOverPixelLocal(DWORD& dst, DWORD src) {
+    const unsigned int sa = (src >> 24) & 0xFF;
+    if (sa == 0) {
+        return;
+    }
+    if (sa == 255) {
+        dst = src;
+        return;
+    }
+    const unsigned int da = (dst >> 24) & 0xFF;
+    const unsigned int sr = (src >> 16) & 0xFF;
+    const unsigned int sg = (src >> 8) & 0xFF;
+    const unsigned int sb = src & 0xFF;
+    const unsigned int dr = (dst >> 16) & 0xFF;
+    const unsigned int dg = (dst >> 8) & 0xFF;
+    const unsigned int db = dst & 0xFF;
+    const unsigned int inv = 255u - sa;
+    const unsigned int outA = (std::min)(255u, sa + (da * inv + 127u) / 255u);
+    const unsigned int outR = (std::min)(outA, sr + (dr * inv + 127u) / 255u);
+    const unsigned int outG = (std::min)(outA, sg + (dg * inv + 127u) / 255u);
+    const unsigned int outB = (std::min)(outA, sb + (db * inv + 127u) / 255u);
+    dst = (outA << 24) | (outR << 16) | (outG << 8) | outB;
+}
+
+ScreenshotHintStage ResolveScreenshotHintStageLocal(
+    const ScreenshotEditorState& editorState,
+    OverlayState overlayState,
+    bool isEditingText) {
+    if (!ScreenshotEditorIsScreenshotMode(editorState) || isEditingText) {
+        return ScreenshotHintStage::Hidden;
+    }
+    switch (overlayState) {
+    case OverlayState::Hover:
+        return ScreenshotHintStage::Hover;
+    case OverlayState::DragCreate:
+        return ScreenshotHintStage::DragCreate;
+    case OverlayState::Adjust:
+        return ScreenshotEditorHasDrawingTool(editorState)
+            ? ScreenshotHintStage::AdjustTool
+            : ScreenshotHintStage::Adjust;
+    }
+    return ScreenshotHintStage::Hidden;
+}
+
+HMONITOR ResolveScreenshotHintMonitorLocal(
+    const ScreenshotEditorState& editorState,
+    ScreenshotHintStage stage,
+    POINT cursorScreen) {
+    if (stage == ScreenshotHintStage::DragCreate) {
+        const RECT dragRect = ScreenshotEditorCropDragRect(editorState);
+        if (dragRect.right > dragRect.left && dragRect.bottom > dragRect.top) {
+            const POINT center = {
+                (dragRect.left + dragRect.right) / 2,
+                (dragRect.top + dragRect.bottom) / 2
+            };
+            return MonitorFromPoint(center, MONITOR_DEFAULTTONEAREST);
+        }
+        return MonitorFromPoint(cursorScreen, MONITOR_DEFAULTTONEAREST);
+    }
+    if (stage == ScreenshotHintStage::Adjust || stage == ScreenshotHintStage::AdjustTool) {
+        const RECT cropRect = ScreenshotEditorCropRect(editorState);
+        return MonitorFromRect(&cropRect, MONITOR_DEFAULTTONEAREST);
+    }
+    return MonitorFromPoint(cursorScreen, MONITOR_DEFAULTTONEAREST);
+}
+
+RECT ResolveScreenshotSelectionLocal(
+    const ScreenshotEditorState& editorState,
+    OverlayState overlayState) {
+    const int originX = ScreenshotEditorScreenRectLeft(editorState);
+    const int originY = ScreenshotEditorScreenRectTop(editorState);
+    if (overlayState == OverlayState::DragCreate) {
+        const RECT r = ScreenshotEditorCropDragRect(editorState);
+        if (r.right <= r.left || r.bottom <= r.top) return {};
+        return { r.left - originX, r.top - originY, r.right - originX, r.bottom - originY };
+    }
+    if (overlayState == OverlayState::Adjust) {
+        const RECT r = ScreenshotEditorCropRect(editorState);
+        if (r.right <= r.left || r.bottom <= r.top) return {};
+        return { r.left - originX, r.top - originY, r.right - originX, r.bottom - originY };
+    }
+    return {};
+}
+
+}  // namespace
+
+bool OverlayWindow::TryGetActiveScreenshotToastRectLocal(
+    RECT& outRect, int* outTextW, int* outTextH) {
+    outRect = {};
+    if (outTextW) *outTextW = 0;
+    if (outTextH) *outTextH = 0;
+    if (!ScreenshotEditorHasToast(m_editorState) || !m_memDc ||
+        m_bitmapWidth <= 0 || m_bitmapHeight <= 0) {
+        return false;
+    }
+    const DWORD elapsed = GetTickCount() - ScreenshotEditorToastStartTick(m_editorState);
+    if (elapsed >= kScreenshotToastDisplayMsLocal) {
+        return false;
+    }
+    const std::wstring& toastText = ScreenshotEditorToastText(m_editorState);
+    HFONT font = m_toolbarFontCache.Get(-14, FW_NORMAL);
+    HFONT oldFont = font ? static_cast<HFONT>(SelectObject(m_memDc, font)) : nullptr;
+    SIZE textSize = {};
+    GetTextExtentPoint32W(m_memDc, toastText.c_str(), static_cast<int>(toastText.size()), &textSize);
+    if (oldFont) {
+        SelectObject(m_memDc, oldFont);
+    }
+    if (outTextW) *outTextW = static_cast<int>(textSize.cx);
+    if (outTextH) *outTextH = static_cast<int>(textSize.cy);
+    outRect = ScreenshotCalcToastRectLocal(
+        m_bitmapWidth,
+        m_bitmapHeight,
+        static_cast<int>(textSize.cx),
+        static_cast<int>(textSize.cy),
+        14,
+        7,
+        ScaleScreenshotSelectionMetricLocal(40));
+    return outRect.right > outRect.left && outRect.bottom > outRect.top;
+}
+
+namespace {
+
+ScreenshotHintContext BuildScreenshotHintContextFromHostLocal(
+    const ScreenshotEditorState& editorState,
+    OverlayState state,
+    const AnnotationDocument& annotationDocument,
+    bool browserWindowFallback,
+    int screenshotDoubleClickAction,
+    bool hasLastSelectionRect,
+    bool isEditingText) {
+    ScreenshotHintContext ctx;
+    ctx.stage = ResolveScreenshotHintStageLocal(editorState, state, isEditingText);
+    if (ctx.stage == ScreenshotHintStage::Hidden) {
+        return ctx;
+    }
+    ctx.hasHoveredWindow = ScreenshotEditorHasHoveredWindow(editorState);
+    ctx.hasSmartRect = ScreenshotEditorHasSmartRect(editorState);
+    ctx.browserFallback = browserWindowFallback;
+    ctx.colorPickerEnabled = ScreenshotEditorIsHoverMagnifierEnabled(editorState);
+    ctx.colorPickerUserEnabled = ScreenshotEditorIsHoverMagnifierUserEnabled(editorState);
+    ctx.annotationSelected = ScreenshotEditorHasSelection(editorState) ||
+        (annotationDocument.activeItem() != nullptr);
+    ctx.drawingBrokenLinePath = ScreenshotEditorIsDrawingBrokenLinePath(editorState);
+    ctx.keepAspectRatio = ScreenshotEditorIsKeepAspectRatio(editorState);
+    ScreenshotHintDoubleClickAction dblAction = ScreenshotHintDoubleClickAction::ConfirmCopy;
+    switch (screenshotDoubleClickAction) {
+    case 0: dblAction = ScreenshotHintDoubleClickAction::None; break;
+    case 2: dblAction = ScreenshotHintDoubleClickAction::ConfirmPin; break;
+    case 3: dblAction = ScreenshotHintDoubleClickAction::ConfirmOcr; break;
+    default: dblAction = ScreenshotHintDoubleClickAction::ConfirmCopy; break;
+    }
+    ctx.doubleClickAction = dblAction;
+    ctx.undoRedoShortcutEnabled = true;
+    ctx.hasLastSelection = hasLastSelectionRect;
+    return ctx;
+}
+
+} // namespace
+
+bool OverlayWindow::EvaluateScreenshotHintHoverState(
+    POINT cursorScreen, HMONITOR& outMonitor, bool& outObscured) const {
+    const ScreenshotHintStage stage = ResolveScreenshotHintStageLocal(
+        m_editorState, m_state, IsEditingScreenshotText());
+    if (stage == ScreenshotHintStage::Hidden) {
+        outMonitor = nullptr;
+        outObscured = true;
+        return outMonitor != m_screenshotHintLastMonitor ||
+            outObscured != m_screenshotHintLastObscured;
+    }
+    outMonitor = ResolveScreenshotHintMonitorLocal(m_editorState, stage, cursorScreen);
+    if (outMonitor != m_screenshotHintLastMonitor ||
+        m_screenshotHintPanelSize.cx <= 0 ||
+        m_screenshotHintPanelSize.cy <= 0) {
+        outObscured = m_screenshotHintLastObscured;
+        return true;
+    }
+    const POINT cursorLocal = {
+        cursorScreen.x - ScreenshotEditorScreenRectLeft(m_editorState),
+        cursorScreen.y - ScreenshotEditorScreenRectTop(m_editorState)
+    };
+    const RECT selectionLocal = ResolveScreenshotSelectionLocal(m_editorState, m_state);
+    std::vector<RECT> avoidRectsLocal;
+    if (m_state == OverlayState::Adjust) {
+        avoidRectsLocal = m_screenshotToolbarAvoidRectsLocal;
+        if (!IsRectEmpty(&m_qrCardRectLocal)) avoidRectsLocal.push_back(m_qrCardRectLocal);
+        if (!IsRectEmpty(&m_qrBadgeRectLocal)) avoidRectsLocal.push_back(m_qrBadgeRectLocal);
+    }
+    if (!IsRectEmpty(&m_screenshotHintToastRectLocal)) {
+        avoidRectsLocal.push_back(m_screenshotHintToastRectLocal);
+    }
+    const ScreenshotHintMetrics metrics = ScreenshotHintMetricsForDpi(m_screenshotHintDpi);
+    const RECT bitmapBounds = { 0, 0, m_bitmapWidth, m_bitmapHeight };
+    const ScreenshotHintPlacementResult placement = ScreenshotResolveHintPlacementLocal(
+        m_screenshotHintWorkAreaLocal,
+        bitmapBounds,
+        m_screenshotHintPanelSize.cx,
+        m_screenshotHintPanelSize.cy,
+        metrics,
+        selectionLocal,
+        avoidRectsLocal,
+        cursorLocal,
+        static_cast<ScreenshotHintAnchorCorner>(m_screenshotHintCornerOrdinal),
+        m_screenshotHintVisible,
+        metrics.margin * 3 / 4);
+    outObscured = !placement.visible;
+    return outMonitor != m_screenshotHintLastMonitor ||
+        outObscured != m_screenshotHintLastObscured ||
+        (placement.visible && static_cast<int>(placement.corner) != m_screenshotHintCornerOrdinal);
+}
+
+void OverlayWindow::CompositeScreenshotShortcutHintSprite(const RECT* clipLocal) {
+    if (!m_pixels || !m_screenshotHintVisible) {
+        return;
+    }
+    const RECT dirty = m_screenshotHintDirtyRectLocal;
+    const int spriteW = static_cast<int>(dirty.right - dirty.left);
+    const int spriteH = static_cast<int>(dirty.bottom - dirty.top);
+    if (spriteW <= 0 || spriteH <= 0) {
+        return;
+    }
+    const auto& cache = m_screenshotHintSpriteCache;
+    if (cache.width != spriteW || cache.height != spriteH ||
+        cache.pixels.size() != static_cast<size_t>(spriteW) * static_cast<size_t>(spriteH)) {
+        return;
+    }
+    RECT target = ClampRectToBitmapLocal(dirty, m_bitmapWidth, m_bitmapHeight);
+    if (clipLocal) {
+        RECT inter = {};
+        if (!IntersectRect(&inter, &target, clipLocal)) {
+            return;
+        }
+        target = inter;
+    }
+    for (int y = target.top; y < target.bottom; ++y) {
+        const int sy = y - static_cast<int>(dirty.top);
+        DWORD* dstRow = m_pixels + static_cast<size_t>(y) * m_bitmapWidth;
+        const DWORD* srcRow = cache.pixels.data() + static_cast<size_t>(sy) * spriteW;
+        for (int x = target.left; x < target.right; ++x) {
+            const int sx = x - static_cast<int>(dirty.left);
+            CompositePremulSourceOverPixelLocal(dstRow[x], srcRow[sx]);
+        }
+    }
+}
+
+void OverlayWindow::DrawScreenshotShortcutHintPanel() {
+    auto clearCachedGeometry = [&](HMONITOR monitor) {
+        m_screenshotHintPanelRectLocal = {};
+        m_screenshotHintDirtyRectLocal = {};
+        m_screenshotHintWorkAreaLocal = {};
+        m_screenshotHintToastRectLocal = {};
+        m_screenshotHintPanelSize = {};
+        m_screenshotHintLastMonitor = monitor;
+        m_screenshotHintCornerOrdinal = 0;
+        m_screenshotHintLastObscured = true;
+        m_screenshotHintVisible = false;
+    };
+
+    if (!m_pixels || !m_memDc || m_bitmapWidth <= 0 || m_bitmapHeight <= 0) {
+        clearCachedGeometry(nullptr);
+        return;
+    }
+
+    const ScreenshotHintContext ctx = BuildScreenshotHintContextFromHostLocal(
+        m_editorState,
+        m_state,
+        m_annotationDocument,
+        m_browserWindowFallback,
+        m_screenshotDoubleClickAction,
+        m_hasLastSelectionRect,
+        IsEditingScreenshotText());
+    if (ctx.stage == ScreenshotHintStage::Hidden) {
+        clearCachedGeometry(nullptr);
+        return;
+    }
+
+    POINT cursorScreen = {};
+    GetCursorPos(&cursorScreen);
+    HMONITOR monitor = ResolveScreenshotHintMonitorLocal(m_editorState, ctx.stage, cursorScreen);
+
+    UINT dpiX = 96;
+    UINT dpiY = 96;
+    if (!(monitor && SUCCEEDED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpiX, &dpiY)) && dpiX > 0)) {
+        dpiX = static_cast<UINT>(GetFallbackScreenDpiLocal());
+    }
+    const int dpi = static_cast<int>(dpiX);
+
+    RECT workAreaLocal = {};
+    MONITORINFO monitorInfo = {};
+    monitorInfo.cbSize = sizeof(monitorInfo);
+    if (monitor && GetMonitorInfoW(monitor, &monitorInfo)) {
+        const int originX = ScreenshotEditorScreenRectLeft(m_editorState);
+        const int originY = ScreenshotEditorScreenRectTop(m_editorState);
+        workAreaLocal = {
+            monitorInfo.rcWork.left - originX,
+            monitorInfo.rcWork.top - originY,
+            monitorInfo.rcWork.right - originX,
+            monitorInfo.rcWork.bottom - originY
+        };
+        workAreaLocal = ClampRectToBitmapLocal(workAreaLocal, m_bitmapWidth, m_bitmapHeight);
+    } else {
+        workAreaLocal = { 0, 0, m_bitmapWidth, m_bitmapHeight };
+    }
+    if (workAreaLocal.right <= workAreaLocal.left || workAreaLocal.bottom <= workAreaLocal.top) {
+        clearCachedGeometry(monitor);
+        return;
+    }
+
+    std::vector<ScreenshotHintRow> rows = ScreenshotBuildHintRows(ctx);
+    if (rows.empty()) {
+        clearCachedGeometry(monitor);
+        return;
+    }
+
+    ScreenshotHintMetrics metrics = ScreenshotHintMetricsForDpi(dpi);
+    const int maxPanelW = static_cast<int>(workAreaLocal.right - workAreaLocal.left) - metrics.margin * 2;
+    const int maxPanelH = static_cast<int>(workAreaLocal.bottom - workAreaLocal.top) - metrics.margin * 2;
+    if (maxPanelW <= metrics.paddingX * 2 || maxPanelH <= metrics.paddingY * 2) {
+        clearCachedGeometry(monitor);
+        return;
+    }
+
+    const bool isChinese = S::IsChinese();
+    auto& cache = m_screenshotHintSpriteCache;
+    const bool contextKeyMatch =
+        cache.stage == static_cast<int>(ctx.stage) &&
+        cache.hasHoveredWindow == ctx.hasHoveredWindow &&
+        cache.hasSmartRect == ctx.hasSmartRect &&
+        cache.browserFallback == ctx.browserFallback &&
+        cache.colorPickerEnabled == ctx.colorPickerEnabled &&
+        cache.colorPickerUserEnabled == ctx.colorPickerUserEnabled &&
+        cache.annotationSelected == ctx.annotationSelected &&
+        cache.drawingBrokenLinePath == ctx.drawingBrokenLinePath &&
+        cache.keepAspectRatio == ctx.keepAspectRatio &&
+        cache.doubleClickAction == static_cast<int>(ctx.doubleClickAction) &&
+        cache.undoRedoShortcutEnabled == ctx.undoRedoShortcutEnabled &&
+        cache.hasLastSelection == ctx.hasLastSelection &&
+        cache.dpi == dpi &&
+        cache.isChinese == isChinese;
+    const bool measureCacheHit =
+        contextKeyMatch &&
+        cache.measureValid &&
+        cache.maxPanelW == maxPanelW &&
+        cache.maxPanelH == maxPanelH &&
+        cache.cachedVisibleRows > 0 &&
+        cache.cachedVisibleRows <= rows.size() &&
+        cache.measuredRows.size() == cache.cachedVisibleRows;
+
+    const auto scalePx = [dpi](int logicalPx) {
+        return logicalPx <= 0 ? 0 : (std::max)(1, MulDiv(logicalPx, dpi, 96));
+    };
+
+    int chipH = 0;
+    int panelW = 0;
+    int panelH = 0;
+    if (measureCacheHit) {
+        rows.resize(cache.cachedVisibleRows);
+        metrics.lineHeight = cache.cachedLineHeight;
+        chipH = cache.cachedChipH;
+        panelW = cache.panelW;
+        panelH = cache.panelH;
+    } else {
+        const int labelFontPx = scalePx(14);
+        const int chipFontPx = scalePx(12);
+        Gdiplus::Graphics measureGraphics(m_memDc);
+        measureGraphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+        Gdiplus::FontFamily segoeFamily(L"Segoe UI");
+        const Gdiplus::FontFamily* effectiveFamily = segoeFamily.IsAvailable()
+            ? &segoeFamily
+            : Gdiplus::FontFamily::GenericSansSerif();
+        Gdiplus::Font labelFont(
+            effectiveFamily,
+            static_cast<Gdiplus::REAL>(labelFontPx),
+            Gdiplus::FontStyleRegular,
+            Gdiplus::UnitPixel);
+        Gdiplus::Font chipFont(
+            effectiveFamily,
+            static_cast<Gdiplus::REAL>(chipFontPx),
+            Gdiplus::FontStyleRegular,
+            Gdiplus::UnitPixel);
+        Gdiplus::StringFormat measureFmt(Gdiplus::StringFormat::GenericTypographic());
+        measureFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+
+        const int labelTextH = static_cast<int>(std::ceil(labelFont.GetHeight(&measureGraphics)));
+        const int chipTextH = static_cast<int>(std::ceil(chipFont.GetHeight(&measureGraphics)));
+        chipH = chipTextH + metrics.chipPadY * 2 + metrics.chipBorder * 2;
+        metrics.lineHeight = (std::max)(metrics.lineHeight, (std::max)(labelTextH, chipH));
+
+        const int maxVisibleRows = ScreenshotHintMaxVisibleRows(maxPanelH, metrics);
+        if (maxVisibleRows <= 0) {
+            clearCachedGeometry(monitor);
+            return;
+        }
+        if (static_cast<int>(rows.size()) > maxVisibleRows) {
+            rows.resize(static_cast<size_t>(maxVisibleRows));
+        }
+
+        cache.measuredRows.clear();
+        cache.measuredRows.reserve(rows.size());
+        int maxRowW = 0;
+        for (const auto& row : rows) {
+            ScreenshotShortcutHintMeasuredRowCache mr;
+            if (row.label && row.label[0]) {
+                Gdiplus::RectF bounds;
+                measureGraphics.MeasureString(row.label, -1, &labelFont, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &bounds);
+                mr.labelW = static_cast<int>(std::ceil(bounds.Width)) + scalePx(2);
+            }
+            for (const wchar_t* chip : row.chips) {
+                int textW = 0;
+                if (chip && chip[0]) {
+                    Gdiplus::RectF bounds;
+                    measureGraphics.MeasureString(chip, -1, &chipFont, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &bounds);
+                    textW = static_cast<int>(std::ceil(bounds.Width)) + scalePx(2);
+                }
+                const int chipW = textW + metrics.chipPadX * 2 + metrics.chipBorder * 2;
+                mr.chipWidths.push_back(chipW);
+                if (mr.totalChipsW == 0) {
+                    mr.totalChipsW = chipW;
+                } else {
+                    mr.totalChipsW += metrics.chipGap + chipW;
+                }
+            }
+            const int rowContentW = mr.totalChipsW > 0
+                ? (mr.labelW + metrics.labelChipGap + mr.totalChipsW)
+                : mr.labelW;
+            maxRowW = (std::max)(maxRowW, rowContentW);
+            cache.measuredRows.push_back(std::move(mr));
+        }
+
+        const int rowCount = static_cast<int>(rows.size());
+        const int desiredPanelW = metrics.paddingX * 2 + maxRowW;
+        panelW = (std::min)(desiredPanelW, maxPanelW);
+        panelH = metrics.paddingY * 2 + rowCount * metrics.lineHeight +
+            (std::max)(0, rowCount - 1) * metrics.rowGap;
+
+        cache.stage = static_cast<int>(ctx.stage);
+        cache.hasHoveredWindow = ctx.hasHoveredWindow;
+        cache.hasSmartRect = ctx.hasSmartRect;
+        cache.browserFallback = ctx.browserFallback;
+        cache.colorPickerEnabled = ctx.colorPickerEnabled;
+        cache.colorPickerUserEnabled = ctx.colorPickerUserEnabled;
+        cache.annotationSelected = ctx.annotationSelected;
+        cache.drawingBrokenLinePath = ctx.drawingBrokenLinePath;
+        cache.keepAspectRatio = ctx.keepAspectRatio;
+        cache.doubleClickAction = static_cast<int>(ctx.doubleClickAction);
+        cache.undoRedoShortcutEnabled = ctx.undoRedoShortcutEnabled;
+        cache.hasLastSelection = ctx.hasLastSelection;
+        cache.dpi = dpi;
+        cache.isChinese = isChinese;
+        cache.maxPanelW = maxPanelW;
+        cache.maxPanelH = maxPanelH;
+        cache.panelW = panelW;
+        cache.panelH = panelH;
+        cache.cachedLineHeight = metrics.lineHeight;
+        cache.cachedChipH = chipH;
+        cache.cachedVisibleRows = rows.size();
+        cache.measureValid = true;
+    }
+
+    m_screenshotHintWorkAreaLocal = workAreaLocal;
+    m_screenshotHintPanelSize = { panelW, panelH };
+    m_screenshotHintDpi = dpi;
+
+    std::vector<RECT> avoidRectsLocal;
+    if (m_state == OverlayState::Adjust) {
+        avoidRectsLocal = m_screenshotToolbarAvoidRectsLocal;
+        if (!IsRectEmpty(&m_qrCardRectLocal)) avoidRectsLocal.push_back(m_qrCardRectLocal);
+        if (!IsRectEmpty(&m_qrBadgeRectLocal)) avoidRectsLocal.push_back(m_qrBadgeRectLocal);
+    }
+    RECT toastLocal = {};
+    if (TryGetActiveScreenshotToastRectLocal(toastLocal)) {
+        m_screenshotHintToastRectLocal = toastLocal;
+        avoidRectsLocal.push_back(toastLocal);
+    } else {
+        m_screenshotHintToastRectLocal = {};
+    }
+    const POINT cursorLocal = {
+        cursorScreen.x - ScreenshotEditorScreenRectLeft(m_editorState),
+        cursorScreen.y - ScreenshotEditorScreenRectTop(m_editorState)
+    };
+    const RECT selectionLocal = ResolveScreenshotSelectionLocal(m_editorState, m_state);
+    const RECT bitmapBounds = { 0, 0, m_bitmapWidth, m_bitmapHeight };
+    const ScreenshotHintPlacementResult placement = ScreenshotResolveHintPlacementLocal(
+        workAreaLocal,
+        bitmapBounds,
+        panelW,
+        panelH,
+        metrics,
+        selectionLocal,
+        avoidRectsLocal,
+        cursorLocal,
+        static_cast<ScreenshotHintAnchorCorner>(m_screenshotHintCornerOrdinal),
+        m_screenshotHintVisible,
+        metrics.margin * 3 / 4);
+
+    const RECT panelLocal = placement.panelRect;
+    const RECT dirtyLocal = placement.dirtyRect;
+    if (panelLocal.right <= panelLocal.left || panelLocal.bottom <= panelLocal.top) {
+        clearCachedGeometry(monitor);
+        return;
+    }
+
+    m_screenshotHintPanelRectLocal = panelLocal;
+    m_screenshotHintDirtyRectLocal = dirtyLocal;
+    m_screenshotHintLastMonitor = monitor;
+    m_screenshotHintCornerOrdinal = static_cast<int>(placement.corner);
+
+    const bool obscured = !placement.visible;
+    m_screenshotHintLastObscured = obscured;
+    m_screenshotHintVisible = !obscured;
+    if (obscured) {
+        return;
+    }
+
+    const int spriteW = static_cast<int>(dirtyLocal.right - dirtyLocal.left);
+    const int spriteH = static_cast<int>(dirtyLocal.bottom - dirtyLocal.top);
+    if (spriteW <= 0 || spriteH <= 0) {
+        m_screenshotHintVisible = false;
+        return;
+    }
+    const int panelOffsetX = static_cast<int>(panelLocal.left - dirtyLocal.left);
+    const int panelOffsetY = static_cast<int>(panelLocal.top - dirtyLocal.top);
+
+    const bool cacheHit =
+        contextKeyMatch &&
+        measureCacheHit &&
+        cache.width == spriteW &&
+        cache.height == spriteH &&
+        cache.panelOffsetX == panelOffsetX &&
+        cache.panelOffsetY == panelOffsetY &&
+        cache.pixels.size() == static_cast<size_t>(spriteW) * static_cast<size_t>(spriteH);
+
+    if (!cacheHit) {
+        Gdiplus::FontFamily segoeFamily(L"Segoe UI");
+        const Gdiplus::FontFamily* effectiveFamily = segoeFamily.IsAvailable()
+            ? &segoeFamily
+            : Gdiplus::FontFamily::GenericSansSerif();
+        Gdiplus::Font labelFont(
+            effectiveFamily,
+            static_cast<Gdiplus::REAL>(scalePx(14)),
+            Gdiplus::FontStyleRegular,
+            Gdiplus::UnitPixel);
+        Gdiplus::Font chipFont(
+            effectiveFamily,
+            static_cast<Gdiplus::REAL>(scalePx(12)),
+            Gdiplus::FontStyleRegular,
+            Gdiplus::UnitPixel);
+
+        cache.pixels.assign(static_cast<size_t>(spriteW) * static_cast<size_t>(spriteH), 0u);
+        const RECT panelInSprite = {
+            panelLocal.left - dirtyLocal.left,
+            panelLocal.top - dirtyLocal.top,
+            panelLocal.right - dirtyLocal.left,
+            panelLocal.bottom - dirtyLocal.top
+        };
+        ScreenshotDrawBlurredRoundedShadowLocal(
+            cache.pixels.data(),
+            spriteW,
+            spriteH,
+            panelInSprite,
+            metrics.radius,
+            metrics.shadowRadius,
+            RGB(0, 0, 0),
+            90);
+
+        Gdiplus::Bitmap spriteBitmap(
+            spriteW,
+            spriteH,
+            spriteW * static_cast<INT>(sizeof(DWORD)),
+            PixelFormat32bppPARGB,
+            reinterpret_cast<BYTE*>(cache.pixels.data()));
+        Gdiplus::Graphics graphics(&spriteBitmap);
+        graphics.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+        graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+        graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+
+        Gdiplus::GraphicsPath bgPath(Gdiplus::FillModeWinding);
+        ScreenshotBuildRoundedPathLocal(bgPath, panelInSprite, metrics.radius);
+        Gdiplus::SolidBrush bgBrush(Gdiplus::Color(242, 0x18, 0x18, 0x1B));
+        graphics.FillPath(&bgBrush, &bgPath);
+
+        Gdiplus::SolidBrush labelMutedBrush(Gdiplus::Color(255, 0xA1, 0xA1, 0xAA));
+        Gdiplus::SolidBrush labelWarnBrush(Gdiplus::Color(255, 0xE4, 0xE4, 0xE7));
+        Gdiplus::SolidBrush chipTextBrush(Gdiplus::Color(255, 0xFC, 0xFC, 0xFC));
+        Gdiplus::Pen chipPen(
+            Gdiplus::Color(255, 0x52, 0x52, 0x5B),
+            static_cast<Gdiplus::REAL>(metrics.chipBorder));
+        chipPen.SetAlignment(Gdiplus::PenAlignmentInset);
+        chipPen.SetLineJoin(Gdiplus::LineJoinRound);
+
+        Gdiplus::StringFormat labelFmt(Gdiplus::StringFormat::GenericTypographic());
+        labelFmt.SetAlignment(Gdiplus::StringAlignmentNear);
+        labelFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        labelFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        labelFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+
+        Gdiplus::StringFormat chipFmt(Gdiplus::StringFormat::GenericTypographic());
+        chipFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+        chipFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        chipFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+
+        const int contentLeft = static_cast<int>(panelInSprite.left) + metrics.paddingX;
+        const int contentRight = static_cast<int>(panelInSprite.right) - metrics.paddingX;
+        int rowY = static_cast<int>(panelInSprite.top) + metrics.paddingY;
+
+        for (size_t i = 0; i < rows.size(); ++i) {
+            const auto& row = rows[i];
+            const auto& mr = cache.measuredRows[i];
+            const bool hasChips = !row.chips.empty() && mr.totalChipsW > 0;
+            if (hasChips) {
+                int chipX = contentRight - mr.totalChipsW;
+                if (chipX < contentLeft) {
+                    chipX = contentLeft;
+                }
+                const int chipTop = rowY + (metrics.lineHeight - chipH) / 2;
+                const int chipBottom = chipTop + chipH;
+                for (size_t c = 0; c < row.chips.size(); ++c) {
+                    const int chipW = mr.chipWidths[c];
+                    const RECT chipRc = { chipX, chipTop, chipX + chipW, chipBottom };
+                    if (chipRc.right <= contentRight + 1) {
+                        Gdiplus::GraphicsPath chipPath(Gdiplus::FillModeWinding);
+                        ScreenshotBuildRoundedPathLocal(chipPath, chipRc, metrics.chipRadius);
+                        graphics.DrawPath(&chipPen, &chipPath);
+                        if (row.chips[c] && row.chips[c][0]) {
+                            const Gdiplus::RectF chipTextRect(
+                                static_cast<Gdiplus::REAL>(chipRc.left),
+                                static_cast<Gdiplus::REAL>(chipRc.top),
+                                static_cast<Gdiplus::REAL>(chipRc.right - chipRc.left),
+                                static_cast<Gdiplus::REAL>(chipRc.bottom - chipRc.top));
+                            graphics.DrawString(row.chips[c], -1, &chipFont, chipTextRect, &chipFmt, &chipTextBrush);
+                        }
+                    }
+                    chipX += chipW + metrics.chipGap;
+                }
+            }
+
+            if (row.label && row.label[0]) {
+                const int labelRight = hasChips
+                    ? (std::max)(contentLeft, contentRight - mr.totalChipsW - metrics.labelChipGap)
+                    : contentRight;
+                const int labelWidth = labelRight - contentLeft;
+                if (labelWidth > 0) {
+                    const Gdiplus::RectF labelRect(
+                        static_cast<Gdiplus::REAL>(contentLeft),
+                        static_cast<Gdiplus::REAL>(rowY),
+                        static_cast<Gdiplus::REAL>(labelWidth),
+                        static_cast<Gdiplus::REAL>(metrics.lineHeight));
+                    Gdiplus::SolidBrush& brush = row.chips.empty() ? labelWarnBrush : labelMutedBrush;
+                    graphics.DrawString(row.label, -1, &labelFont, labelRect, &labelFmt, &brush);
+                }
+            }
+            rowY += metrics.lineHeight + metrics.rowGap;
+        }
+        graphics.Flush(Gdiplus::FlushIntentionFlush);
+
+        cache.stage = static_cast<int>(ctx.stage);
+        cache.hasHoveredWindow = ctx.hasHoveredWindow;
+        cache.hasSmartRect = ctx.hasSmartRect;
+        cache.browserFallback = ctx.browserFallback;
+        cache.colorPickerEnabled = ctx.colorPickerEnabled;
+        cache.colorPickerUserEnabled = ctx.colorPickerUserEnabled;
+        cache.annotationSelected = ctx.annotationSelected;
+        cache.drawingBrokenLinePath = ctx.drawingBrokenLinePath;
+        cache.keepAspectRatio = ctx.keepAspectRatio;
+        cache.doubleClickAction = static_cast<int>(ctx.doubleClickAction);
+        cache.undoRedoShortcutEnabled = ctx.undoRedoShortcutEnabled;
+        cache.hasLastSelection = ctx.hasLastSelection;
+        cache.dpi = dpi;
+        cache.isChinese = isChinese;
+        cache.width = spriteW;
+        cache.height = spriteH;
+        cache.panelOffsetX = panelOffsetX;
+        cache.panelOffsetY = panelOffsetY;
+    }
+
+    CompositeScreenshotShortcutHintSprite();
+}
+
+bool ScreenshotRenderPinnedToolbarSurface(
+    DWORD* surfacePixels,
+    int surfaceWidth,
+    int surfaceHeight,
+    HDC memDc,
+    ScreenshotFontCache& fontCache,
+    int dpi,
+    RECT surfaceScreenRect,
+    RECT ownerScreenRect,
+    RECT monitorWorkScreenRect,
+    ScreenshotEditorState& editorState,
+    const AnnotationDocument& document,
+    const AnnotationEditSession& editSession,
+    ScreenshotColorPickerSvCache& colorPickerSvCache,
+    PinnedToolbarSurfaceOutput& out) {
+    out.windowScreenRect = surfaceScreenRect;
+    out.buttons.clear();
+    out.panelRectsScreen.clear();
+    if (!surfacePixels || surfaceWidth <= 0 || surfaceHeight <= 0 || !memDc) {
+        return false;
+    }
+
+    ScreenshotToolbarDrawContext draw = {
+        surfacePixels, surfaceWidth, surfaceHeight, memDc, fontCache, dpi
+    };
+    auto S = [&draw](int value) { return draw.Scale(value); };
+
+    constexpr DWORD surface = 0xFF18181B;
+    constexpr DWORD surfaceSecondary = 0xFF232326;
+    constexpr DWORD background = 0xFF060607;
+    constexpr DWORD defaultHover = 0xFF27272A;
+    constexpr DWORD foreground = 0xFFFCFCFC;
+    constexpr DWORD muted = 0xFFA1A1AA;
+    constexpr DWORD disabled = 0xFF55555D;
+    constexpr DWORD colorMain = 0xFF3388FF;
+    constexpr DWORD divider = 0xFF27272A;
+    constexpr DWORD dangerSoft = 0xFF3F1D1D;
+    constexpr DWORD dangerText = 0xFFFF6B6B;
+
+    const int toolbarH = S(48);
+    const int iconSize = S(21);
+    const int iconPadding = S(5);
+    const int actionPadding = S(7);
+    const int actionMarginX = S(2);
+    const int dropdownW = S(14) + S(4) * 2;
+    const int normalButton = iconSize + iconPadding * 2;
+    const int actionButton = iconSize + actionPadding * 2;
+    const int gapW = S(1) + S(6) * 2;
+    const int configGap = S(6);
+
+    const std::vector<ScreenshotToolbarModelItem> items = ScreenshotBuildPinToolbarModel(
+        ScreenshotEditorToolGroupMemoryOf(editorState),
+        ScreenshotEditorUndoAvailable(editorState),
+        ScreenshotEditorRedoAvailable(editorState));
+    const int totalW = ScreenshotMainToolbarModelTotalWidth(
+        items, normalButton, actionButton, actionMarginX, dropdownW, gapW);
+
+    const bool hasConfigPanel = ScreenshotIsDrawingToolCommand(ScreenshotEditorActiveTool(editorState));
+    const int toolbarStackH = ScreenshotMainToolbarStackHeight(toolbarH, hasConfigPanel, configGap);
+
+    RECT limitLocal = {
+        (std::max)(0L, monitorWorkScreenRect.left - surfaceScreenRect.left),
+        (std::max)(0L, monitorWorkScreenRect.top - surfaceScreenRect.top),
+        (std::min)(static_cast<LONG>(surfaceWidth), monitorWorkScreenRect.right - surfaceScreenRect.left),
+        (std::min)(static_cast<LONG>(surfaceHeight), monitorWorkScreenRect.bottom - surfaceScreenRect.top)
+    };
+    if (limitLocal.right <= limitLocal.left || limitLocal.bottom <= limitLocal.top) {
+        limitLocal = { 0, 0, surfaceWidth, surfaceHeight };
+    }
+
+    const int ownerLocalLeft = ownerScreenRect.left - surfaceScreenRect.left;
+    const int ownerLocalTop = ownerScreenRect.top - surfaceScreenRect.top;
+    const int ownerLocalRight = ownerScreenRect.right - surfaceScreenRect.left;
+    const int ownerLocalBottom = ownerScreenRect.bottom - surfaceScreenRect.top;
+    const int gap = S(6);
+
+    int toolbarX = (ownerLocalLeft + ownerLocalRight - totalW) / 2;
+    if (toolbarX + totalW > limitLocal.right) toolbarX = limitLocal.right - totalW;
+    if (toolbarX < limitLocal.left) toolbarX = limitLocal.left;
+
+    int toolbarY = ownerLocalBottom + gap;
+    if (toolbarY + toolbarStackH > limitLocal.bottom &&
+        ownerLocalTop - gap - toolbarStackH >= limitLocal.top) {
+        toolbarY = ownerLocalTop - gap - toolbarStackH;
+    }
+    if (toolbarY + toolbarStackH > limitLocal.bottom) {
+        toolbarY = (std::max)(static_cast<int>(limitLocal.top), static_cast<int>(limitLocal.bottom) - toolbarStackH);
+    }
+    if (toolbarY < limitLocal.top) toolbarY = limitLocal.top;
+
+    RECT toolbarLocal = { toolbarX, toolbarY, toolbarX + totalW, toolbarY + toolbarH };
+    const int screenOriginX = surfaceScreenRect.left;
+    const int screenOriginY = surfaceScreenRect.top;
+
+    ScreenshotDrawMainToolbarSurface(
+        editorState, items, draw, toolbarLocal, false,
+        screenOriginX, screenOriginY,
+        surface, defaultHover, foreground, disabled, colorMain, muted, divider,
+        out.buttons);
+
+    RECT morePanel = {};
+    ScreenshotDrawMainToolbarMenuSurfaces(
+        editorState, ScreenshotEditorFunctionAreaPrefsOf(editorState), items, draw, toolbarLocal, limitLocal,
+        false, screenOriginX, screenOriginY,
+        surface, foreground, disabled, colorMain, muted, divider,
+        out.buttons, &morePanel);
+
+    const std::vector<ConfigControl> controls =
+        ScreenshotBuildToolbarConfigModel(editorState, document, editSession);
+    const RECT configPanel = ScreenshotDrawToolbarConfigPrimarySurface(
+        editorState, controls, draw, toolbarLocal, screenOriginX, screenOriginY,
+        surface, surfaceSecondary, background, defaultHover, foreground, muted, colorMain,
+        divider, dangerSoft, dangerText, out.buttons);
+
+    RECT colorPickerRect = {};
+    if (!controls.empty()) {
+        const ScreenshotConfigTertiaryDrawResult tertiaryResult =
+            ScreenshotDrawToolbarConfigTertiaryMenuSliderSurfaces(
+                editorState, draw, toolbarLocal, screenOriginX, screenOriginY,
+                surface, defaultHover, foreground, disabled, colorMain, muted, divider, out.buttons);
+        if (tertiaryResult == ScreenshotConfigTertiaryDrawResult::NotHandled &&
+            ScreenshotEditorIsOpenTertiary(editorState, ScreenshotToolbarCommand::ConfigOpenColorPalette)) {
+            ScreenshotDrawToolbarConfigColorPickerSurface(
+                editorState, colorPickerSvCache, draw, toolbarLocal, screenOriginX, screenOriginY,
+                surface, defaultHover, foreground, colorMain, out.buttons, &colorPickerRect);
+        }
+        ForceOpaquePixelsLocal(surfacePixels, surfaceWidth, surfaceHeight, configPanel);
+    }
+
+    const int savedScreenL = editorState.screenRectLeft;
+    const int savedScreenT = editorState.screenRectTop;
+    const int savedScreenR = editorState.screenRectRight;
+    const int savedScreenB = editorState.screenRectBottom;
+    editorState.screenRectLeft = surfaceScreenRect.left;
+    editorState.screenRectTop = surfaceScreenRect.top;
+    editorState.screenRectRight = surfaceScreenRect.right;
+    editorState.screenRectBottom = surfaceScreenRect.bottom;
+    DrawScreenshotToolbarTooltip(
+        editorState, surfacePixels, surfaceWidth, surfaceHeight,
+        memDc, fontCache, dpi, limitLocal, nullptr);
+    editorState.screenRectLeft = savedScreenL;
+    editorState.screenRectTop = savedScreenT;
+    editorState.screenRectRight = savedScreenR;
+    editorState.screenRectBottom = savedScreenB;
+
+    auto pushPanelLocal = [&](RECT local) {
+        if (local.right > local.left && local.bottom > local.top) {
+            OffsetRect(&local, screenOriginX, screenOriginY);
+            out.panelRectsScreen.push_back(local);
+        }
+    };
+    pushPanelLocal(toolbarLocal);
+    pushPanelLocal(morePanel);
+    pushPanelLocal(configPanel);
+    pushPanelLocal(colorPickerRect);
+    return true;
 }

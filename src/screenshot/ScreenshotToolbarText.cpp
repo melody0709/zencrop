@@ -134,6 +134,9 @@ const wchar_t* ScreenshotToolbarLiteralTextLocal(const wchar_t* fallback) {
     if (WideEquals(fallback, L"Size")) return L"\x5927\x5c0f";
     if (WideEquals(fallback, L"Spacing")) return L"\x95f4\x8ddd";
     if (WideEquals(fallback, L"Angle")) return L"\x89d2\x5ea6";
+    if (WideEquals(fallback, L"Auto Redact")) return L"\x81ea\x52a8\x8131\x654f";
+    if (WideEquals(fallback, L"Whole line")) return L"\x6574\x884c\x906e\x76d6";
+    if (WideEquals(fallback, L"Sync colors")) return L"\x540c\x6b65\x989c\x8272";
 
     return fallback;
 }
@@ -164,6 +167,10 @@ const wchar_t* ScreenshotToolbarDisplayTextLocal(
         return L"\x653e\x5927\x955c";
     case ScreenshotToolbarCommand::ToolText:
         return L"\x6587\x5b57";
+    case ScreenshotToolbarCommand::ToolSpeechBubble:
+        return L"\x5bf9\x8bdd\x6c14\x6ce1";
+    case ScreenshotToolbarCommand::ToolMeasure:
+        return L"\x6d4b\x91cf\x6807\x5c3a";
     case ScreenshotToolbarCommand::ToolWatermark:
         return L"\x6c34\x5370";
     case ScreenshotToolbarCommand::ToolSerial:

@@ -105,6 +105,7 @@ inline int ScreenshotEditorPenWidthForTool(
     const auto& style = ScreenshotEditorToolStyleOf(state);
     switch (tool) {
     case ScreenshotToolbarCommand::ToolArrow:
+    case ScreenshotToolbarCommand::ToolMeasure:
         return style.arrowPenWidth;
     case ScreenshotToolbarCommand::ToolMagnifier:
         return style.magnifierPenWidth;

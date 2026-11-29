@@ -30,11 +30,16 @@ inline bool ScreenshotAnnotationDocumentResolveTextDrawStyle(
     ScreenshotAnnotationTextDrawStyle& out)
 {
     if (ann.id.empty()) return false;
-    if (ann.type != ScreenshotToolbarCommand::ToolText) return false;
+    if (ann.type != ScreenshotToolbarCommand::ToolText &&
+        ann.type != ScreenshotToolbarCommand::ToolSpeechBubble) {
+        return false;
+    }
     const ScreenshotAnnotationItem* item = document.findById(ann.id);
     if (!item) return false;
 
-    if (ScreenshotAnnotationDocumentItemToolCommand(*item) != ScreenshotToolbarCommand::ToolText) {
+    const ScreenshotToolbarCommand itemTool = ScreenshotAnnotationDocumentItemToolCommand(*item);
+    if (itemTool != ScreenshotToolbarCommand::ToolText &&
+        itemTool != ScreenshotToolbarCommand::ToolSpeechBubble) {
         return false;
     }
 

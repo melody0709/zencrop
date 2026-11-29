@@ -35,7 +35,8 @@ inline constexpr size_t kScreenshotMainToolbarGeometryGroupCount =
 
 inline const ScreenshotToolbarCommand kScreenshotMainToolbarMarkerGroup[] = {
     ScreenshotToolbarCommand::ToolPencil,
-    ScreenshotToolbarCommand::ToolMarker
+    ScreenshotToolbarCommand::ToolMarker,
+    ScreenshotToolbarCommand::ToolMeasure
 };
 inline constexpr size_t kScreenshotMainToolbarMarkerGroupCount =
     sizeof(kScreenshotMainToolbarMarkerGroup) / sizeof(kScreenshotMainToolbarMarkerGroup[0]);
@@ -50,6 +51,7 @@ inline constexpr size_t kScreenshotMainToolbarArrowGroupCount =
 
 inline const ScreenshotToolbarCommand kScreenshotMainToolbarTextGroup[] = {
     ScreenshotToolbarCommand::ToolText,
+    ScreenshotToolbarCommand::ToolSpeechBubble,
     ScreenshotToolbarCommand::ToolWatermark
 };
 inline constexpr size_t kScreenshotMainToolbarTextGroupCount =

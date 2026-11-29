@@ -2,6 +2,7 @@
 #include "SmartDetector.h"
 #include "SmartDetectorThread.h"
 #include "Strings.h"
+#include "core/AppMessages.h"
 #include "core/WideFormatLabels.h"
 #include "core/WideColorUtils.h"
 #include "core/WideCompareOps.h"
@@ -21,11 +22,18 @@
 #include <windowsx.h>
 #include <imm.h>
 #include <dwmapi.h>
+#include <shellapi.h>
 #include <shellscalingapi.h>
 #include <gdiplus.h>
 #include <objidl.h>
 #include <cmath>
 #include <algorithm>
+#include <condition_variable>
+#include <format>
+#include <optional>
+#include <stop_token>
+#include <thread>
+#include <utility>
 
 const wchar_t* OverlayWindow::ClassName = L"ZenCrop.OverlayWindow";
 const int OverlayWindow::HandleSize = 8;
@@ -37,16 +45,136 @@ static const UINT_PTR RectAnimationTimerId = 0x5A14;
 static const UINT_PTR ScreenshotRefreshTimerId = 0x5A15;
 static const UINT_PTR ScreenshotToolbarTooltipTimerId = 0x5A16;
 static const UINT_PTR ToastHideTimerId = 0x5A17;
+static const UINT_PTR QrDetectTimerId = 0x5A19;
 static const DWORD RectAnimationFrameMs = 16;
 static const DWORD ScreenshotRefreshFrameMs = 150;
 static const DWORD ScreenshotToolbarTooltipDelayMs = 1000;
 static const DWORD ToastDisplayMs = 1500;
+static const DWORD QrDetectDebounceMs = 150;
 static const DWORD SmartDetectionRequestFrameMs = 8;
 static const DWORD HoverMagnifierFrameMs = 16;
 
 // Custom message for marshaling async detection results from background thread to main thread.
 // Value mirrored in OverlayWindowScreenshot.cpp as kWmAppSmartResultReady (multi-TU Host).
 static const UINT WM_APP_SMART_RESULT_READY = WM_APP + 100;
+
+namespace {
+
+struct QrResultOverlayPayload {
+    uint64_t sessionId = 0;
+    uint64_t selectionGen = 0;
+    QrDetectionResult result;
+};
+
+struct QrWorkerJob {
+    HWND hwnd = nullptr;
+    uint64_t sessionId = 0;
+    uint64_t selectionGen = 0;
+    int width = 0;
+    int height = 0;
+    std::vector<DWORD> pixels;
+};
+
+} // namespace
+
+struct OverlayQrWorkerState {
+    std::mutex mtx;
+    std::condition_variable cv;
+    bool exitRequested = false;
+    std::stop_source activeStop;
+    std::optional<QrWorkerJob> pending;
+    std::optional<QrResultOverlayPayload> ready;
+    std::jthread worker;
+
+    void CancelPending() {
+        std::stop_source toStop;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            pending.reset();
+            ready.reset();
+            toStop = activeStop;
+        }
+        toStop.request_stop();
+    }
+
+    void Enqueue(const std::shared_ptr<OverlayQrWorkerState>& self, QrWorkerJob job) {
+        std::stop_source toStop;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            toStop = activeStop;
+            activeStop = std::stop_source{};
+            exitRequested = false;
+            pending = std::move(job);
+            ready.reset();
+            if (!worker.joinable()) {
+                worker = std::jthread([self](std::stop_token) {
+                    for (;;) {
+                        QrWorkerJob current;
+                        std::stop_token stopToken;
+                        {
+                            std::unique_lock<std::mutex> lock(self->mtx);
+                            self->cv.wait(lock, [&]() {
+                                return self->exitRequested || self->pending.has_value();
+                            });
+                            if (self->exitRequested) return;
+                            current = std::move(*self->pending);
+                            self->pending.reset();
+                            stopToken = self->activeStop.get_token();
+                        }
+                        if (stopToken.stop_requested()) continue;
+                        QrDetectionResult res = DetectQrCodeFromBgraPixels(
+                            current.pixels.data(), current.width, current.height, stopToken);
+                        if (stopToken.stop_requested() || !res.found || res.text.empty()) {
+                            continue;
+                        }
+                        bool shouldPost = false;
+                        {
+                            std::lock_guard<std::mutex> lock(self->mtx);
+                            if (self->exitRequested || stopToken.stop_requested() || self->pending.has_value()) {
+                                continue;
+                            }
+                            self->ready = QrResultOverlayPayload{
+                                current.sessionId, current.selectionGen, std::move(res)
+                            };
+                            shouldPost = true;
+                        }
+                        if (shouldPost && current.hwnd && IsWindow(current.hwnd)) {
+                            PostMessage(current.hwnd, WM_APP_OVERLAY_QR_READY, 0, 0);
+                        }
+                    }
+                });
+            }
+        }
+        toStop.request_stop();
+        cv.notify_one();
+    }
+
+    std::optional<QrResultOverlayPayload> TakeReady(uint64_t sid, uint64_t gen) {
+        std::lock_guard<std::mutex> lock(mtx);
+        if (!ready || ready->sessionId != sid || ready->selectionGen != gen) {
+            return std::nullopt;
+        }
+        auto out = std::move(*ready);
+        ready.reset();
+        return out;
+    }
+
+    void Shutdown() {
+        std::stop_source toStop;
+        {
+            std::lock_guard<std::mutex> lock(mtx);
+            exitRequested = true;
+            pending.reset();
+            ready.reset();
+            toStop = activeStop;
+        }
+        toStop.request_stop();
+        cv.notify_all();
+        if (worker.joinable()) {
+            worker.join();
+        }
+    }
+};
 
 namespace {
 
@@ -355,11 +483,17 @@ OverlayWindow::~OverlayWindow() {
     if (m_detectorThread) {
         m_detectorThread->Stop();
     }
+    ++m_autoRedactGen;
+    CancelQrDetection();
+    if (m_qrState) {
+        m_qrState->Shutdown();
+    }
     if (m_window) {
         KillTimer(m_window, RectAnimationTimerId);
         KillTimer(m_window, ScreenshotRefreshTimerId);
         KillTimer(m_window, ScreenshotToolbarTooltipTimerId);
         KillTimer(m_window, ToastHideTimerId);
+        KillTimer(m_window, QrDetectTimerId);
 
         // NEW-4: drain any WM_APP_SMART_RESULT_READY that the background thread
         // posted between Stop() returning and window destruction. Stop() only
@@ -371,18 +505,54 @@ OverlayWindow::~OverlayWindow() {
             auto* pResult = reinterpret_cast<SmartDetectorThread::Result*>(msg.lParam);
             delete pResult;
         }
+        while (PeekMessageW(&msg, m_window, WM_APP_OVERLAY_QR_READY,
+                            WM_APP_OVERLAY_QR_READY, PM_REMOVE)) {
+        }
     }
     ResetHoverMagnifierRefreshCache();
     m_hoverMagnifier.DestroyLayeredWindow();
+    m_inPlaceOcr.Deactivate(false);
     FreeBitmap();
     if (m_window) {
         DestroyWindow(m_window);
+        m_window = nullptr;
+    }
+    m_runtime.ClearFrozenFrame();
+    m_screenshotHintSpriteCache.pixels.clear();
+    m_screenshotHintSpriteCache.pixels.shrink_to_fit();
+    m_screenshotColorPickerSvCache.pixels.clear();
+    m_screenshotColorPickerSvCache.pixels.shrink_to_fit();
+    if (auto onClosed = std::exchange(m_onClosed, {})) {
+        onClosed();
     }
 }
 
 void OverlayWindow::Show() {
     if (m_window) {
         ImmAssociateContextEx(m_window, nullptr, 0);
+        if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
+            POINT cursorPt = {};
+            if (GetCursorPos(&cursorPt)) {
+                const bool movedSinceInit =
+                    cursorPt.x != ScreenshotEditorCropCurrentX(m_editorState) ||
+                    cursorPt.y != ScreenshotEditorCropCurrentY(m_editorState);
+                ScreenshotEditorSyncCropDragSession(
+                    m_editorState,
+                    ScreenshotEditorIsCropDragging(m_editorState),
+                    ScreenshotEditorCropStartX(m_editorState),
+                    ScreenshotEditorCropStartY(m_editorState),
+                    cursorPt.x,
+                    cursorPt.y,
+                    ScreenshotEditorCropClickStartX(m_editorState),
+                    ScreenshotEditorCropClickStartY(m_editorState),
+                    ScreenshotEditorAdjustActionOrdinal(m_editorState),
+                    ScreenshotEditorLastSmartPointX(m_editorState),
+                    ScreenshotEditorLastSmartPointY(m_editorState));
+                if (movedSinceInit) {
+                    UpdateOverlay();
+                }
+            }
+        }
         ShowWindow(m_window, SW_SHOW);
         SetForegroundWindow(m_window);
         SetFocus(m_window);
@@ -518,6 +688,7 @@ void OverlayWindow::ResetSmartHoverAnimationState() {
 void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRect, bool allow, bool force) {
     if (!ScreenshotEditorIsScreenshotMode(m_editorState) || !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) ||
         !ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState) || !allow ||
+        ScreenshotEditorIsHoldingRefresh(m_editorState) ||
         IsRectEmpty(&activeRect) || !PtInRect(&activeRect, pt)) {
         ResetHoverMagnifierRefreshCache();
         if (m_hoverMagnifier.IsVisible()) {
@@ -770,7 +941,7 @@ void OverlayWindow::ApplySmartDetectionResult(const SmartDetectorThread::Result&
             UpdateHoverMagnifierForPoint(currentPt, newSmartRect, allowMagnifier, false);
         }
         if (smartRectChanged || fallbackChanged) {
-            if (ScreenshotEditorHasSmartRect(m_editorState) && oldHasSmartRect) {
+            if (!fallbackChanged && ScreenshotEditorHasSmartRect(m_editorState) && oldHasSmartRect) {
                 StartRectAnimation(oldSmartRect, newSmartRect);
                 ScreenshotEditorSetNeedFullRedraw(m_editorState, false);
             } else {
@@ -912,6 +1083,17 @@ void OverlayWindow::UpdateCursorForPoint(POINT pt) {
         return;
     }
 
+    if (m_inPlaceOcr.IsActive() && m_state == OverlayState::Adjust) {
+        POINT ptLocal = {
+            pt.x - ScreenshotEditorScreenRectLeft(m_editorState),
+            pt.y - ScreenshotEditorScreenRectTop(m_editorState)
+        };
+        if (m_inPlaceOcr.IsPointOverText(ptLocal, BuildOverlayInPlaceOcrTransform())) {
+            SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
+            return;
+        }
+    }
+
     if (ScreenshotEditorIsScreenshotMode(m_editorState) && m_state == OverlayState::Adjust &&
         UpdateCursorForSelectedScreenshotAnnotation(pt)) {
         return;
@@ -994,6 +1176,7 @@ void OverlayWindow::DrawCropLabel(int cropLeft, int cropTop, int cropRight, int 
 
     SetTextColor(m_memDc, RGB(255, 255, 255));
     SetBkMode(m_memDc, TRANSPARENT);
+    m_cropLabelRectLocal = { labelX, labelY, labelX + labelW, labelY + labelH };
     RECT textRect = { labelX + padX, labelY + padY, labelX + padX + textSize.cx, labelY + padY + textSize.cy };
     DrawTextW(m_memDc, label.c_str(), -1, &textRect, DT_LEFT | DT_TOP | DT_NOCLIP);
 
@@ -1149,7 +1332,12 @@ void OverlayWindow::DrawToast() {
     int boxW = textSize.cx + padX * 2;
     int boxH = textSize.cy + padY * 2;
     int boxX = (m_bitmapWidth - boxW) / 2;
-    int boxY = m_bitmapHeight - boxH - ScaleScreenshotSelectionMetricLocal(40);
+    RECT sharedToastBox = {};
+    if (!TryGetActiveScreenshotToastRectLocal(sharedToastBox)) {
+        return;
+    }
+    int boxY = sharedToastBox.top;
+    boxX = sharedToastBox.left;
     if (boxX < 0) boxX = 0;
     if (boxY < 0) boxY = 0;
 
@@ -1298,33 +1486,8 @@ void OverlayWindow::UpdateOverlay() {
     };
 
     auto drawBorder = [&](int left, int top, int right, int bottom) {
-        for (int t = 0; t < borderThickness; t++) {
-            int y1 = top + t;
-            int y2 = bottom - 1 - t;
-            int x1 = left + t;
-            int x2 = right - 1 - t;
-
-            if (y1 >= 0 && y1 < height) {
-                for (int x = std::max(left, 0); x < std::min(right, width); x++) {
-                    m_pixels[(size_t)y1 * width + x] = borderPixel;
-                }
-            }
-            if (y2 >= 0 && y2 < height && y2 != y1) {
-                for (int x = std::max(left, 0); x < std::min(right, width); x++) {
-                    m_pixels[(size_t)y2 * width + x] = borderPixel;
-                }
-            }
-            if (x1 >= 0 && x1 < width) {
-                for (int y = std::max(top, 0); y < std::min(bottom, height); y++) {
-                    m_pixels[(size_t)y * width + x1] = borderPixel;
-                }
-            }
-            if (x2 >= 0 && x2 < width && x2 != x1) {
-                for (int y = std::max(top, 0); y < std::min(bottom, height); y++) {
-                    m_pixels[(size_t)y * width + x2] = borderPixel;
-                }
-            }
-        }
+        DrawBorderRectClippedLocal(
+            left, top, right, bottom, borderPixel, borderThickness, false, 0, 0, width, height);
     };
 
     auto drawSelectionMarker = [&](int cx, int cy) {
@@ -1355,69 +1518,6 @@ void OverlayWindow::UpdateOverlay() {
         fillCircle(GetCropSelectionHandleRadiusLocal(), 0xFFFFFFFF);
         fillCircle(GetCropSelectionInnerMarkerRadiusLocal(), borderPixel);
         graphics.Flush(Gdiplus::FlushIntentionFlush);
-    };
-
-    auto drawDashedBorder = [&](int left, int top, int right, int bottom, DWORD color, int thick) {
-        int dashLen = 8;
-        int gapLen = 4;
-        int period = dashLen + gapLen;
-
-        for (int t = 0; t < thick; t++) {
-            int yTop = top + t;
-            int yBot = bottom - 1 - t;
-            int xLeft = left + t;
-            int xRight = right - 1 - t;
-
-            if (yTop >= 0 && yTop < height) {
-                int x = std::max(xLeft, 0);
-                int end = std::min(xRight + 1, width);
-                int pos = x - xLeft;
-                while (x < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)yTop * width + x] = color;
-                    }
-                    x++;
-                    pos++;
-                }
-            }
-            if (yBot >= 0 && yBot < height && yBot != yTop) {
-                int x = std::max(xLeft, 0);
-                int end = std::min(xRight + 1, width);
-                int pos = x - xLeft;
-                while (x < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)yBot * width + x] = color;
-                    }
-                    x++;
-                    pos++;
-                }
-            }
-
-            if (xLeft >= 0 && xLeft < width) {
-                int y = std::max(yTop + 1, 0);
-                int end = std::min(yBot, height);
-                int pos = y - yTop;
-                while (y < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)y * width + xLeft] = color;
-                    }
-                    y++;
-                    pos++;
-                }
-            }
-            if (xRight >= 0 && xRight < width && xRight != xLeft) {
-                int y = std::max(yTop + 1, 0);
-                int end = std::min(yBot, height);
-                int pos = y - yTop;
-                while (y < end) {
-                    if (pos % period < dashLen) {
-                        m_pixels[(size_t)y * width + xRight] = color;
-                    }
-                    y++;
-                    pos++;
-                }
-            }
-        }
     };
 
     if (m_state != OverlayState::Hover) {
@@ -1454,60 +1554,17 @@ void OverlayWindow::UpdateOverlay() {
         DrawHintText();
 
         if (m_state != OverlayState::Adjust) {
-            if (ScreenshotEditorHasSmartRect(m_editorState)) {
-                RECT drawRect = m_runtime.IsAnimationActive() ? m_runtime.CurrentAnimationRect() : ScreenshotEditorSmartRect(m_editorState);
-                int smartLeft = drawRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-                int smartTop = drawRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-                int smartRight = drawRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-                int smartBottom = drawRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
-
-                if (smartLeft < 0) smartLeft = 0;
-                if (smartTop < 0) smartTop = 0;
-                if (smartRight > width) smartRight = width;
-                if (smartBottom > height) smartBottom = height;
-
-                clearRect(smartLeft, smartTop, smartRight, smartBottom);
-                drawDashedBorder(smartLeft, smartTop, smartRight, smartBottom, borderPixel, borderThickness);
-                // S-B-24: lastDrawn sole on m_editorState.
-                ScreenshotEditorSyncLastDrawn(
-                    m_editorState,
-                    (drawRect).left,
-                    (drawRect).top,
-                    (drawRect).right,
-                    (drawRect).bottom,
-                    true);
-            } else if (ScreenshotEditorHasHoveredWindow(m_editorState)) {
-                RECT activeRect = ScreenshotEditorHoveredRect(m_editorState);
-                int activeLeft = activeRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-                int activeTop = activeRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-                int activeRight = activeRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-                int activeBottom = activeRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
-
-                if (activeLeft < 0) activeLeft = 0;
-                if (activeTop < 0) activeTop = 0;
-                if (activeRight > width) activeRight = width;
-                if (activeBottom > height) activeBottom = height;
-
-                clearRect(activeLeft, activeTop, activeRight, activeBottom);
-                drawBorder(activeLeft, activeTop, activeRight, activeBottom);
-                // S-B-24: lastDrawn sole on m_editorState.
-                ScreenshotEditorSyncLastDrawn(
-                    m_editorState,
-                    (ScreenshotEditorHoveredRect(m_editorState)).left,
-                    (ScreenshotEditorHoveredRect(m_editorState)).top,
-                    (ScreenshotEditorHoveredRect(m_editorState)).right,
-                    (ScreenshotEditorHoveredRect(m_editorState)).bottom,
-                    false);
-            } else {
-                // S-B-24: lastDrawn sole on m_editorState.
-                ScreenshotEditorSyncLastDrawn(
-                    m_editorState,
-                    0,
-                    0,
-                    0,
-                    0,
-                    false);
-            }
+            RECT lastScreenRect = {};
+            bool lastWasSmart = false;
+            const HoverBoxLocal hoverBox = ResolveHoverBoxLocal(width, height, &lastScreenRect, &lastWasSmart);
+            PaintHoverRegionLocal(0, 0, width, height, hoverBox, false, false);
+            ScreenshotEditorSyncLastDrawn(
+                m_editorState,
+                lastScreenRect.left,
+                lastScreenRect.top,
+                lastScreenRect.right,
+                lastScreenRect.bottom,
+                lastWasSmart);
 
             if (ScreenshotEditorIsCropDragging(m_editorState)) {
                 RECT cropRect = ScreenshotEditorCropDragRect(m_editorState);
@@ -1543,63 +1600,259 @@ void OverlayWindow::UpdateOverlay() {
 
         DrawHintText();
 
-        if (ScreenshotEditorHasSmartRect(m_editorState)) {
-            RECT drawRect = m_runtime.IsAnimationActive() ? m_runtime.CurrentAnimationRect() : ScreenshotEditorSmartRect(m_editorState);
-            int smartLeft = drawRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-            int smartTop = drawRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-            int smartRight = drawRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-            int smartBottom = drawRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
-
-            if (smartLeft < 0) smartLeft = 0;
-            if (smartTop < 0) smartTop = 0;
-            if (smartRight > width) smartRight = width;
-            if (smartBottom > height) smartBottom = height;
-
-            clearRect(smartLeft, smartTop, smartRight, smartBottom);
-            drawDashedBorder(smartLeft, smartTop, smartRight, smartBottom, borderPixel, borderThickness);
-            // S-B-24: lastDrawn sole on m_editorState.
-            ScreenshotEditorSyncLastDrawn(
-                m_editorState,
-                (drawRect).left,
-                (drawRect).top,
-                (drawRect).right,
-                (drawRect).bottom,
-                true);
-        } else if (ScreenshotEditorHasHoveredWindow(m_editorState)) {
-            RECT activeRect = ScreenshotEditorHoveredRect(m_editorState);
-            int activeLeft = activeRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-            int activeTop = activeRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-            int activeRight = activeRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-            int activeBottom = activeRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
-
-            if (activeLeft < 0) activeLeft = 0;
-            if (activeTop < 0) activeTop = 0;
-            if (activeRight > width) activeRight = width;
-            if (activeBottom > height) activeBottom = height;
-
-            clearRect(activeLeft, activeTop, activeRight, activeBottom);
-            drawBorder(activeLeft, activeTop, activeRight, activeBottom);
-            // S-B-24: lastDrawn sole on m_editorState.
-            ScreenshotEditorSyncLastDrawn(
-                m_editorState,
-                (ScreenshotEditorHoveredRect(m_editorState)).left,
-                (ScreenshotEditorHoveredRect(m_editorState)).top,
-                (ScreenshotEditorHoveredRect(m_editorState)).right,
-                (ScreenshotEditorHoveredRect(m_editorState)).bottom,
-                false);
-        } else {
-            // S-B-24: lastDrawn sole on m_editorState.
-            ScreenshotEditorSyncLastDrawn(
-                m_editorState,
-                0,
-                0,
-                0,
-                0,
-                false);
-        }
+        RECT lastScreenRect = {};
+        bool lastWasSmart = false;
+        const HoverBoxLocal hoverBox = ResolveHoverBoxLocal(width, height, &lastScreenRect, &lastWasSmart);
+        PaintHoverRegionLocal(0, 0, width, height, hoverBox, false, false);
+        ScreenshotEditorSyncLastDrawn(
+            m_editorState,
+            lastScreenRect.left,
+            lastScreenRect.top,
+            lastScreenRect.right,
+            lastScreenRect.bottom,
+            lastWasSmart);
     }
 
     CommitOverlay();
+}
+
+OverlayWindow::HoverBoxLocal OverlayWindow::ResolveHoverBoxLocal(
+    int surfaceWidth,
+    int surfaceHeight,
+    RECT* outScreenRect,
+    bool* outWasSmart) const {
+    HoverBoxLocal out;
+    if (outScreenRect) *outScreenRect = {};
+    if (outWasSmart) *outWasSmart = false;
+    if (surfaceWidth <= 0 || surfaceHeight <= 0) return out;
+
+    RECT screenRect = {};
+    bool hasSource = false;
+    bool dashed = false;
+    if (ScreenshotEditorHasSmartRect(m_editorState)) {
+        screenRect = m_runtime.IsAnimationActive()
+            ? m_runtime.CurrentAnimationRect()
+            : ScreenshotEditorSmartRect(m_editorState);
+        hasSource = true;
+        dashed = true;
+    } else if (ScreenshotEditorHasHoveredWindow(m_editorState)) {
+        screenRect = ScreenshotEditorHoveredRect(m_editorState);
+        hasSource = true;
+        dashed = false;
+    }
+    if (!hasSource) return out;
+
+    if (outScreenRect) *outScreenRect = screenRect;
+    if (outWasSmart) *outWasSmart = dashed;
+
+    const int originX = ScreenshotEditorScreenRectLeft(m_editorState);
+    const int originY = ScreenshotEditorScreenRectTop(m_editorState);
+    int left = static_cast<int>(screenRect.left - originX);
+    int top = static_cast<int>(screenRect.top - originY);
+    int right = static_cast<int>(screenRect.right - originX);
+    int bottom = static_cast<int>(screenRect.bottom - originY);
+    left = (std::max)(0, left);
+    top = (std::max)(0, top);
+    right = (std::min)(surfaceWidth, right);
+    bottom = (std::min)(surfaceHeight, bottom);
+    if (right > left && bottom > top) {
+        out.hasBox = true;
+        out.dashed = dashed;
+        out.rect = RECT{ left, top, right, bottom };
+    }
+    return out;
+}
+
+void OverlayWindow::DrawBorderRectClippedLocal(
+    int left,
+    int top,
+    int right,
+    int bottom,
+    DWORD color,
+    int thickness,
+    bool dashed,
+    int clipLeft,
+    int clipTop,
+    int clipRight,
+    int clipBottom) {
+    if (!m_pixels || m_bitmapWidth <= 0 || m_bitmapHeight <= 0 || thickness <= 0) return;
+    const int width = m_bitmapWidth;
+    const int height = m_bitmapHeight;
+    const int cLeft = (std::max)(0, clipLeft);
+    const int cTop = (std::max)(0, clipTop);
+    const int cRight = (std::min)(width, clipRight);
+    const int cBottom = (std::min)(height, clipBottom);
+    if (cLeft >= cRight || cTop >= cBottom) return;
+
+    constexpr int kDashLen = 8;
+    constexpr int kPeriod = 12;
+
+    for (int t = 0; t < thickness; ++t) {
+        const int yTop = top + t;
+        const int yBot = bottom - 1 - t;
+        const int xLeft = left + t;
+        const int xRight = right - 1 - t;
+
+        if (dashed) {
+            if (yTop >= cTop && yTop < cBottom) {
+                int x = (std::max)(xLeft, cLeft);
+                const int end = (std::min)(xRight + 1, cRight);
+                int pos = x - xLeft;
+                while (x < end) {
+                    if (pos % kPeriod < kDashLen) m_pixels[static_cast<size_t>(yTop) * width + x] = color;
+                    ++x;
+                    ++pos;
+                }
+            }
+            if (yBot != yTop && yBot >= cTop && yBot < cBottom) {
+                int x = (std::max)(xLeft, cLeft);
+                const int end = (std::min)(xRight + 1, cRight);
+                int pos = x - xLeft;
+                while (x < end) {
+                    if (pos % kPeriod < kDashLen) m_pixels[static_cast<size_t>(yBot) * width + x] = color;
+                    ++x;
+                    ++pos;
+                }
+            }
+            if (xLeft >= cLeft && xLeft < cRight) {
+                int y = (std::max)(yTop + 1, cTop);
+                const int end = (std::min)(yBot, cBottom);
+                int pos = y - yTop;
+                while (y < end) {
+                    if (pos % kPeriod < kDashLen) m_pixels[static_cast<size_t>(y) * width + xLeft] = color;
+                    ++y;
+                    ++pos;
+                }
+            }
+            if (xRight != xLeft && xRight >= cLeft && xRight < cRight) {
+                int y = (std::max)(yTop + 1, cTop);
+                const int end = (std::min)(yBot, cBottom);
+                int pos = y - yTop;
+                while (y < end) {
+                    if (pos % kPeriod < kDashLen) m_pixels[static_cast<size_t>(y) * width + xRight] = color;
+                    ++y;
+                    ++pos;
+                }
+            }
+        } else {
+            if (yTop >= cTop && yTop < cBottom) {
+                const int start = (std::max)(left, cLeft);
+                const int end = (std::min)(right, cRight);
+                for (int x = start; x < end; ++x) {
+                    m_pixels[static_cast<size_t>(yTop) * width + x] = color;
+                }
+            }
+            if (yBot != yTop && yBot >= cTop && yBot < cBottom) {
+                const int start = (std::max)(left, cLeft);
+                const int end = (std::min)(right, cRight);
+                for (int x = start; x < end; ++x) {
+                    m_pixels[static_cast<size_t>(yBot) * width + x] = color;
+                }
+            }
+            if (xLeft >= cLeft && xLeft < cRight) {
+                const int start = (std::max)(top, cTop);
+                const int end = (std::min)(bottom, cBottom);
+                for (int y = start; y < end; ++y) {
+                    m_pixels[static_cast<size_t>(y) * width + xLeft] = color;
+                }
+            }
+            if (xRight != xLeft && xRight >= cLeft && xRight < cRight) {
+                const int start = (std::max)(top, cTop);
+                const int end = (std::min)(bottom, cBottom);
+                for (int y = start; y < end; ++y) {
+                    m_pixels[static_cast<size_t>(y) * width + xRight] = color;
+                }
+            }
+        }
+    }
+}
+
+void OverlayWindow::PaintHoverRegionLocal(
+    int dirtyLeft,
+    int dirtyTop,
+    int dirtyRight,
+    int dirtyBottom,
+    const HoverBoxLocal& box,
+    bool screenshotHover,
+    bool paintShadeBackground) {
+    if (!m_pixels || m_bitmapWidth <= 0 || m_bitmapHeight <= 0) return;
+    const int width = m_bitmapWidth;
+    const int height = m_bitmapHeight;
+    const int dLeft = (std::max)(0, dirtyLeft);
+    const int dTop = (std::max)(0, dirtyTop);
+    const int dRight = (std::min)(width, dirtyRight);
+    const int dBottom = (std::min)(height, dirtyBottom);
+    if (dLeft >= dRight || dTop >= dBottom) return;
+
+    const DWORD shadePixel = screenshotHover ? 0x7F000000u : 0x99000000u;
+    const int shadeFactor = screenshotHover ? 128 : 102;
+    const DWORD clearPixel = 0x01000000u;
+    const COLORREF borderColor = m_overlaySettings.color;
+    const DWORD borderPixel = 0xFF000000u |
+        (static_cast<DWORD>(WideUnpackR(static_cast<unsigned int>(borderColor))) << 16) |
+        (static_cast<DWORD>(WideUnpackG(static_cast<unsigned int>(borderColor))) << 8) |
+        static_cast<DWORD>(WideUnpackB(static_cast<unsigned int>(borderColor)));
+    const int borderThickness = m_overlaySettings.thickness;
+    const bool hasFrozenFrame = m_runtime.HasFrozenFrame(width, height);
+
+    if (paintShadeBackground) {
+        for (int y = dTop; y < dBottom; ++y) {
+            DWORD* row = m_pixels + static_cast<size_t>(y) * width;
+            if (hasFrozenFrame) {
+                for (int x = dLeft; x < dRight; ++x) {
+                    const DWORD src = m_runtime.FrozenPixelAt(static_cast<size_t>(y) * width + x);
+                    const int r = static_cast<int>((src >> 16) & 0xFF) * shadeFactor / 255;
+                    const int g = static_cast<int>((src >> 8) & 0xFF) * shadeFactor / 255;
+                    const int b = static_cast<int>(src & 0xFF) * shadeFactor / 255;
+                    row[x] = 0xFF000000u |
+                        (static_cast<DWORD>(r) << 16) |
+                        (static_cast<DWORD>(g) << 8) |
+                        static_cast<DWORD>(b);
+                }
+            } else {
+                std::fill(row + dLeft, row + dRight, shadePixel);
+            }
+        }
+    }
+
+    if (box.hasBox) {
+        RECT dirtyRc = { dLeft, dTop, dRight, dBottom };
+        RECT clearRc = {};
+        if (IntersectRect(&clearRc, &dirtyRc, &box.rect)) {
+            for (int y = clearRc.top; y < clearRc.bottom; ++y) {
+                DWORD* row = m_pixels + static_cast<size_t>(y) * width;
+                if (hasFrozenFrame) {
+                    for (int x = clearRc.left; x < clearRc.right; ++x) {
+                        row[x] = m_runtime.FrozenPixelAt(static_cast<size_t>(y) * width + x);
+                    }
+                } else {
+                    std::fill(row + clearRc.left, row + clearRc.right, clearPixel);
+                }
+            }
+        }
+        DrawBorderRectClippedLocal(
+            box.rect.left, box.rect.top, box.rect.right, box.rect.bottom,
+            borderPixel, borderThickness, box.dashed,
+            dLeft, dTop, dRight, dBottom);
+    }
+}
+
+static void BlendAdaptiveGuidePixelLocal(DWORD* pixels, int w, int h, int x, int y) {
+    if (!pixels || x < 0 || x >= w || y < 0 || y >= h) return;
+    DWORD& px = pixels[static_cast<size_t>(y) * w + x];
+    const int r = static_cast<int>((px >> 16) & 0xFF);
+    const int g = static_cast<int>((px >> 8) & 0xFF);
+    const int b = static_cast<int>(px & 0xFF);
+    const int luma = (r * 299 + g * 587 + b * 114) / 1000;
+    const int target = luma > 128 ? 24 : 250;
+    const int outR = (r * 35 + target * 65) / 100;
+    const int outG = (g * 35 + target * 65) / 100;
+    const int outB = (b * 35 + target * 65) / 100;
+    const DWORD outA = (std::max)(static_cast<DWORD>((px >> 24) & 0xFF), static_cast<DWORD>(210));
+    px = (outA << 24) |
+        (static_cast<DWORD>(outR) << 16) |
+        (static_cast<DWORD>(outG) << 8) |
+        static_cast<DWORD>(outB);
 }
 
 void OverlayWindow::UpdateOverlayPartial(const RECT& dirtyRect) {
@@ -1610,130 +1863,83 @@ void OverlayWindow::UpdateOverlayPartial(const RECT& dirtyRect) {
     if (width <= 0 || height <= 0) return;
 
     const bool screenshotHover = ScreenshotEditorIsScreenshotMode(m_editorState) && m_state == OverlayState::Hover;
-    const DWORD shadePixel = screenshotHover ? 0x7F000000 : 0x99000000;
-    const DWORD clearPixel = 0x01000000;
-    COLORREF borderColor = m_overlaySettings.color;
-    const DWORD borderPixel = 0xFF000000 | (WideUnpackR(static_cast<unsigned int>(borderColor)) << 16) | (WideUnpackG(static_cast<unsigned int>(borderColor)) << 8) | WideUnpackB(static_cast<unsigned int>(borderColor));
-    const int borderThickness = m_overlaySettings.thickness;
-    const bool hasFrozenFrame = m_runtime.HasFrozenFrame(width, height);
 
-    auto frozenPixel = [&](size_t index) -> DWORD {
-        return m_runtime.FrozenPixelAt(index);
-    };
+    RECT effectiveDirtyScreen = dirtyRect;
+    bool hintIntersects = false;
+    if (screenshotHover && m_screenshotHintVisible && !IsRectEmpty(&m_screenshotHintDirtyRectLocal)) {
+        const int originX = ScreenshotEditorScreenRectLeft(m_editorState);
+        const int originY = ScreenshotEditorScreenRectTop(m_editorState);
+        RECT hintDirtyScreen = {
+            m_screenshotHintDirtyRectLocal.left + originX,
+            m_screenshotHintDirtyRectLocal.top + originY,
+            m_screenshotHintDirtyRectLocal.right + originX,
+            m_screenshotHintDirtyRectLocal.bottom + originY
+        };
+        RECT hintInter = {};
+        if (IntersectRect(&hintInter, &effectiveDirtyScreen, &hintDirtyScreen)) {
+            hintIntersects = true;
+            RECT united = {};
+            UnionRect(&united, &effectiveDirtyScreen, &hintDirtyScreen);
+            effectiveDirtyScreen = united;
+        }
+    }
 
-    auto shadedFrozenPixel = [&](size_t index) -> DWORD {
-        DWORD src = frozenPixel(index);
-        int r = (int)((src >> 16) & 0xFF);
-        int g = (int)((src >> 8) & 0xFF);
-        int b = (int)(src & 0xFF);
-        int factor = screenshotHover ? 128 : 102;
-        r = r * factor / 255;
-        g = g * factor / 255;
-        b = b * factor / 255;
-        return 0xFF000000 | (r << 16) | (g << 8) | b;
-    };
-
-    int dLeft = dirtyRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-    int dTop = dirtyRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-    int dRight = dirtyRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-    int dBottom = dirtyRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
+    int dLeft = effectiveDirtyScreen.left - ScreenshotEditorScreenRectLeft(m_editorState);
+    int dTop = effectiveDirtyScreen.top - ScreenshotEditorScreenRectTop(m_editorState);
+    int dRight = effectiveDirtyScreen.right - ScreenshotEditorScreenRectLeft(m_editorState);
+    int dBottom = effectiveDirtyScreen.bottom - ScreenshotEditorScreenRectTop(m_editorState);
     if (dLeft < 0) dLeft = 0;
     if (dTop < 0) dTop = 0;
     if (dRight > width) dRight = width;
     if (dBottom > height) dBottom = height;
     if (dLeft >= dRight || dTop >= dBottom) return;
 
-    for (int y = dTop; y < dBottom; y++) {
-        DWORD* row = m_pixels + (size_t)y * width;
-        for (int x = dLeft; x < dRight; x++) {
-            size_t index = (size_t)y * width + x;
-            row[x] = hasFrozenFrame ? shadedFrozenPixel(index) : shadePixel;
+    const RECT dirtyBufferRect = { dLeft, dTop, dRight, dBottom };
+    RECT lastScreenRect = {};
+    bool lastWasSmart = false;
+    const HoverBoxLocal hoverBox = ResolveHoverBoxLocal(width, height, &lastScreenRect, &lastWasSmart);
+    PaintHoverRegionLocal(dLeft, dTop, dRight, dBottom, hoverBox, screenshotHover, true);
+
+    if (screenshotHover && m_hoverCrosshairDrawn &&
+        ScreenshotEditorIsShowCropGuides(m_editorState)) {
+        const int cx = m_hoverCrosshairLocal.x;
+        const int cy = m_hoverCrosshairLocal.y;
+        if (cy >= dTop && cy < dBottom) {
+            for (int x = dLeft; x < dRight; ++x) {
+                if (std::abs(x - cx) <= 6) continue;
+                BlendAdaptiveGuidePixelLocal(m_pixels, width, height, x, cy);
+            }
         }
-    }
-
-    RECT drawRect = m_runtime.IsAnimationActive() ? m_runtime.CurrentAnimationRect() : ScreenshotEditorSmartRect(m_editorState);
-    int smartLeft = drawRect.left - ScreenshotEditorScreenRectLeft(m_editorState);
-    int smartTop = drawRect.top - ScreenshotEditorScreenRectTop(m_editorState);
-    int smartRight = drawRect.right - ScreenshotEditorScreenRectLeft(m_editorState);
-    int smartBottom = drawRect.bottom - ScreenshotEditorScreenRectTop(m_editorState);
-    if (smartLeft < 0) smartLeft = 0;
-    if (smartTop < 0) smartTop = 0;
-    if (smartRight > width) smartRight = width;
-    if (smartBottom > height) smartBottom = height;
-
-    RECT dirtyBufferRect = { dLeft, dTop, dRight, dBottom };
-    RECT smartBufferRect = { smartLeft, smartTop, smartRight, smartBottom };
-    RECT clearRect = {};
-    if (IntersectRect(&clearRect, &dirtyBufferRect, &smartBufferRect)) {
-        for (int y = clearRect.top; y < clearRect.bottom; y++) {
-            DWORD* row = m_pixels + (size_t)y * width;
-            for (int x = clearRect.left; x < clearRect.right; x++) {
-                size_t index = (size_t)y * width + x;
-                row[x] = hasFrozenFrame ? frozenPixel(index) : clearPixel;
+        if (cx >= dLeft && cx < dRight) {
+            for (int y = dTop; y < dBottom; ++y) {
+                if (std::abs(y - cy) <= 6) continue;
+                BlendAdaptiveGuidePixelLocal(m_pixels, width, height, cx, y);
             }
         }
     }
-
-    auto drawDashedBorder = [&](int left, int top, int right, int bottom, DWORD color, int thick) {
-        int dashLen = 8;
-        int gapLen = 4;
-        int period = dashLen + gapLen;
-        for (int t = 0; t < thick; t++) {
-            int yTop = top + t;
-            int yBot = bottom - 1 - t;
-            int xLeft = left + t;
-            int xRight = right - 1 - t;
-            if (yTop >= 0 && yTop < height && yTop >= dTop && yTop < dBottom) {
-                int x = (std::max)((std::max)(xLeft, 0), dLeft);
-                int end = (std::min)((std::min)(xRight + 1, width), dRight);
-                int pos = x - xLeft;
-                while (x < end) {
-                    if (pos % period < dashLen) m_pixels[(size_t)yTop * width + x] = color;
-                    x++; pos++;
-                }
-            }
-            if (yBot >= 0 && yBot < height && yBot != yTop && yBot >= dTop && yBot < dBottom) {
-                int x = (std::max)((std::max)(xLeft, 0), dLeft);
-                int end = (std::min)((std::min)(xRight + 1, width), dRight);
-                int pos = x - xLeft;
-                while (x < end) {
-                    if (pos % period < dashLen) m_pixels[(size_t)yBot * width + x] = color;
-                    x++; pos++;
-                }
-            }
-            if (xLeft >= 0 && xLeft < width && xLeft >= dLeft && xLeft < dRight) {
-                int y = (std::max)((std::max)(yTop + 1, 0), dTop);
-                int end = (std::min)((std::min)(yBot, height), dBottom);
-                int pos = y - yTop;
-                while (y < end) {
-                    if (pos % period < dashLen) m_pixels[(size_t)y * width + xLeft] = color;
-                    y++; pos++;
-                }
-            }
-            if (xRight >= 0 && xRight < width && xRight != xLeft && xRight >= dLeft && xRight < dRight) {
-                int y = (std::max)((std::max)(yTop + 1, 0), dTop);
-                int end = (std::min)((std::min)(yBot, height), dBottom);
-                int pos = y - yTop;
-                while (y < end) {
-                    if (pos % period < dashLen) m_pixels[(size_t)y * width + xRight] = color;
-                    y++; pos++;
-                }
-            }
-        }
-    };
-
-    drawDashedBorder(smartLeft, smartTop, smartRight, smartBottom, borderPixel, borderThickness);
 
     // S-B-24: lastDrawn sole on m_editorState.
     ScreenshotEditorSyncLastDrawn(
         m_editorState,
-        (drawRect).left,
-        (drawRect).top,
-        (drawRect).right,
-        (drawRect).bottom,
-        ScreenshotEditorLastDrawnWasSmart(m_editorState));
+        lastScreenRect.left,
+        lastScreenRect.top,
+        lastScreenRect.right,
+        lastScreenRect.bottom,
+        lastWasSmart);
 
-    CommitOverlay(&dirtyRect);
+    if (hintIntersects) {
+        CompositeScreenshotShortcutHintSprite();
+    }
+    if (ScreenshotEditorHasToast(m_editorState)) {
+        RECT toastLocal = {};
+        RECT toastInter = {};
+        if (TryGetActiveScreenshotToastRectLocal(toastLocal) &&
+            IntersectRect(&toastInter, &dirtyBufferRect, &toastLocal)) {
+            DrawToast();
+        }
+    }
+
+    CommitOverlay(&effectiveDirtyScreen);
 }
 
 LRESULT CALLBACK OverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -1753,6 +1959,101 @@ LRESULT CALLBACK OverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
+bool OverlayWindow::DeliverInPlaceOcrResult(uint64_t /*progressId*/, OcrOutput out) {
+    if (!m_window || !IsWindow(m_window) || m_state != OverlayState::Adjust ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        return false;
+    }
+    if (!out.success || (out.textLines.empty() && out.text.empty())) {
+        ShowToast(!out.error.empty()
+            ? out.error
+            : (S::IsChinese() ? L"\u672a\u8bc6\u522b\u5230\u6587\u5b57" : L"No text recognized"));
+        UpdateOverlay();
+        return true;
+    }
+    m_inPlaceOcr.SetCallbacks(
+        [this]() { UpdateOverlay(); },
+        [this](const std::wstring& toast) {
+            ShowToast(toast);
+            UpdateOverlay();
+        },
+        [this](const std::wstring& selectedText, const RECT& anchorRect) {
+            ReleaseCapture();
+            m_inPlaceOcr.Deactivate(false);
+            if (m_onTranslateTextRequest && m_onTranslateTextRequest(m_window, anchorRect, selectedText)) {
+                ResetHoverMagnifierRefreshCache();
+                m_hoverMagnifier.DestroyLayeredWindow();
+                DestroyWindow(m_window);
+            } else if (m_window && IsWindow(m_window)) {
+                SetFocus(m_window);
+                SetCapture(m_window);
+                UpdateOverlay();
+            }
+        },
+        [this]() { UpdateOverlay(); });
+    m_inPlaceOcr.Activate(m_window, ScreenshotEditorCropRect(m_editorState), std::move(out));
+    UpdateCursorForPoint(POINT{ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
+    return true;
+}
+
+void OverlayWindow::DeliverAutoRedactResult(uint64_t generation, AutoRedactOverlayResult payload) {
+    if (!m_window || !IsWindow(m_window) ||
+        m_state != OverlayState::Adjust ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        generation != m_autoRedactGen) {
+        return;
+    }
+    const bool zh = S::IsChinese();
+    if (payload.candidates.empty()) {
+        ShowToast(zh ? L"\u672A\u68C0\u6D4B\u5230\u53EF\u8131\u654F\u533A\u57DF" : L"No sensitive regions detected");
+        UpdateOverlay();
+        return;
+    }
+
+    const RECT crop = ScreenshotEditorCropRect(m_editorState);
+    const int penWidth = ScreenshotEditorToolStyleOf(m_editorState).mosaicPenWidth;
+    const int mosaicMode = (std::min)((std::max)(payload.mosaicMode, 0), 1);
+    size_t created = 0;
+    m_annotationHistory.beginGroup(L"automosaic");
+    for (const auto& candidate : payload.candidates) {
+        RECT rc = candidate.bounds;
+        rc.left = (std::max)(crop.left, (std::min)(rc.left, crop.right));
+        rc.top = (std::max)(crop.top, (std::min)(rc.top, crop.bottom));
+        rc.right = (std::max)(crop.left, (std::min)(rc.right, crop.right));
+        rc.bottom = (std::max)(crop.top, (std::min)(rc.bottom, crop.bottom));
+        if (rc.right - rc.left < 4 || rc.bottom - rc.top < 4) continue;
+
+        ScreenshotAnnotation ann;
+        ann.type = ScreenshotToolbarCommand::ToolAutoMosaic;
+        ann.start = { rc.left, rc.top };
+        ann.end = { rc.right, rc.bottom };
+        ann.pathMode = 2;
+        ann.mosaicMode = mosaicMode;
+        ann.penWidth = penWidth;
+        ScreenshotAnnotationDocumentCreate(m_annotationDocument, ann, m_editorState);
+
+        AnnotationSnapshot snap;
+        ScreenshotAnnotationDocumentCommitCreateSnapshot(m_annotationDocument, ann, -1, snap);
+        m_annotationHistory.pushCreate(ann.id, snap);
+        ++created;
+    }
+    m_annotationHistory.endGroup();
+    ScreenshotAnnotationSelectById(m_editorState, m_annotationDocument, L"");
+    ScreenshotEditorSetAnnotationCount(
+        m_editorState, static_cast<int>(m_annotationDocument.count()));
+    ScreenshotEditorSetHistoryAvailability(
+        m_editorState, m_annotationHistory.canUndo(), m_annotationHistory.canRedo());
+
+    if (created > 0) {
+        ShowToast(zh
+            ? std::format(L"\u5DF2\u81EA\u52A8\u8131\u654F {} \u5904\u533A\u57DF", created)
+            : std::format(L"Auto-redacted {} region(s)", created));
+    } else {
+        ShowToast(zh ? L"\u672A\u68C0\u6D4B\u5230\u53EF\u8131\u654F\u533A\u57DF" : L"No sensitive regions detected");
+    }
+    UpdateOverlay();
+}
+
 LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_ERASEBKGND:
@@ -1770,14 +2071,39 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         return 0;
     }
 
+    case WM_APP_OVERLAY_QR_READY: {
+        if (!m_window || !IsWindow(m_window) ||
+            m_state != OverlayState::Adjust ||
+            !ScreenshotEditorIsScreenshotMode(m_editorState) ||
+            !m_qrState) {
+            return 0;
+        }
+        auto ready = m_qrState->TakeReady(m_qrSessionId, m_qrSelectionGen);
+        if (ready && ready->result.found && !ready->result.text.empty()) {
+            m_qrResult = std::move(ready->result);
+            m_qrExpanded = false;
+            UpdateOverlay();
+        }
+        return 0;
+    }
+
     case WM_TIMER:
         if (wParam == RectAnimationTimerId) {
             PumpRectAnimationFrame(true);
             return 0;
         }
+        if (wParam == QrDetectTimerId) {
+            KillTimer(hwnd, QrDetectTimerId);
+            StartQrDetectionNow();
+            return 0;
+        }
         if (wParam == ScreenshotRefreshTimerId) {
             if (ScreenshotEditorIsScreenshotMode(m_editorState) && ScreenshotEditorIsHoldingRefresh(m_editorState) &&
                 m_state == OverlayState::Adjust) {
+                if (m_hoverMagnifier.IsVisible()) {
+                    ResetHoverMagnifierRefreshCache();
+                    m_hoverMagnifier.SetVisible(false);
+                }
                 m_runtime.CaptureFrozenFrame(m_window, ScreenshotEditorScreenRect(m_editorState), LoadScreenshotSettings().includeCursor, ScreenshotEditorIsScreenshotMode(m_editorState));
                 UpdateOverlay();
             } else {
@@ -1812,6 +2138,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // Toast display duration elapsed: clear the toast and force a
             // redraw so the toast box disappears from the overlay.
             KillTimer(hwnd, ToastHideTimerId);
+            m_screenshotHintToastRectLocal = {};
             if (!ScreenshotEditorToastText(m_editorState).empty()) {
     ScreenshotEditorSyncToast(m_editorState, L"", 0);
                 UpdateOverlay();
@@ -1919,12 +2246,43 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 ScreenshotEditorLastSmartPointY(m_editorState));
             UpdateOverlay();
         } else if (m_state == OverlayState::Adjust) {
+            if (m_inPlaceOcr.IsActive()) {
+                ScreenshotToolbarCommand tbCmd = ScreenshotToolbarCommand::Copy;
+                if (!HitTestScreenshotToolbar(pt, tbCmd)) {
+                    const RECT cropScreen = ScreenshotEditorCropRect(m_editorState);
+                    if (PtInRect(&cropScreen, pt)) {
+                        POINT ptLocal = {
+                            pt.x - ScreenshotEditorScreenRectLeft(m_editorState),
+                            pt.y - ScreenshotEditorScreenRectTop(m_editorState)
+                        };
+                        m_inPlaceOcr.OnLButtonDown(ptLocal, BuildOverlayInPlaceOcrTransform(),
+                            (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0);
+                        SetCapture(hwnd);
+                        return 0;
+                    }
+                }
+            }
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) && !m_inPlaceOcr.IsActive()) {
+                ScreenshotToolbarCommand tbCmd = ScreenshotToolbarCommand::Confirm;
+                if (!HitTestScreenshotToolbar(pt, tbCmd) && HandleQrBadgeLButtonDown(pt)) {
+                    return 0;
+                }
+            }
             if (HandleScreenshotLButtonDown(hwnd, pt)) {
                 return 0;
             }
 
             AdjustAction action = HitTestCropRect(pt);
             bool expandFromOutside = false;
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) && !IsRectEmpty(&m_cropLabelRectLocal)) {
+                RECT labelScreen = m_cropLabelRectLocal;
+                OffsetRect(&labelScreen,
+                    ScreenshotEditorScreenRectLeft(m_editorState),
+                    ScreenshotEditorScreenRectTop(m_editorState));
+                if (PtInRect(&labelScreen, pt)) {
+                    return 0;
+                }
+            }
             RECT cropRcSb28_1 = ScreenshotEditorCropRect(m_editorState);
             if (action == AdjustAction::None && !PtInRect(&cropRcSb28_1, pt)) {
                 action = GetOutsideCropAdjustActionLocal(ScreenshotEditorCropRect(m_editorState), pt);
@@ -2024,6 +2382,17 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
                 UpdateHoverMagnifierForPoint(pt, ScreenshotEditorSmartRect(m_editorState), allowMagnifier, false);
             }
+            if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
+                HMONITOR hintMonitor = nullptr;
+                bool hintObscured = false;
+                POINT hintCursor = {};
+                if (GetCursorPos(&hintCursor) &&
+                    EvaluateScreenshotHintHoverState(hintCursor, hintMonitor, hintObscured)) {
+                    UpdateOverlay();
+                } else if (ScreenshotEditorIsShowCropGuides(m_editorState)) {
+                    UpdateHoverCrosshairIncremental(hintCursor);
+                }
+            }
         } else if (m_state == OverlayState::DragCreate) {
             if (ScreenshotEditorIsCropDragging(m_editorState)) {
                 RECT bounds = ScreenshotEditorCropBounds(m_editorState);
@@ -2048,6 +2417,24 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 UpdateOverlay();
             }
         } else if (m_state == OverlayState::Adjust) {
+            if (m_inPlaceOcr.IsActive()) {
+                POINT ptLocal = {
+                    pt.x - ScreenshotEditorScreenRectLeft(m_editorState),
+                    pt.y - ScreenshotEditorScreenRectTop(m_editorState)
+                };
+                if (m_inPlaceOcr.IsDragging()) {
+                    m_inPlaceOcr.OnMouseMove(ptLocal, BuildOverlayInPlaceOcrTransform());
+                    return 0;
+                }
+                ScreenshotToolbarCommand tbCmd = ScreenshotToolbarCommand::Copy;
+                if (!HitTestScreenshotToolbar(pt, tbCmd)) {
+                    const RECT cropScreen = ScreenshotEditorCropRect(m_editorState);
+                    if (PtInRect(&cropScreen, pt)) {
+                        UpdateCursorForPoint(pt);
+                        return 0;
+                    }
+                }
+            }
             if (HandleScreenshotMouseMove(pt)) {
                 return 0;
             }
@@ -2175,6 +2562,13 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     ScreenshotEditorCloseTertiaryPanel(m_editorState);
                         needsOverlayUpdate = true;
                     }
+                    HMONITOR hintMonitor = nullptr;
+                    bool hintObscured = false;
+                    POINT hintCursor = {};
+                    if (GetCursorPos(&hintCursor) &&
+                        EvaluateScreenshotHintHoverState(hintCursor, hintMonitor, hintObscured)) {
+                        needsOverlayUpdate = true;
+                    }
                     if (needsOverlayUpdate) {
                         UpdateOverlay();
                     }
@@ -2247,6 +2641,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScreenshotEditorSyncAspectRatioFromCropRect(m_editorState);
                 }
                 ClampCropRect();
+                ScheduleQrDetection();
                 UpdateCursorForPoint({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
                 UpdateOverlay();
             } else if (isClick) {
@@ -2262,6 +2657,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScreenshotEditorSyncAspectRatioFromCropRect(m_editorState);
                 }
                 ClampCropRect();
+                ScheduleQrDetection();
                 UpdateCursorForPoint({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
                 UpdateOverlay();
             } else {
@@ -2284,10 +2680,20 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         ScreenshotEditorSyncAspectRatioFromCropRect(m_editorState);
                     }
                     ClampCropRect();
+                    ScheduleQrDetection();
                     UpdateCursorForPoint({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
                     UpdateOverlay();
                 }
             }
+        } else if (m_state == OverlayState::Adjust && m_inPlaceOcr.IsDragging()) {
+            POINT ptUp = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
+            ClientToScreen(hwnd, &ptUp);
+            POINT ptLocal = {
+                ptUp.x - ScreenshotEditorScreenRectLeft(m_editorState),
+                ptUp.y - ScreenshotEditorScreenRectTop(m_editorState)
+            };
+            m_inPlaceOcr.OnLButtonUp(ptLocal, BuildOverlayInPlaceOcrTransform());
+            return 0;
         } else if (HandleScreenshotLButtonUp(hwnd)) {
             return 0;
         } else if (m_state == OverlayState::Adjust &&
@@ -2305,6 +2711,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 static_cast<int>(AdjustAction::None),
                 ScreenshotEditorLastSmartPointX(m_editorState),
                 ScreenshotEditorLastSmartPointY(m_editorState));
+            ScheduleQrDetection();
             ReleaseCapture();
             SetCapture(hwnd);
         }
@@ -2323,10 +2730,46 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
             ClientToScreen(hwnd, &pt);
 
+            if (m_inPlaceOcr.IsActive()) {
+                const RECT cropScreen = ScreenshotEditorCropRect(m_editorState);
+                if (PtInRect(&cropScreen, pt)) {
+                    POINT ptLocal = {
+                        pt.x - ScreenshotEditorScreenRectLeft(m_editorState),
+                        pt.y - ScreenshotEditorScreenRectTop(m_editorState)
+                    };
+                    m_inPlaceOcr.OnLButtonDown(ptLocal, BuildOverlayInPlaceOcrTransform(), false);
+                    return 0;
+                }
+            }
+
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) && !IsRectEmpty(&m_cropLabelRectLocal)) {
+                RECT labelScreen = m_cropLabelRectLocal;
+                OffsetRect(&labelScreen,
+                    ScreenshotEditorScreenRectLeft(m_editorState),
+                    ScreenshotEditorScreenRectTop(m_editorState));
+                if (PtInRect(&labelScreen, pt)) {
+                    OpenCropBoundsDialog();
+                    return 0;
+                }
+            }
+
             AdjustAction action = HitTestCropRect(pt);
             if (action != AdjustAction::None) {
                 if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
-                    RunScreenshotCommand(ScreenshotToolbarCommand::Copy);
+                    switch (m_screenshotDoubleClickAction) {
+                    case 0:
+                        break;
+                    case 2:
+                        RunScreenshotCommand(ScreenshotToolbarCommand::Pin);
+                        break;
+                    case 3:
+                        RunScreenshotCommand(ScreenshotToolbarCommand::CopyOcrText);
+                        break;
+                    case 1:
+                    default:
+                        RunScreenshotCommand(ScreenshotToolbarCommand::Copy);
+                        break;
+                    }
                 } else {
                     ConfirmNonScreenshotCrop(hwnd, /*copyOnly=*/false);
                 }
@@ -2389,6 +2832,10 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
         if (wParam == VK_ESCAPE) {
+            if (m_state == OverlayState::Adjust && m_inPlaceOcr.IsActive()) {
+                m_inPlaceOcr.Deactivate(true);
+                return 0;
+            }
             if (m_state == OverlayState::Adjust && ScreenshotEditorIsDrawingBrokenLinePath(m_editorState)) {
     ScreenshotEditorSetDrawingBrokenLinePath(m_editorState, false);
                 m_screenshotBrokenLinePoints.clear();
@@ -2472,6 +2919,12 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     m_hoverMagnifier.SetVisible(false);
                 }
                 m_editorState.hoverMagnifierPrefs.userEnabled = true;
+                m_screenshotToolbarAvoidRectsLocal.clear();
+                m_cropLabelRectLocal = {};
+                m_inPlaceOcr.Deactivate(false);
+                ++m_qrSessionId;
+                ++m_autoRedactGen;
+                CancelQrDetection();
                 SetCursor(LoadCursorW(nullptr, IDC_CROSS));
                 if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
                     FreeBitmap();
@@ -2544,6 +2997,45 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 }
                 if (m_enableSilentOcrCopy) {
                     ConfirmNonScreenshotCrop(hwnd, /*copyOnly=*/true);
+                    return 0;
+                }
+            }
+
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) && m_inPlaceOcr.IsActive()) {
+                if (m_inPlaceOcr.OnKeyDown(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                    return 0;
+                }
+            }
+            if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
+                if (!ctrl && !shift && !alt && wParam == 'O') {
+                    StartOverlayInPlaceOcr();
+                    return 0;
+                }
+                if (!ctrl && !shift && !alt && wParam == VK_TAB) {
+                    if (ScreenshotCycleActiveToolOption(m_editorState)) {
+                        ApplyActiveScreenshotStyleToSelection();
+                        FlushScreenshotToolSettingsIfDirty();
+                        UpdateOverlay();
+                    }
+                    return 0;
+                }
+                if (!ctrl && !shift && !alt && wParam == 'G') {
+                    m_editorState.cropPrefs.showCropGuides = !m_editorState.cropPrefs.showCropGuides;
+                    ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
+                    FlushScreenshotToolSettingsIfDirty();
+                    const bool zh = S::IsChinese();
+                    ShowToast(m_editorState.cropPrefs.showCropGuides
+                        ? (zh ? L"\u5DF2\u5F00\u542F\u8F85\u52A9\u7F51\u683C/\u5341\u5B57\u7EBF" : L"Crop guides & crosshair ON")
+                        : (zh ? L"\u5DF2\u5173\u95ED\u8F85\u52A9\u7F51\u683C/\u5341\u5B57\u7EBF" : L"Crop guides & crosshair OFF"));
+                    UpdateOverlay();
+                    return 0;
+                }
+                if (ScreenshotIsUndoShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                    HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::Undo, {});
+                    return 0;
+                }
+                if (ScreenshotIsRedoShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                    HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::Redo, {});
                     return 0;
                 }
             }
@@ -2632,7 +3124,21 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 ScreenshotEditorSyncCropRect(
                     m_editorState, cropKb.left, cropKb.top, cropKb.right, cropKb.bottom);
                 ClampCropRect();
+                ScheduleQrDetection();
                 UpdateOverlay();
+            }
+        } else if (m_state == OverlayState::Hover) {
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) && !ctrl && !shift && !alt && wParam == 'G') {
+                m_editorState.cropPrefs.showCropGuides = !m_editorState.cropPrefs.showCropGuides;
+                ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
+                FlushScreenshotToolSettingsIfDirty();
+                UpdateOverlay();
+                return 0;
+            }
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+                ScreenshotIsRepeatSelectionShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                ApplyRepeatLastSelectionShortcut();
+                return 0;
             }
         }
         return 0;
@@ -2647,6 +3153,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         if (m_state == OverlayState::Adjust &&
             static_cast<AdjustAction>(ScreenshotEditorAdjustActionOrdinal(m_editorState)) == AdjustAction::None) {
             if (ResizeCropRectByWheel(delta)) {
+                ScheduleQrDetection();
                 UpdateCursorForPoint(pt);
                 UpdateOverlay();
             }
@@ -2683,6 +3190,16 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     case WM_DESTROY:
         ResetHoverMagnifierRefreshCache();
         m_hoverMagnifier.DestroyLayeredWindow();
+        m_inPlaceOcr.Deactivate(false);
+    m_runtime.ClearFrozenFrame();
+        m_screenshotHintSpriteCache.pixels.clear();
+        m_screenshotHintSpriteCache.pixels.shrink_to_fit();
+        m_screenshotColorPickerSvCache.pixels.clear();
+        m_screenshotColorPickerSvCache.pixels.shrink_to_fit();
+        FreeBitmap();
+        if (auto onClosed = std::exchange(m_onClosed, {})) {
+            onClosed();
+        }
         return 0;
 
     case WM_APP: {
@@ -2731,4 +3248,537 @@ void OverlayWindow::ConfirmNonScreenshotCrop(HWND hwnd, bool copyOnly) {
     ReleaseCapture();
     ShowWindow(hwnd, SW_HIDE);
     PostMessage(hwnd, WM_APP, copyOnly ? 1 : 0, 0);
+}
+
+void OverlayWindow::ApplyRepeatLastSelectionShortcut() {
+    if (!m_window || !IsWindow(m_window) || m_state != OverlayState::Hover ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        return;
+    }
+    if (!m_hasLastSelectionRect) {
+        ShowToast(S::IsChinese() ? L"\u6682\u65e0\u4e0a\u6b21\u9009\u533a" : L"No previous selection");
+        UpdateOverlay();
+        return;
+    }
+
+    RECT clamped = {};
+    if (!ScreenshotClampRepeatSelectionRect(
+            m_lastSelectionRect,
+            ScreenshotEditorScreenRect(m_editorState),
+            MinCropSize,
+            &clamped)) {
+        ShowToast(S::IsChinese() ? L"\u6682\u65e0\u4e0a\u6b21\u9009\u533a" : L"No previous selection");
+        UpdateOverlay();
+        return;
+    }
+
+    KillTimer(m_window, RectAnimationTimerId);
+    m_runtime.StopAnimation();
+    ResetSmartHoverAnimationState();
+    m_hoveredWindow = nullptr;
+    m_state = OverlayState::Adjust;
+    ScreenshotEditorSyncCropDragSession(
+        m_editorState,
+        false,
+        clamped.left, clamped.top, clamped.right, clamped.bottom,
+        clamped.left, clamped.top,
+        static_cast<int>(AdjustAction::None),
+        clamped.left, clamped.top);
+    ScreenshotEditorSyncCropRect(m_editorState, clamped.left, clamped.top, clamped.right, clamped.bottom);
+    ClampCropRect();
+
+    POINT curPt = {};
+    GetCursorPos(&curPt);
+    UpdateCursorForPoint(curPt);
+    if (ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
+        ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState)) {
+        const bool suppressed = ScreenshotEditorHasDrawingTool(m_editorState) ||
+                                ScreenshotEditorIsDrawingAnnotation(m_editorState) ||
+                                IsEditingScreenshotText();
+        UpdateHoverMagnifierForPoint(curPt, ScreenshotEditorCropRect(m_editorState), !suppressed);
+    }
+    ScheduleQrDetection();
+    UpdateOverlay();
+}
+
+InPlaceOcrDisplayTransform OverlayWindow::BuildOverlayInPlaceOcrTransform() const {
+    const RECT crop = ScreenshotEditorCropRect(m_editorState);
+    const int left = crop.left - ScreenshotEditorScreenRectLeft(m_editorState);
+    const int top = crop.top - ScreenshotEditorScreenRectTop(m_editorState);
+    const int w = crop.right - crop.left;
+    const int h = crop.bottom - crop.top;
+    return { w, h, left, top, w, h, 0, false, false };
+}
+
+void OverlayWindow::StartOverlayInPlaceOcr() {
+    if (!m_window || !IsWindow(m_window) || m_state != OverlayState::Adjust ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        return;
+    }
+    if (m_inPlaceOcr.IsActive()) {
+        m_inPlaceOcr.Deactivate(true);
+        return;
+    }
+    const RECT rect = ScreenshotEditorCropRect(m_editorState);
+    if (rect.right - rect.left < MinCropSize || rect.bottom - rect.top < MinCropSize) return;
+    CommitScreenshotBrokenLinePath();
+    CommitScreenshotTextEdit(true);
+    ScreenshotEditorCloseAllToolbarPanels(m_editorState);
+
+    zencrop::ScopedHBITMAP crop(CreateScreenshotResultBitmap(rect, nullptr));
+    if (!crop || !m_onInPlaceOcrRequest || !m_onInPlaceOcrRequest(m_window, rect, crop.get())) {
+        ShowToast(S::IsChinese() ? L"OCR \u5f15\u64ce\u4e0d\u53ef\u7528" : L"OCR engine unavailable");
+        UpdateOverlay();
+        return;
+    }
+    ShowToast(S::IsChinese() ? L"\u6b63\u5728\u8bc6\u522b\u6587\u5b57..." : L"Recognizing text...");
+    UpdateOverlay();
+}
+
+void OverlayWindow::CancelQrDetection() {
+    if (m_window && IsWindow(m_window)) {
+        KillTimer(m_window, QrDetectTimerId);
+    }
+    ++m_qrSelectionGen;
+    if (m_qrState) {
+        m_qrState->CancelPending();
+    }
+    m_qrResult = {};
+    m_qrExpanded = false;
+    m_qrBadgeRectLocal = {};
+    m_qrCardRectLocal = {};
+    m_qrCopyRectLocal = {};
+    m_qrOpenRectLocal = {};
+}
+
+void OverlayWindow::ScheduleQrDetection() {
+    if (!m_window || !IsWindow(m_window) ||
+        m_state != OverlayState::Adjust ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        return;
+    }
+    CancelQrDetection();
+    ++m_qrSelectionGen;
+    SetTimer(m_window, QrDetectTimerId, QrDetectDebounceMs, nullptr);
+}
+
+HBITMAP OverlayWindow::CreateCleanCropBitmap(const RECT& cropScreen) const {
+    if (cropScreen.right <= cropScreen.left || cropScreen.bottom <= cropScreen.top) {
+        return nullptr;
+    }
+    const RECT screenRect = ScreenshotEditorScreenRect(m_editorState);
+    if (HBITMAP frozen = m_runtime.CreateFrozenCropBitmap(cropScreen, screenRect)) {
+        return frozen;
+    }
+    return CreateScreenshotResultBitmap(cropScreen, nullptr);
+}
+
+bool OverlayWindow::TryExtractCleanCropBgra(
+    const RECT& cropScreen, std::vector<DWORD>& outPixels, int& outW, int& outH) const {
+    outPixels.clear();
+    outW = 0;
+    outH = 0;
+    zencrop::ScopedHBITMAP bmp(CreateCleanCropBitmap(cropScreen));
+    if (!bmp) return false;
+
+    BITMAP bm = {};
+    if (GetObject(bmp.get(), sizeof(bm), &bm) != sizeof(bm) ||
+        bm.bmWidth <= 0 || bm.bmHeight == 0) {
+        return false;
+    }
+    outW = bm.bmWidth;
+    outH = std::abs(bm.bmHeight);
+    outPixels.resize(static_cast<size_t>(outW) * outH, 0);
+
+    zencrop::ScopedWindowDC screenDc(nullptr, GetDC(nullptr));
+    zencrop::ScopedDC memDc(CreateCompatibleDC(screenDc.get()));
+    if (!memDc) return false;
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = outW;
+    bmi.bmiHeader.biHeight = -outH;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+    return GetDIBits(memDc.get(), bmp.get(), 0, static_cast<UINT>(outH),
+        outPixels.data(), &bmi, DIB_RGB_COLORS) != 0;
+}
+
+void OverlayWindow::StartQrDetectionNow() {
+    if (!m_window || !IsWindow(m_window) ||
+        m_state != OverlayState::Adjust ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        return;
+    }
+    const RECT crop = ScreenshotEditorCropRect(m_editorState);
+    if (crop.right - crop.left < 32 || crop.bottom - crop.top < 32) {
+        return;
+    }
+
+    std::vector<DWORD> pixels;
+    int w = 0;
+    int h = 0;
+    if (!TryExtractCleanCropBgra(crop, pixels, w, h)) {
+        return;
+    }
+
+    if (!m_qrState) {
+        m_qrState = std::make_shared<OverlayQrWorkerState>();
+    }
+    QrWorkerJob job;
+    job.hwnd = m_window;
+    job.sessionId = m_qrSessionId;
+    job.selectionGen = m_qrSelectionGen;
+    job.width = w;
+    job.height = h;
+    job.pixels = std::move(pixels);
+    m_qrState->Enqueue(m_qrState, std::move(job));
+}
+
+void OverlayWindow::StartAutoRedactScan() {
+    if (!m_window || !IsWindow(m_window) ||
+        m_state != OverlayState::Adjust ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        return;
+    }
+    const RECT crop = ScreenshotEditorCropRect(m_editorState);
+    if (crop.right - crop.left < MinCropSize || crop.bottom - crop.top < MinCropSize) {
+        return;
+    }
+
+    const bool zh = S::IsChinese();
+    zencrop::ScopedHBITMAP cleanCrop(CreateCleanCropBitmap(crop));
+    if (!cleanCrop || !m_onAutoRedactRequest) {
+        ShowToast(zh ? L"\u81EA\u52A8\u8131\u654F\u4E0D\u53EF\u7528" : L"Auto redact unavailable");
+        return;
+    }
+
+    ++m_autoRedactGen;
+    const bool wholeLine = ScreenshotEditorIsAutoMosaicWholeLine(m_editorState);
+    const int mosaicMode = ScreenshotEditorMosaicMode(m_editorState);
+    if (!m_onAutoRedactRequest(
+            m_window, WM_APP_OVERLAY_AUTOMOSAIC_READY, m_autoRedactGen,
+            crop, cleanCrop.get(), wholeLine, mosaicMode)) {
+        ShowToast(zh ? L"\u81EA\u52A8\u8131\u654F\u542F\u52A8\u5931\u8D25" : L"Failed to start auto redact");
+        return;
+    }
+    ShowToast(zh ? L"\u6B63\u5728\u68C0\u6D4B\u654F\u611F\u4FE1\u606F..." : L"Scanning sensitive info...");
+}
+
+bool OverlayWindow::HandleQrBadgeLButtonDown(POINT pt) {
+    if (!m_qrResult.found || m_qrResult.text.empty()) {
+        return false;
+    }
+    const POINT localPt = {
+        pt.x - ScreenshotEditorScreenRectLeft(m_editorState),
+        pt.y - ScreenshotEditorScreenRectTop(m_editorState)
+    };
+    const bool zh = S::IsChinese();
+    if (m_qrExpanded) {
+        if (!IsRectEmpty(&m_qrCopyRectLocal) && PtInRect(&m_qrCopyRectLocal, localPt)) {
+            Screenshot::CopyTextToClipboard(m_window, m_qrResult.text);
+            ShowToast(zh ? L"\u5DF2\u590D\u5236\u4E8C\u7EF4\u7801\u5185\u5BB9" : L"QR content copied");
+            UpdateOverlay();
+            return true;
+        }
+        if (!IsRectEmpty(&m_qrOpenRectLocal) && PtInRect(&m_qrOpenRectLocal, localPt)) {
+            if (!m_qrResult.isSafeHttpUrl || !IsSafeHttpUrl(m_qrResult.text)) {
+                return true;
+            }
+            const std::wstring url = m_qrResult.text;
+            ReleaseCapture();
+            const std::wstring prompt = std::format(
+                L"{}\n{}",
+                zh ? L"\u786E\u8BA4\u5728\u9ED8\u8BA4\u6D4F\u89C8\u5668\u4E2D\u6253\u5F00\u6B64\u94FE\u63A5\uFF1F" : L"Open this URL in your default browser?",
+                url);
+            const wchar_t* title = zh ? L"\u6253\u5F00\u4E8C\u7EF4\u7801\u94FE\u63A5" : L"Open QR Link";
+            if (MessageBoxW(m_window, prompt.c_str(), title, MB_YESNO | MB_ICONQUESTION) == IDYES) {
+                ShellExecuteW(nullptr, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            }
+            if (m_window && IsWindow(m_window)) {
+                SetFocus(m_window);
+                SetCapture(m_window);
+            }
+            return true;
+        }
+        if (!IsRectEmpty(&m_qrCardRectLocal) && PtInRect(&m_qrCardRectLocal, localPt)) {
+            return true;
+        }
+    }
+    if (!IsRectEmpty(&m_qrBadgeRectLocal) && PtInRect(&m_qrBadgeRectLocal, localPt)) {
+        m_qrExpanded = !m_qrExpanded;
+        UpdateOverlay();
+        return true;
+    }
+    if (m_qrExpanded) {
+        m_qrExpanded = false;
+    }
+    return false;
+}
+
+void OverlayWindow::DrawCropGuidesLocal(int cropLeft, int cropTop, int cropRight, int cropBottom) {
+    if (!m_pixels || !ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !ScreenshotEditorIsShowCropGuides(m_editorState)) {
+        return;
+    }
+    const int left = (std::max)(0, cropLeft);
+    const int top = (std::max)(0, cropTop);
+    const int right = (std::min)(m_bitmapWidth, cropRight);
+    const int bottom = (std::min)(m_bitmapHeight, cropBottom);
+    const int w = right - left;
+    const int h = bottom - top;
+    if (w < 24 || h < 24) return;
+
+    const int x1 = left + w / 3;
+    const int x2 = left + (w * 2) / 3;
+    const int y1 = top + h / 3;
+    const int y2 = top + (h * 2) / 3;
+
+    for (int y = top; y < bottom; ++y) {
+        if ((y - top) % 6 < 4) {
+            BlendAdaptiveGuidePixelLocal(m_pixels, m_bitmapWidth, m_bitmapHeight, x1, y);
+            BlendAdaptiveGuidePixelLocal(m_pixels, m_bitmapWidth, m_bitmapHeight, x2, y);
+        }
+    }
+    for (int x = left; x < right; ++x) {
+        if ((x - left) % 6 < 4) {
+            BlendAdaptiveGuidePixelLocal(m_pixels, m_bitmapWidth, m_bitmapHeight, x, y1);
+            BlendAdaptiveGuidePixelLocal(m_pixels, m_bitmapWidth, m_bitmapHeight, x, y2);
+        }
+    }
+}
+
+void OverlayWindow::DrawHoverCrosshairLocal(POINT cursorScreen) {
+    if (!m_pixels || !ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !ScreenshotEditorIsShowCropGuides(m_editorState)) {
+        m_hoverCrosshairDrawn = false;
+        return;
+    }
+    const int cx = cursorScreen.x - ScreenshotEditorScreenRectLeft(m_editorState);
+    const int cy = cursorScreen.y - ScreenshotEditorScreenRectTop(m_editorState);
+    if (cx < 0 || cx >= m_bitmapWidth || cy < 0 || cy >= m_bitmapHeight) {
+        m_hoverCrosshairDrawn = false;
+        return;
+    }
+
+    for (int x = 0; x < m_bitmapWidth; ++x) {
+        if (std::abs(x - cx) <= 6) continue;
+        BlendAdaptiveGuidePixelLocal(m_pixels, m_bitmapWidth, m_bitmapHeight, x, cy);
+    }
+    for (int y = 0; y < m_bitmapHeight; ++y) {
+        if (std::abs(y - cy) <= 6) continue;
+        BlendAdaptiveGuidePixelLocal(m_pixels, m_bitmapWidth, m_bitmapHeight, cx, y);
+    }
+    m_hoverCrosshairLocal = { cx, cy };
+    m_hoverCrosshairDrawn = true;
+}
+
+void OverlayWindow::UpdateHoverCrosshairIncremental(POINT cursorScreen) {
+    if (!m_window || !m_memDc || !m_pixels || m_bitmapWidth <= 0 || m_bitmapHeight <= 0 ||
+        m_state != OverlayState::Hover || !ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !ScreenshotEditorIsShowCropGuides(m_editorState)) {
+        return;
+    }
+    const int originX = ScreenshotEditorScreenRectLeft(m_editorState);
+    const int originY = ScreenshotEditorScreenRectTop(m_editorState);
+    const int newCx = cursorScreen.x - originX;
+    const int newCy = cursorScreen.y - originY;
+    const bool newValid = newCx >= 0 && newCx < m_bitmapWidth && newCy >= 0 && newCy < m_bitmapHeight;
+
+    if (!m_hoverCrosshairDrawn && !newValid) return;
+    if (m_hoverCrosshairDrawn && newValid &&
+        m_hoverCrosshairLocal.x == newCx && m_hoverCrosshairLocal.y == newCy) {
+        return;
+    }
+
+    const int width = m_bitmapWidth;
+    const int height = m_bitmapHeight;
+    const HoverBoxLocal hoverBox = ResolveHoverBoxLocal(width, height);
+
+    std::vector<RECT> dirtyLocal;
+    dirtyLocal.reserve(4);
+    auto restoreStripe = [&](RECT rc) {
+        rc.left = (std::max)(0, static_cast<int>(rc.left));
+        rc.top = (std::max)(0, static_cast<int>(rc.top));
+        rc.right = (std::min)(width, static_cast<int>(rc.right));
+        rc.bottom = (std::min)(height, static_cast<int>(rc.bottom));
+        if (rc.right <= rc.left || rc.bottom <= rc.top) return;
+        PaintHoverRegionLocal(rc.left, rc.top, rc.right, rc.bottom, hoverBox, true, true);
+        dirtyLocal.push_back(rc);
+    };
+
+    if (m_hoverCrosshairDrawn) {
+        const int ox = m_hoverCrosshairLocal.x;
+        const int oy = m_hoverCrosshairLocal.y;
+        if (oy >= 0 && oy < height) restoreStripe({ 0, oy, width, oy + 1 });
+        if (ox >= 0 && ox < width) restoreStripe({ ox, 0, ox + 1, height });
+    }
+
+    if (newValid) {
+        if (!m_hoverCrosshairDrawn || m_hoverCrosshairLocal.y != newCy) {
+            dirtyLocal.push_back({ 0, newCy, width, newCy + 1 });
+        }
+        if (!m_hoverCrosshairDrawn || m_hoverCrosshairLocal.x != newCx) {
+            dirtyLocal.push_back({ newCx, 0, newCx + 1, height });
+        }
+        DrawHoverCrosshairLocal(cursorScreen);
+    } else {
+        m_hoverCrosshairDrawn = false;
+    }
+
+    if (m_screenshotHintVisible) {
+        for (const RECT& rc : dirtyLocal) {
+            CompositeScreenshotShortcutHintSprite(&rc);
+        }
+    }
+    if (ScreenshotEditorHasToast(m_editorState)) {
+        RECT toastLocal = {};
+        if (TryGetActiveScreenshotToastRectLocal(toastLocal)) {
+            for (const RECT& rc : dirtyLocal) {
+                RECT inter = {};
+                if (IntersectRect(&inter, &rc, &toastLocal)) {
+                    DrawToast();
+                    break;
+                }
+            }
+        }
+    }
+    for (const RECT& rc : dirtyLocal) {
+        RECT screenRc = { rc.left + originX, rc.top + originY, rc.right + originX, rc.bottom + originY };
+        CommitOverlay(&screenRc);
+    }
+}
+
+void OverlayWindow::DrawQrDetectionOverlayLocal(int cropLeft, int cropTop, int cropRight, int cropBottom) {
+    m_qrBadgeRectLocal = {};
+    m_qrCardRectLocal = {};
+    m_qrCopyRectLocal = {};
+    m_qrOpenRectLocal = {};
+    if (!m_pixels || !m_qrResult.found || m_qrResult.text.empty() ||
+        m_state != OverlayState::Adjust ||
+        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        return;
+    }
+
+    const int cropW = cropRight - cropLeft;
+    const int cropH = cropBottom - cropTop;
+    const int minW = ScaleScreenshotSelectionMetricLocal(72);
+    const int minH = ScaleScreenshotSelectionMetricLocal(36);
+    if (cropW < minW || cropH < minH) return;
+
+    const int pad = ScaleScreenshotSelectionMetricLocal(8);
+    const int badgeW = ScaleScreenshotSelectionMetricLocal(58);
+    const int badgeH = ScaleScreenshotSelectionMetricLocal(24);
+    int bx = (std::max)(0, (std::min)(cropLeft + pad, m_bitmapWidth - badgeW));
+    int by = (std::max)(0, (std::min)(cropBottom - pad - badgeH, m_bitmapHeight - badgeH));
+    m_qrBadgeRectLocal = { bx, by, bx + badgeW, by + badgeH };
+
+    Gdiplus::Bitmap canvas(
+        m_bitmapWidth,
+        m_bitmapHeight,
+        m_bitmapWidth * 4,
+        PixelFormat32bppARGB,
+        reinterpret_cast<BYTE*>(m_pixels));
+    Gdiplus::Graphics graphics(&canvas);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+
+    auto drawRoundedBox = [&](RECT rc, Gdiplus::REAL r, Gdiplus::Color fill, Gdiplus::Color stroke) {
+        Gdiplus::GraphicsPath path;
+        const Gdiplus::REAL d = r * 2.0f;
+        const Gdiplus::REAL x = static_cast<Gdiplus::REAL>(rc.left);
+        const Gdiplus::REAL y = static_cast<Gdiplus::REAL>(rc.top);
+        const Gdiplus::REAL w = static_cast<Gdiplus::REAL>(rc.right - rc.left);
+        const Gdiplus::REAL h = static_cast<Gdiplus::REAL>(rc.bottom - rc.top);
+        path.AddArc(x, y, d, d, 180, 90);
+        path.AddArc(x + w - d, y, d, d, 270, 90);
+        path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+        path.AddArc(x, y + h - d, d, d, 90, 90);
+        path.CloseFigure();
+        Gdiplus::SolidBrush fillBrush(fill);
+        Gdiplus::Pen strokePen(stroke, 1.25f);
+        graphics.FillPath(&fillBrush, &path);
+        graphics.DrawPath(&strokePen, &path);
+    };
+
+    Gdiplus::FontFamily segoe(L"Segoe UI");
+    const Gdiplus::FontFamily* fam = segoe.IsAvailable() ? &segoe : Gdiplus::FontFamily::GenericSansSerif();
+    Gdiplus::Font badgeFont(fam, static_cast<Gdiplus::REAL>(ScaleScreenshotSelectionMetricLocal(12)), Gdiplus::FontStyleBold, Gdiplus::UnitPixel);
+    Gdiplus::Font textFont(fam, static_cast<Gdiplus::REAL>(ScaleScreenshotSelectionMetricLocal(12)), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::StringFormat centerFmt;
+    centerFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+    centerFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+
+    drawRoundedBox(m_qrBadgeRectLocal, static_cast<Gdiplus::REAL>(ScaleScreenshotSelectionMetricLocal(6)),
+        Gdiplus::Color(242, 24, 24, 27), Gdiplus::Color(255, 51, 136, 255));
+    {
+        Gdiplus::SolidBrush whiteText(Gdiplus::Color(255, 250, 250, 250));
+        Gdiplus::RectF bf(
+            static_cast<Gdiplus::REAL>(m_qrBadgeRectLocal.left),
+            static_cast<Gdiplus::REAL>(m_qrBadgeRectLocal.top),
+            static_cast<Gdiplus::REAL>(badgeW),
+            static_cast<Gdiplus::REAL>(badgeH));
+        graphics.DrawString(L"QR", -1, &badgeFont, bf, &centerFmt, &whiteText);
+    }
+
+    if (m_qrExpanded) {
+        const bool zh = S::IsChinese();
+        const int cardW = (std::min)(ScaleScreenshotSelectionMetricLocal(290), (std::max)(ScaleScreenshotSelectionMetricLocal(180), m_bitmapWidth - 16));
+        const int cardH = ScaleScreenshotSelectionMetricLocal(96);
+        int cx = (std::max)(0, (std::min)(bx, m_bitmapWidth - cardW));
+        int cy = by - cardH - ScaleScreenshotSelectionMetricLocal(6);
+        if (cy < 0) cy = (std::min)(by + badgeH + ScaleScreenshotSelectionMetricLocal(6), m_bitmapHeight - cardH);
+        m_qrCardRectLocal = { cx, cy, cx + cardW, cy + cardH };
+
+        drawRoundedBox(m_qrCardRectLocal, static_cast<Gdiplus::REAL>(ScaleScreenshotSelectionMetricLocal(8)),
+            Gdiplus::Color(248, 24, 24, 27), Gdiplus::Color(255, 82, 82, 91));
+
+        std::wstring previewText = m_qrResult.text;
+        if (previewText.size() > 140) {
+            previewText = previewText.substr(0, 137) + L"...";
+        }
+        const int cPad = ScaleScreenshotSelectionMetricLocal(10);
+        Gdiplus::StringFormat leftFmt;
+        leftFmt.SetAlignment(Gdiplus::StringAlignmentNear);
+        leftFmt.SetLineAlignment(Gdiplus::StringAlignmentNear);
+        leftFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+        Gdiplus::SolidBrush previewBrush(Gdiplus::Color(255, 244, 244, 245));
+        Gdiplus::RectF tf(
+            static_cast<Gdiplus::REAL>(cx + cPad),
+            static_cast<Gdiplus::REAL>(cy + cPad),
+            static_cast<Gdiplus::REAL>(cardW - cPad * 2),
+            static_cast<Gdiplus::REAL>(ScaleScreenshotSelectionMetricLocal(42)));
+        graphics.DrawString(previewText.c_str(), -1, &textFont, tf, &leftFmt, &previewBrush);
+
+        const int btnH = ScaleScreenshotSelectionMetricLocal(26);
+        const int btnY = m_qrCardRectLocal.bottom - cPad - btnH;
+        const int copyW = ScaleScreenshotSelectionMetricLocal(72);
+        m_qrCopyRectLocal = { cx + cPad, btnY, cx + cPad + copyW, btnY + btnH };
+        drawRoundedBox(m_qrCopyRectLocal, static_cast<Gdiplus::REAL>(ScaleScreenshotSelectionMetricLocal(5)),
+            Gdiplus::Color(255, 51, 136, 255), Gdiplus::Color(255, 51, 136, 255));
+        const wchar_t* copyText = zh ? L"\u590D\u5236" : L"Copy";
+        Gdiplus::RectF cf(
+            static_cast<Gdiplus::REAL>(m_qrCopyRectLocal.left),
+            static_cast<Gdiplus::REAL>(m_qrCopyRectLocal.top),
+            static_cast<Gdiplus::REAL>(copyW),
+            static_cast<Gdiplus::REAL>(btnH));
+        Gdiplus::SolidBrush btnText(Gdiplus::Color(255, 255, 255, 255));
+        graphics.DrawString(copyText, -1, &badgeFont, cf, &centerFmt, &btnText);
+
+        if (m_qrResult.isSafeHttpUrl) {
+            const int openW = ScaleScreenshotSelectionMetricLocal(96);
+            const int ox = m_qrCopyRectLocal.right + ScaleScreenshotSelectionMetricLocal(8);
+            m_qrOpenRectLocal = { ox, btnY, ox + openW, btnY + btnH };
+            drawRoundedBox(m_qrOpenRectLocal, static_cast<Gdiplus::REAL>(ScaleScreenshotSelectionMetricLocal(5)),
+                Gdiplus::Color(255, 39, 39, 42), Gdiplus::Color(255, 82, 82, 91));
+            const wchar_t* openText = zh ? L"\u6253\u5F00\u94FE\u63A5" : L"Open Link";
+            Gdiplus::RectF of(
+                static_cast<Gdiplus::REAL>(m_qrOpenRectLocal.left),
+                static_cast<Gdiplus::REAL>(m_qrOpenRectLocal.top),
+                static_cast<Gdiplus::REAL>(openW),
+                static_cast<Gdiplus::REAL>(btnH));
+            graphics.DrawString(openText, -1, &badgeFont, of, &centerFmt, &btnText);
+        }
+    }
+    graphics.Flush(Gdiplus::FlushIntentionFlush);
 }

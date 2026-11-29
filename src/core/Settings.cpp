@@ -1079,6 +1079,11 @@ const HotkeyField<HotkeySettings> kHotkeyOwnedHotkeys[] = {
     // The alternate OCR key must stay off unless a present section says otherwise.
     { L"ocrAlt", &HotkeySettings::ocrAlt, true },
     { L"selectionTranslate", &HotkeySettings::selectionTranslate },
+    { L"screenshotFocusedWindow", &HotkeySettings::screenshotFocusedWindow },
+    { L"screenshotFullscreen", &HotkeySettings::screenshotFullscreen },
+    { L"screenshotDelay", &HotkeySettings::screenshotDelay },
+    { L"pinClipboard", &HotkeySettings::pinClipboard },
+    { L"toggleAllPinsClickThrough", &HotkeySettings::toggleAllPinsClickThrough },
 };
 
 const SectionTable<HotkeySettings> kHotkeyTable = {
@@ -1355,6 +1360,10 @@ static void ReadOcrSection(const std::wstring& section, OcrSettings& settings) {
 // to the annotation editor and must survive a commit untouched.
 const BoolField<ScreenshotSettings> kScreenshotOwnedBools[] = {
     { L"includeCursor", &ScreenshotSettings::includeCursor },
+    { L"excludePinsDuringCapture", &ScreenshotSettings::excludePinsDuringCapture },
+    { L"pinKeepEditableAnnotations", &ScreenshotSettings::pinKeepEditableAnnotations },
+    { L"screenshotSyncToolColors", &ScreenshotSettings::screenshotSyncToolColors },
+    { L"screenshotShowCropGuides", &ScreenshotSettings::screenshotShowCropGuides },
     { L"hoverMagnifierEnabled", &ScreenshotSettings::hoverMagnifierEnabled },
     { L"longShotAutoCrop", &ScreenshotSettings::longShotAutoCrop },
 };
@@ -1365,6 +1374,14 @@ const BoolField<ScreenshotSettings> kScreenshotOwnedBools[] = {
 // the value already loaded.
 const IntField<ScreenshotSettings> kScreenshotOwnedInts[] = {
     { L"jpegQuality", &ScreenshotSettings::jpegQuality, true, 1, 100, { true, 1, 100 } },
+    { L"doubleClickAction", &ScreenshotSettings::doubleClickAction,
+      true, 0, 3, { true, 0, 3, true } },
+    { L"captureDelayMs", &ScreenshotSettings::captureDelayMs,
+      true, 0, 30000, { true, 0, 30000, true } },
+    { L"pinDoubleClickAction", &ScreenshotSettings::pinDoubleClickAction,
+      true, 0, 2, { true, 0, 2, true } },
+    { L"pinMiddleClickAction", &ScreenshotSettings::pinMiddleClickAction,
+      true, 0, 2, { true, 0, 2, true } },
     { L"longShotAfterInitAction", &ScreenshotSettings::longShotAfterInitAction,
       true, 0, 3, { true, 0, 3, true } },
 };

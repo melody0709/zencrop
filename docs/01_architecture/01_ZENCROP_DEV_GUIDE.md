@@ -36,17 +36,17 @@ ZenCrop uses a strictly layered C++23 architecture structured into 7 static libr
 - **L5 App**: `ZenCrop` (`src/main.cpp`) - thin Win32 application lifecycle shell linking all subsystem libraries.
 - **L4 UI**: `zencrop_ui` (`src/ocr/ui/`) - Dashboard, history, settings, and progress UI dialogs.
 - **L3 Domain**:
-  - `zencrop_shot` (`src/screenshot/`) - Screenshot session, overlay, pinned windows, annotations, and longshot stitching.
-  - `zencrop_translate` (`src/translation/`) - Translation coordinator, engine factories, prompt composers, and result windows.
+  - `zencrop_shot` (`src/screenshot/`) - Screenshot session, overlay (`OverlayWindow`), shortcut hints (`ScreenshotShortcutHints`), pinned image workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), extracted `AnnotationEditController`, in-place OCR (`InPlaceOcrOverlay`), annotations, and longshot stitching.
+  - `zencrop_translate` (`src/translation/`) - Translation coordinator, engine factories, prompt composers, vision OCR port adapter (`VisionOcrPortAdapter`), and result windows.
   - `src/selection/` - Selection text acquirers, clipboard transaction handling.
-- **L2 OCR**: `zencrop_ocr` (`src/ocr/`, `src/ocr/engine/`, `src/ocr/layout/`, `src/ocr/batch/`, `src/ocr/document/`, `src/ocr/model_download/`) - OCR engine factory, PaddleOCR adapters, layout analysis, batch document materializers.
-- **L1 Platform**: `zencrop_platform` (`src/window/`, `src/detect/`, `src/net/`) - Window modes (Reparent, Thumbnail, Viewport, AlwaysOnTop), accessibility detector, WinHTTP client, mini HTTP server.
+- **L2 OCR**: `zencrop_ocr` (`src/ocr/`, `src/ocr/engine/`, `src/ocr/layout/`, `src/ocr/batch/`, `src/ocr/document/`, `src/ocr/model_download/`) - OCR engine factory, PaddleOCR adapters, layout analysis, batch document materializers, text geometry (`OcrTextGeometry`), vision port (`IVisionOcrPort`), table/LaTeX service & preview (`ScreenshotTableLatexService`, `TableLatexPreviewWindow`), QR detector (`QrCodeDetector`), and smart PII/visual redaction (`AutoRedactDetector`).
+- **L1 Platform**: `zencrop_platform` (`src/window/`, `src/detect/`, `src/net/`) - Window modes (Reparent, Thumbnail, Viewport, AlwaysOnTop), capture privacy & HDR WGC/Tonemap multi-monitor capture (`WindowCapturePrivacy`, `DisplayHdrCaptureBackend`), accessibility/browser DOM detector (`SmartDetector`, `BrowserDomDetector`), WinHTTP/WebSocket client, and mini HTTP server.
 - **L0 Core & Media**:
   - `zencrop_image` (`src/image/`) - Bitmap codec, WIC encoders/decoders, image scaling.
   - `zencrop_core` (`src/core/`) - Foundational utilities: GDI RAII (`GdiHandles.h`), resource IDs (`ResourceIds.h`), settings (`Settings.h`), decoupled string formatters (`WideFormat*.h`), narrow utilities (`NarrowStringUtils.h`).
 - **Smoke test targets**: Each static library provides an `EXCLUDE_FROM_ALL` target (`smoke_zencrop_*`) ensuring hermetic layer linkability.
 - **Platform & Standard**: Native Windows C++23 (`/std:c++latest`), MSVC 14.4x.
-- **Dependencies**: user32, gdi32, gdiplus, dwmapi, shcore, shell32, ole32, oleaut32, oleacc, shlwapi, comctl32, comdlg32, advapi32, windowsapp, winhttp, ws2_32, uxtheme, windowscodecs, onnxruntime.
+- **Dependencies**: user32, gdi32, gdiplus, dwmapi, shcore, shell32, ole32, oleaut32, oleacc, shlwapi, comctl32, comdlg32, advapi32, d3d11, dxgi, windowsapp, winhttp, ws2_32, uxtheme, windowscodecs, onnxruntime, OpenCV (`core`/`geometry`/`imgproc`/`objdetect` when available).
 
 ### C++23 Modernization & Memory Safety
 

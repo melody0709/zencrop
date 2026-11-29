@@ -21,6 +21,8 @@ inline int ScreenshotToolSettingId(ScreenshotToolbarCommand command)
     case ScreenshotToolbarCommand::ToolMosaic: return 11;
     case ScreenshotToolbarCommand::ToolAutoMosaic: return 11;
     case ScreenshotToolbarCommand::ToolEraser: return 13;
+    case ScreenshotToolbarCommand::ToolMeasure: return 14;
+    case ScreenshotToolbarCommand::ToolSpeechBubble: return 15;
     default: return 0;
     }
 }
@@ -41,6 +43,8 @@ inline ScreenshotToolbarCommand ScreenshotToolFromSettingId(int id, ScreenshotTo
     case 11: return ScreenshotToolbarCommand::ToolMosaic;
     case 12: return ScreenshotToolbarCommand::ToolMosaic;
     case 13: return ScreenshotToolbarCommand::ToolEraser;
+    case 14: return ScreenshotToolbarCommand::ToolMeasure;
+    case 15: return ScreenshotToolbarCommand::ToolSpeechBubble;
     default: return fallback;
     }
 }

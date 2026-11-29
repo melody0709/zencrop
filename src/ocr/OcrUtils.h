@@ -9,6 +9,7 @@
 #include "BitmapUtils.h"
 #include "OcrTableUtils.h"
 #include "OcrBlock.h"
+#include "OcrTextGeometry.h"
 
 enum class OcrEmbeddedAssetSourceKind {
     CanonicalCrop,
@@ -49,6 +50,9 @@ struct OcrOutput {
     std::vector<RECT> bboxes;
     std::vector<std::wstring> bboxClasses;
     std::vector<OcrLayoutBlock> blocks;
+    std::vector<OcrTextLineBox> textLines;
+    int rasterWidth = 0;
+    int rasterHeight = 0;
     std::vector<OcrEmbeddedAssetSpec> embeddedAssets;
     std::wstring rawOcrJson;
     std::wstring debugOutputImagesJson;
@@ -58,6 +62,13 @@ struct OcrOutput {
     // it is not user OCR content and is not persisted as a document artifact.
     std::wstring diagnosticsJson;
 };
+
+void ScaleOcrOutputToOriginalRaster(
+    OcrOutput& output,
+    int sourceWidth,
+    int sourceHeight,
+    int canonicalWidth,
+    int canonicalHeight);
 
 struct OcrParams {
     HBITMAP hBitmap;

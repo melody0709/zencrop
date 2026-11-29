@@ -59,6 +59,8 @@ ScreenshotAnnotationRendererRegistry(int& outCount)
         { ScreenshotToolbarCommand::ToolEraser, false },
         { ScreenshotToolbarCommand::ToolMagnifier, false },
         { ScreenshotToolbarCommand::ToolHighLight, false },
+        { ScreenshotToolbarCommand::ToolMeasure, false },
+        { ScreenshotToolbarCommand::ToolSpeechBubble, false },
     };
     outCount = static_cast<int>(sizeof(kEntries) / sizeof(kEntries[0]));
     return kEntries;

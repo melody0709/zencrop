@@ -1,4 +1,5 @@
 #include "OcrCopyToastWindow.h"
+#include "window/WindowCapturePrivacy.h"
 #include "core/GdiHandles.h"
 
 #include "Strings.h"
@@ -62,6 +63,9 @@ void OcrCopyToastWindow::CreateWindowInternal()
         nullptr,
         GetModuleHandleW(nullptr),
         this);
+    if (m_hwnd) {
+        SetWindowExcludeFromCapture(m_hwnd, true);
+    }
 }
 
 void OcrCopyToastWindow::PositionAndSize()
@@ -119,7 +123,12 @@ void OcrCopyToastWindow::ApplyOpacity(BYTE alpha) const
 
 void OcrCopyToastWindow::Show()
 {
-    m_text = S::IsChinese() ? L"文本复制成功" : L"Text copied successfully";
+    ShowWithText(S::IsChinese() ? L"文本复制成功" : L"Text copied successfully");
+}
+
+void OcrCopyToastWindow::ShowWithText(const std::wstring& text)
+{
+    m_text = text;
     if (!m_hwnd || !IsWindow(m_hwnd)) {
         m_hwnd = nullptr;
         CreateWindowInternal();

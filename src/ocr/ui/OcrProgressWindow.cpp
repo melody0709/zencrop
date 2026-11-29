@@ -1,4 +1,5 @@
 #include "OcrProgressWindow.h"
+#include "window/WindowCapturePrivacy.h"
 #include "Strings.h"
 #include "AppMessages.h"
 #include "core/WideFormatPrimitives.h"
@@ -120,6 +121,7 @@ void OcrProgressWindow::CreateWindowInternal(HWND owner, const RECT* anchorRect)
     );
 
     if (m_hwnd) {
+        SetWindowExcludeFromCapture(m_hwnd, true);
         // 强制圆角无阴影（可选）
         BOOL darkValue = TRUE;
         DwmSetWindowAttribute(m_hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &darkValue, sizeof(darkValue));
