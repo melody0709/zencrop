@@ -29,6 +29,13 @@ public:
     InPlaceOcrOverlay() = default;
     ~InPlaceOcrOverlay();
 
+    uint64_t BeginRequest() {
+        m_requestPending = true;
+        return ++m_requestId;
+    }
+    bool AcceptResult(uint64_t requestId);
+    bool IsPending() const { return m_requestPending; }
+
     InPlaceOcrOverlay(const InPlaceOcrOverlay&) = delete;
     InPlaceOcrOverlay& operator=(const InPlaceOcrOverlay&) = delete;
 
@@ -79,6 +86,8 @@ private:
         std::wstring label;
     };
 
+    uint64_t m_requestId = 0;
+    bool m_requestPending = false;
     bool m_active = false;
     bool m_preserveLineBreaks = true;
     HWND m_ownerWindow = nullptr;

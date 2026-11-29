@@ -1140,6 +1140,7 @@ bool OverlayWindow::OpenCropBoundsDialog() {
         : 0.0;
     ScreenshotEditorSyncCropRect(m_editorState, updated.left, updated.top, updated.right, updated.bottom);
     ClampCropRect();
+    ScheduleQrDetection();
     UpdateOverlay();
     return true;
 }

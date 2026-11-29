@@ -532,11 +532,15 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
             ScreenshotApplyToolbarPostProcessSideCommand(
                 m_editorState, postProcessPlan, colorDialogAccepted, pickedColor);
         if (postProcessPlan.captureFrozenFrame) {
+            CancelQrDetection();
+            m_inPlaceOcr.Deactivate(false);
+            ++m_autoRedactGen;
             m_runtime.CaptureFrozenFrame(
                 m_window,
                 ScreenshotEditorScreenRect(m_editorState),
                 LoadScreenshotSettings().includeCursor,
                 ScreenshotEditorIsScreenshotMode(m_editorState));
+            if (!ScreenshotEditorIsHoldingRefresh(m_editorState)) ScheduleQrDetection();
         }
         if (postProcessMutation.flushToolSettings) {
             FlushScreenshotToolSettingsIfDirty();

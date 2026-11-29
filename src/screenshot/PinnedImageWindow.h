@@ -3,7 +3,6 @@
 #include "screenshot/InPlaceOcrOverlay.h"
 #include "screenshot/PinnedImageState.h"
 
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <string>
@@ -13,13 +12,14 @@
 class AnnotationEditController;
 class PinnedAnnotationToolbarWindow;
 struct PinnedAnnotationSessionPayload;
-struct PinFileLoadState;
 struct PinPersistentSurface;
+struct PinnedRasterData;
 
 struct PinnedImageCallbacks {
     std::function<void()> onCloseAllPins;
+    std::function<void(HWND, uint64_t, const std::wstring&)> onReplaceImage;
     std::function<void(const std::wstring& toastText)> onShowToast;
-    std::function<bool(HWND targetWindow, UINT completionMsg, RECT anchorRect, HBITMAP bitmap)> onRequestInPlaceOcr;
+    std::function<bool(HWND targetWindow, UINT completionMsg, RECT anchorRect, HBITMAP bitmap, uint64_t requestId)> onRequestInPlaceOcr;
     std::function<bool(HWND owner, RECT anchorRect, const std::wstring& text)> onRequestTranslateText;
     std::function<bool(HWND owner, HBITMAP bitmap, bool alphaPremultiplied)> onSaveImageAs;
 };
@@ -60,7 +60,8 @@ public:
     void ToggleAnnotationEditMode();
     void ApplyOptions(const PinnedImageOptions& options);
     void ReplaceImageFromFileAsync(const std::wstring& path);
-    void DeliverInPlaceOcrResult(OcrOutput output);
+    void DeliverFileReplacement(uint64_t generation, PinnedRasterData raster);
+    void DeliverInPlaceOcrResult(uint64_t requestId, OcrOutput output);
     void RequestClose();
 
 private:
@@ -97,8 +98,7 @@ private:
     POINT m_dragStartWndTopLeft = {};
     POINT m_lastEdgeHoverCursor = {};
 
-    std::atomic<uint64_t> m_loadGeneration{0};
-    std::shared_ptr<PinFileLoadState> m_fileLoadState;
+    uint64_t m_loadGeneration = 0;
     std::unique_ptr<PinPersistentSurface> m_surfaceCache;
     uint64_t m_surfaceContentRevision = 1;
     int m_lastSurfaceWidth = 0;

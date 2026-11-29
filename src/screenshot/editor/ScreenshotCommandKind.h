@@ -65,8 +65,6 @@ inline ScreenshotCommandKind ScreenshotClassifyCommand(ScreenshotToolbarCommand 
     case ScreenshotToolbarCommand::LongShot:
     case ScreenshotToolbarCommand::GifShot:
     case ScreenshotToolbarCommand::Translate:
-    case ScreenshotToolbarCommand::OcrTable:
-    case ScreenshotToolbarCommand::LatexRecognition:
     case ScreenshotToolbarCommand::WinRoi:
     case ScreenshotToolbarCommand::Print:
         return ScreenshotCommandKind::SessionAction;

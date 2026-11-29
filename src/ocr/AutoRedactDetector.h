@@ -27,6 +27,7 @@ struct AutoRedactOverlayResult {
     uint64_t generation = 0;
     RECT sourceRect = {};
     int mosaicMode = 0;
+    bool textScanCompleted = false;
     std::vector<AutoRedactCandidate> candidates;
 };
 

@@ -10,6 +10,7 @@ enum class ScreenshotHintStage {
     DragCreate,
     Adjust,
     AdjustTool,
+    InPlaceOcr,
 };
 
 enum class ScreenshotHintDoubleClickAction {

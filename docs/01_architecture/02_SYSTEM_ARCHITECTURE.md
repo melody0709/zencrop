@@ -42,12 +42,12 @@ ZenCrop is implemented as a native Windows C++23 application structured into 7 s
    - Smoke Target: `smoke_zencrop_platform`.
 
 3. **L2: OCR Domain Layer (`zencrop_ocr`)**
-   - Engine abstractions (`OcrEngine`, `IVisionOcrPort`), layout analysis (`LayoutEngine` via ONNX Runtime), PaddleOCR local/cloud document materializers, text/word geometry (`OcrTextGeometry`), table/LaTeX service & preview (`ScreenshotTableLatexService`, `TableLatexPreviewWindow`), OpenCV QR detection (`QrCodeDetector`), smart PII/visual redaction (`AutoRedactDetector`), and batch pipeline processing (`src/ocr/batch/`, `src/ocr/document/`).
+   - Engine abstractions (`OcrEngine`), layout analysis (`LayoutEngine` via ONNX Runtime), PaddleOCR local/cloud document materializers, text/word geometry (`OcrTextGeometry`), OpenCV QR detection (`QrCodeDetector`), smart PII/visual redaction (`AutoRedactDetector`), and batch pipeline processing (`src/ocr/batch/`, `src/ocr/document/`).
    - Smoke Target: `smoke_zencrop_ocr`.
 
 4. **L3: Feature Domain Layer**
    - **`zencrop_shot` (`src/screenshot/`)**: Interactive screenshot overlay (`OverlayWindow`), 4-corner auto-yielding shortcut hint panel (`ScreenshotShortcutHints`), annotation documents & extracted `AnnotationEditController`, zoom magnifier, pin-to-screen workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), in-place OCR text selection (`InPlaceOcrOverlay`), and long-shot scrolling stitcher (`longshot/`).
-   - **`zencrop_translate` (`src/translation/`)**: Multi-engine translation coordinator, prompt composer, `VisionOcrPortAdapter` (injected into L2 via L5 composition root), and result popups.
+   - **`zencrop_translate` (`src/translation/`)**: Multi-engine translation coordinator, prompt composer, and result popups.
    - `src/selection/`: Text acquisition transactions and selection helpers.
    - Smoke Targets: `smoke_zencrop_shot`, `smoke_zencrop_translate`.
 

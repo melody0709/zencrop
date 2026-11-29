@@ -1690,6 +1690,23 @@ int main() {
                 "hint panel reflects ConfirmPin and Undo/Redo enabled");
         }
 
+        {
+            ScreenshotHintContext ocrHints;
+            ocrHints.stage = ScreenshotHintStage::InPlaceOcr;
+            const auto rows = ScreenshotBuildHintRows(ocrHints);
+            Expect(rows.size() == 3 && hasLabel(rows, L"Copy text") &&
+                hasLabel(rows, L"Exit text selection") && !hasLabel(rows, L"Copy image"),
+                "in-place OCR hints reflect the keys it consumes");
+
+            InPlaceOcrOverlay ocr;
+            const auto cancelled = ocr.BeginRequest();
+            ocr.Deactivate(false);
+            const auto current = ocr.BeginRequest();
+            Expect(!ocr.AcceptResult(cancelled) && ocr.IsPending() && ocr.AcceptResult(current) &&
+                !ocr.AcceptResult(current) && !ocr.IsPending(),
+                "only the live OCR request completes once");
+        }
+
         // 12. InPlaceOcr display transform round-trip across zoom + rotation + flip (Phase 3.1).
         {
             InPlaceOcrDisplayTransform zoomTx;
@@ -1866,10 +1883,6 @@ int main() {
             Expect(!s.toolModes.mosaicPencilMode && ScreenshotCycleActiveToolOption(s) && s.toolModes.mosaicPencilMode,
                 "Tab option cycle flips Mosaic rect/freehand mode");
 
-            const auto* tblDesc = ScreenshotFunctionMetaForCommand(ScreenshotToolbarCommand::OcrTable);
-            const auto* texDesc = ScreenshotFunctionMetaForCommand(ScreenshotToolbarCommand::LatexRecognition);
-            Expect(tblDesc && tblDesc->enabled && texDesc && texDesc->enabled,
-                "OcrTable and LatexRecognition actions are enabled in catalog");
 
             int regCount = 0;
             const auto* reg = ScreenshotAnnotationRendererRegistry(regCount);
@@ -2179,8 +2192,13 @@ int main() {
             std::vector<DWORD> pixels(static_cast<size_t>(imgW) * static_cast<size_t>(imgH), 0xFF00A0FFu);
             PinnedImageOptions pinOpts;
             pinOpts.keepEditableAnnotations = false;
+            uint64_t loadRequest = 0;
+            PinnedImageCallbacks callbacks;
+            callbacks.onReplaceImage = [&](HWND, uint64_t generation, const std::wstring&) {
+                loadRequest = generation;
+            };
             auto pin = std::make_unique<PinnedImageWindow>(
-                std::move(pixels), imgW, imgH, RECT{ 120, 120, 120 + imgW, 120 + imgH }, pinOpts, PinnedImageCallbacks{});
+                std::move(pixels), imgW, imgH, RECT{ 120, 120, 120 + imgW, 120 + imgH }, pinOpts, std::move(callbacks));
             const HWND pinHwnd = pin->GetHwnd();
             Expect(pin->IsValid() && pinHwnd != nullptr, "PinnedResize: PinnedImageWindow created cleanly");
 
@@ -2250,6 +2268,36 @@ int main() {
                            (GetWindowLongPtrW(pinHwnd, GWL_EXSTYLE) & WS_EX_LAYERED) != 0 &&
                            GetLayeredWindowAttributes(pinHwnd, nullptr, nullptr, nullptr) == FALSE,
                     "PinnedResize: late WS_EX_LAYERED strip without resize recovers UpdateLayeredWindow mode");
+
+                const auto findToolbar = [pinHwnd]() -> HWND {
+                    HWND toolbar = nullptr;
+                    while ((toolbar = FindWindowExW(nullptr, toolbar, L"ZenCrop.PinnedAnnotationToolbar", nullptr))) {
+                        if (GetWindow(toolbar, GW_OWNER) == pinHwnd) return toolbar;
+                    }
+                    return nullptr;
+                };
+                pinOpts.keepEditableAnnotations = true;
+                pin->ApplyOptions(pinOpts);
+                pin->SetAnnotationEditMode(true);
+                const HWND originalToolbar = findToolbar();
+                Expect(originalToolbar != nullptr, "pin annotation toolbar opened");
+
+                pin->ReplaceImageFromFileAsync(L"old.png");
+                const uint64_t stale = loadRequest;
+                pin->ReplaceImageFromFileAsync(L"current.png");
+                const auto replacement = [&] {
+                    return PinnedRasterData{ imgW, imgH, std::vector<DWORD>(imgW * imgH, 0xFFFF0000u), {} };
+                };
+                pin->DeliverFileReplacement(stale, replacement());
+                Expect(stale != 0 && loadRequest != stale && findToolbar() == originalToolbar &&
+                    pin->IsAnnotationEditActive(), "stale pin decode leaves current edit session intact");
+
+                pin->DeliverFileReplacement(loadRequest, replacement());
+                Expect(!IsWindow(originalToolbar) && !pin->IsAnnotationEditActive(),
+                    "current pin decode destroys toolbar before discarding its annotation controller");
+                pin->SetAnnotationEditMode(true);
+                Expect(pin->IsAnnotationEditActive() && findToolbar() != nullptr,
+                    "annotation toolbar reopens with replacement image");
             }
 
             pin.reset();

@@ -82,7 +82,7 @@ public:
         bool,
         std::unique_ptr<PinnedAnnotationSessionPayload>)>;
     using ClosedCallback = std::function<void()>;
-    using InPlaceOcrRequestCallback = std::function<bool(HWND, RECT, HBITMAP)>;
+    using InPlaceOcrRequestCallback = std::function<bool(HWND, RECT, HBITMAP, uint64_t)>;
     using TextTranslateRequestCallback = std::function<bool(HWND, RECT, const std::wstring&)>;
 
     // enableSilentOcrCopy: OCR crop sessions only — Adjust-state Shift+C runs the
@@ -94,7 +94,7 @@ public:
     void Show();
     bool IsValid() const { return m_window && IsWindow(m_window); }
     HWND GetHwnd() const { return m_window; }
-    bool DeliverInPlaceOcrResult(uint64_t progressId, OcrOutput out);
+    bool DeliverInPlaceOcrResult(uint64_t requestId, OcrOutput out);
     void DeliverAutoRedactResult(uint64_t generation, AutoRedactOverlayResult payload);
     void SetClosedCallback(ClosedCallback cb) { m_onClosed = std::move(cb); }
     void SetInPlaceOcrCallbacks(
@@ -185,6 +185,7 @@ private:
         int mosaicMode)>;
     AutoRedactRequestCallback m_onAutoRedactRequest;
     InPlaceOcrOverlay m_inPlaceOcr;
+    RECT m_inPlaceOcrCrop = {};
     RECT m_cropLabelRectLocal = {};
     RECT m_lastSelectionRect = {};
     bool m_hasLastSelectionRect = false;

@@ -1,7 +1,6 @@
 #include "ocr/LocalRaster.h"
 #include "ocr/OcrTextGeometry.h"
 #include "ocr/OcrUtils.h"
-#include "ocr/ScreenshotTableLatexService.h"
 #include "ocr/QrCodeDetector.h"
 #include "ocr/AutoRedactDetector.h"
 
@@ -199,48 +198,6 @@ int wmain() {
         Expect(model.GetSelectedText(false) ==
             L"Open source code iiiWWWW\u4e2d\u6587\u6d4b\u8bd5\u7ee7\u7eed\u6587\u672c",
             "merge paragraphs adds space for ASCII wraps and omits for CJK");
-    }
-
-    // Phase 3.2: Table clustering, LaTeX normalization & CF_HTML builder.
-    {
-        std::vector<OcrTextLineBox> tblLines;
-        {
-            OcrTextLineBox r1;
-            r1.text = L"Name Value";
-            r1.bounds = { 10, 10, 200, 30 };
-            r1.exactWordBounds = true;
-            r1.words = { { L"Name", { 10, 10, 60, 30 } }, { L"Value", { 130, 10, 200, 30 } } };
-            tblLines.push_back(r1);
-        }
-        {
-            OcrTextLineBox r2;
-            r2.text = L"Alpha 42";
-            r2.bounds = { 10, 42, 200, 62 };
-            r2.exactWordBounds = true;
-            r2.words = { { L"Alpha", { 10, 42, 70, 62 } }, { L"42", { 132, 42, 160, 62 } } };
-            tblLines.push_back(r2);
-        }
-        const TableClusterResult tbl = ClusterTextLinesToTable(tblLines);
-        Expect(tbl.rows == 2 && tbl.cols == 2, "table clustering forms 2x2 grid");
-        Expect(tbl.tsv.find(L"Name\tValue") != std::wstring::npos &&
-               tbl.tsv.find(L"Alpha\t42") != std::wstring::npos, "table TSV contains rows");
-        Expect(tbl.markdown.find(L"| Name | Value |") != std::wstring::npos, "table markdown header formatted");
-        Expect(tbl.html.find(L"<table>") != std::wstring::npos &&
-               tbl.html.find(L"<td>Alpha</td>") != std::wstring::npos, "table HTML generated");
-
-        const std::string cfHtml = BuildClipboardHtmlFragmentUtf8(tbl.html);
-        Expect(cfHtml.find("Version:0.9") != std::string::npos &&
-               cfHtml.find("<!--StartFragment-->") != std::string::npos &&
-               cfHtml.find("<table>") != std::string::npos,
-            "CF_HTML fragment carries Version:0.9 header and fragment markers");
-
-        const LatexFormatResult lf1 = FormatLatexResult(L"```latex\n$$E = mc^2$$\n```");
-        Expect(lf1.rawTex == L"E = mc^2" &&
-               lf1.inlineDollar == L"$E = mc^2$" &&
-               lf1.blockDollar == L"$$\nE = mc^2\n$$",
-            "FormatLatexResult strips markdown fences and delimiters");
-        const LatexFormatResult lf2 = FormatLatexResult(L"\\[ a^2 + b^2 = c^2 \\]");
-        Expect(lf2.rawTex == L"a^2 + b^2 = c^2", "FormatLatexResult unwraps \\[ ... \\]");
     }
 
     // Phase 3.3 & 4: Safe URL validation & PII AutoRedact detector.

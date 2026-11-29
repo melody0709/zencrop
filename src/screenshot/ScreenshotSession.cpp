@@ -10,7 +10,6 @@
 #include <format>
 #include <utility>
 #include "ocr/LocalRaster.h"
-#include "ocr/ScreenshotTableLatexService.h"
 #include "ocr/AutoRedactDetector.h"
 #include "AppMessages.h"
 #include "screenshot/longshot/LongShotSession.h"
@@ -324,8 +323,8 @@ void ScreenshotSession::StartInteractive() {
             RestoreHiddenPinsAfterCapture();
         });
         m_overlay->SetInPlaceOcrCallbacks(
-            [this](HWND overlayHwnd, RECT sourceRect, HBITMAP hBitmap) {
-                return StartInPlaceOcr(overlayHwnd, WM_APP_OVERLAY_INPLACE_OCR_READY, sourceRect, hBitmap);
+            [this](HWND overlayHwnd, RECT sourceRect, HBITMAP hBitmap, uint64_t requestId) {
+                return StartInPlaceOcr(overlayHwnd, WM_APP_OVERLAY_INPLACE_OCR_READY, sourceRect, hBitmap, requestId);
             },
             [this](HWND overlayHwnd, RECT sourceRect, const std::wstring& selectedText) {
                 return StartTextTranslation(overlayHwnd, sourceRect, selectedText);
@@ -409,15 +408,24 @@ void ScreenshotSession::CleanupInvalid() {
     }
 }
 
-struct ClipboardPinFilePayload {
+struct PinFileJob {
+    std::vector<std::wstring> paths;
+    RECT anchor;
+    std::optional<std::weak_ptr<PinnedImageWindow>> replacement;
+    uint64_t generation;
+};
+
+struct PinFilePayload {
     uint64_t generation = 0;
     PinnedRasterData raster;
     RECT anchorRect = {};
+    std::optional<std::weak_ptr<PinnedImageWindow>> replacement;
 };
 
 struct InPlaceOcrResultPayload {
     std::weak_ptr<OverlayWindow> overlay;
     std::weak_ptr<PinnedImageWindow> pin;
+    uint64_t requestId;
     OcrOutput output;
 };
 
@@ -439,7 +447,6 @@ struct AutoRedactJob {
     std::vector<DWORD> pixelsTopDown;
     zencrop::ScopedHBITMAP ocrBitmap;
     std::shared_ptr<IOcrEngine> ocrEngine;
-    std::wstring ocrLabel;
     LocalRasterLimits limits;
 };
 
@@ -466,22 +473,20 @@ struct ScreenshotSession::AutoRedactWorkerState {
     std::jthread worker;
 };
 
-struct ScreenshotSession::ClipboardPinWorkerState {
-    ~ClipboardPinWorkerState() {
+struct ScreenshotSession::PinFileWorkerState {
+    ~PinFileWorkerState() {
         {
             std::lock_guard<std::mutex> lock(mtx);
             stopping = true;
-            hasPending = false;
+            pending.clear();
         }
         cv.notify_all();
     }
 
     std::mutex mtx;
     std::condition_variable_any cv;
-    std::vector<std::wstring> pendingPaths;
-    RECT pendingAnchor = {};
-    uint64_t generation = 0;
-    bool hasPending = false;
+    std::vector<PinFileJob> pending;
+    uint64_t clipboardGeneration = 0;
     bool stopping = false;
     std::jthread worker;
 };
@@ -511,18 +516,16 @@ static UINT GetMonitorDpiAtPoint(POINT pt) {
 }
 
 void ScreenshotSession::Shutdown() {
-    if (m_clipboardPinState) {
+    if (m_pinFileState) {
         {
-            std::lock_guard<std::mutex> lock(m_clipboardPinState->mtx);
-            m_clipboardPinState->stopping = true;
-            ++m_clipboardPinState->generation;
-            m_clipboardPinState->hasPending = false;
-            m_clipboardPinState->pendingPaths.clear();
+            std::lock_guard<std::mutex> lock(m_pinFileState->mtx);
+            m_pinFileState->stopping = true;
+            m_pinFileState->pending.clear();
         }
-        m_clipboardPinState->cv.notify_all();
-        m_clipboardPinState->worker.request_stop();
-        if (m_clipboardPinState->worker.joinable()) {
-            m_clipboardPinState->worker.join();
+        m_pinFileState->cv.notify_all();
+        m_pinFileState->worker.request_stop();
+        if (m_pinFileState->worker.joinable()) {
+            m_pinFileState->worker.join();
         }
     }
     if (m_autoRedactState) {
@@ -605,16 +608,6 @@ bool ScreenshotSession::OnOverlayCommand(
         m_lastSelectionRect = sourceRect;
         m_hasLastSelectionRect = true;
         StartCopyOcrText(owner, sourceRect, hBitmap);
-        return true;
-    case ScreenshotToolbarCommand::OcrTable:
-        m_lastSelectionRect = sourceRect;
-        m_hasLastSelectionRect = true;
-        StartTableOrLatexOcr(owner, sourceRect, hBitmap, ocr::VisionOcrTask::TableMarkdown);
-        return true;
-    case ScreenshotToolbarCommand::LatexRecognition:
-        m_lastSelectionRect = sourceRect;
-        m_hasLastSelectionRect = true;
-        StartTableOrLatexOcr(owner, sourceRect, hBitmap, ocr::VisionOcrTask::LatexFormula);
         return true;
     case ScreenshotToolbarCommand::Translate:
         if (StartTranslation(owner, sourceRect, hBitmap)) {
@@ -872,6 +865,7 @@ bool ScreenshotSession::StartInPlaceOcr(
     UINT completionMessage,
     RECT sourceRect,
     HBITMAP hBitmap,
+    uint64_t requestId,
     const std::wstring& route) {
     if (!targetWindow || !IsWindow(targetWindow) || !hBitmap) return false;
 
@@ -934,14 +928,14 @@ bool ScreenshotSession::StartInPlaceOcr(
         &sourceRect,
         ocrSettings.ocrFontSize);
 
-    engine->Recognize(copy, [engine, progressId, rasterInfo, weakOverlay, weakPin, mainMsg](OcrOutput result) {
+    engine->Recognize(copy, [engine, progressId, rasterInfo, weakOverlay, weakPin, mainMsg, requestId](OcrOutput result) {
         ScaleOcrOutputToOriginalRaster(
             result,
             rasterInfo.sourceWidth,
             rasterInfo.sourceHeight,
             rasterInfo.canonicalWidth,
             rasterInfo.canonicalHeight);
-        auto* heapResult = new InPlaceOcrResultPayload{ weakOverlay, weakPin, std::move(result) };
+        auto* heapResult = new InPlaceOcrResultPayload{ weakOverlay, weakPin, requestId, std::move(result) };
         HWND mainHwnd = GetAppMainHwnd();
         if (!mainHwnd || !PostMessage(mainHwnd, mainMsg,
                 static_cast<WPARAM>(progressId), reinterpret_cast<LPARAM>(heapResult))) {
@@ -962,7 +956,7 @@ void ScreenshotSession::HandleInPlaceOcrReady(UINT completionMessage, LPARAM lPa
     if (completionMessage == WM_APP_OVERLAY_INPLACE_OCR_READY) {
         auto overlay = payload->overlay.lock();
         if (overlay && overlay->IsValid() && m_overlay == overlay) {
-            overlay->DeliverInPlaceOcrResult(0, std::move(payload->output));
+            overlay->DeliverInPlaceOcrResult(payload->requestId, std::move(payload->output));
         }
         return;
     }
@@ -971,164 +965,9 @@ void ScreenshotSession::HandleInPlaceOcrReady(UINT completionMessage, LPARAM lPa
         CleanupInvalid();
         auto pin = payload->pin.lock();
         if (pin && pin->IsValid()) {
-            pin->DeliverInPlaceOcrResult(std::move(payload->output));
+            pin->DeliverInPlaceOcrResult(payload->requestId, std::move(payload->output));
         }
     }
-}
-
-namespace {
-
-class OcrEngineVisionPortAdapter final : public ocr::IVisionOcrPort {
-public:
-    OcrEngineVisionPortAdapter(
-        std::shared_ptr<IOcrEngine> engine,
-        std::wstring label,
-        LocalRasterLimits limits,
-        bool available,
-        bool tableClusterFallback)
-        : m_engine(std::move(engine)),
-          m_label(std::move(label)),
-          m_limits(limits),
-          m_available(available),
-          m_tableClusterFallback(tableClusterFallback) {}
-
-    bool IsAvailable() const override {
-        return m_available && m_engine != nullptr;
-    }
-
-    void RecognizeVision(
-        HBITMAP hBitmap,
-        ocr::VisionOcrTask task,
-        std::function<void(ocr::VisionOcrResult)> callback) override {
-        if (!m_engine || !hBitmap) {
-            if (callback) {
-                ocr::VisionOcrResult r;
-                r.error = S::IsChinese() ? L"\u51C6\u5907\u56FE\u50CF\u5931\u8D25\u3002" : L"Failed to prepare image.";
-                callback(std::move(r));
-            }
-            return;
-        }
-        zencrop::ScopedHBITMAP copy(Screenshot::DuplicateBitmap(hBitmap));
-        if (!copy) {
-            if (callback) {
-                ocr::VisionOcrResult r;
-                r.error = S::IsChinese() ? L"\u51C6\u5907\u56FE\u50CF\u5931\u8D25\u3002" : L"Failed to prepare image.";
-                callback(std::move(r));
-            }
-            return;
-        }
-
-        LocalRasterInfo rasterInfo;
-        const bool needsCanon = m_tableClusterFallback && m_label != L"paddle_cloud";
-        if (needsCanon) {
-            std::wstring err;
-            HBITMAP mut = copy.release();
-            if (!CanonicalizeLocalRaster(mut, m_limits, &rasterInfo, &err)) {
-                zencrop::ScopedHBITMAP cleanup(mut);
-                if (callback) {
-                    ocr::VisionOcrResult r;
-                    r.error = err.empty()
-                        ? (S::IsChinese() ? L"\u56FE\u50CF\u89C4\u8303\u5316\u5931\u8D25\u3002" : L"Raster canonicalization failed.")
-                        : err;
-                    callback(std::move(r));
-                }
-                return;
-            }
-            copy.reset(mut);
-        } else {
-            BITMAP bm = {};
-            if (GetObject(copy.get(), sizeof(bm), &bm) == sizeof(bm)) {
-                rasterInfo.sourceWidth = bm.bmWidth;
-                rasterInfo.sourceHeight = std::abs(bm.bmHeight);
-                rasterInfo.canonicalWidth = rasterInfo.sourceWidth;
-                rasterInfo.canonicalHeight = rasterInfo.sourceHeight;
-            }
-        }
-
-        HBITMAP engineBmp = copy.release();
-        auto engine = m_engine;
-        const bool clusterFallback = m_tableClusterFallback;
-        engine->Recognize(engineBmp, [engine, task, rasterInfo, clusterFallback, cb = std::move(callback)](OcrOutput out) mutable {
-            if (clusterFallback) {
-                ScaleOcrOutputToOriginalRaster(
-                    out,
-                    rasterInfo.sourceWidth, rasterInfo.sourceHeight,
-                    rasterInfo.canonicalWidth, rasterInfo.canonicalHeight);
-            }
-            ocr::VisionOcrResult res = BuildVisionOcrResultFromOcrOutput(
-                task, out.success, out.text, out.textLines, out.error, clusterFallback);
-            if (cb) cb(std::move(res));
-        });
-    }
-
-private:
-    std::shared_ptr<IOcrEngine> m_engine;
-    std::wstring m_label;
-    LocalRasterLimits m_limits;
-    bool m_available = false;
-    bool m_tableClusterFallback = false;
-};
-
-} // namespace
-
-void ScreenshotSession::StartTableOrLatexOcr(
-    HWND owner,
-    RECT sourceRect,
-    HBITMAP hBitmap,
-    ocr::VisionOcrTask task) {
-    HBITMAP copy = Screenshot::DuplicateBitmap(hBitmap);
-    if (!copy) {
-        MessageBoxW(owner,
-            S::IsChinese() ? L"\u65E0\u6CD5\u4E3A OCR \u51C6\u5907\u56FE\u50CF\u3002" : L"Failed to prepare image for OCR.",
-            task == ocr::VisionOcrTask::LatexFormula
-                ? (S::IsChinese() ? L"LaTeX \u8BC6\u522B" : L"LaTeX Recognition")
-                : (S::IsChinese() ? L"\u8868\u683C\u8BC6\u522B" : L"Table Recognition"),
-            MB_OK | MB_ICONERROR);
-        return;
-    }
-
-    OcrSettings ocrSettings = LoadOcrSettings();
-    auto selection = SelectOcrEngineForRoute(ocrSettings, L"current");
-    auto engine = selection.engine;
-    LocalRasterLimits limits;
-    limits.maxPixelEdge = ocrSettings.localRasterMaxPixelEdge;
-    limits.maxMegapixels = ocrSettings.localRasterMaxMegapixels;
-    const bool isDocOrCloud = engine && engine->IsAvailable() &&
-        (selection.displayLabel == L"paddle_local_doc" || selection.displayLabel == L"paddle_cloud");
-    const bool fallbackAvailable = engine &&
-        (engine->IsAvailable() || selection.displayLabel == L"ppocrv6_onnx");
-    std::shared_ptr<ocr::IVisionOcrPort> docOrCloudPort = isDocOrCloud
-        ? std::make_shared<OcrEngineVisionPortAdapter>(engine, selection.displayLabel, limits, true, false)
-        : nullptr;
-    std::shared_ptr<ocr::IVisionOcrPort> fallbackPort = fallbackAvailable
-        ? std::make_shared<OcrEngineVisionPortAdapter>(engine, selection.displayLabel, limits, true, true)
-        : nullptr;
-
-    std::wstring progressLabel = selection.displayLabel;
-    if (!docOrCloudPort && ScreenshotTableLatexService::HasVisionOcrPort()) {
-        progressLabel = L"vision_ocr";
-    }
-    const uint64_t progressId = ShowAppOcrProgress(
-        progressLabel,
-        &sourceRect,
-        ocrSettings.ocrFontSize);
-
-    ScreenshotTableLatexService::ExecuteAsync(
-        task,
-        copy,
-        std::move(docOrCloudPort),
-        std::move(fallbackPort),
-        [progressId, task, sourceRect](ocr::VisionOcrResult result) {
-            auto* payload = new ocr::VisionOcrCompletionPayload{
-                task, std::move(result), sourceRect
-            };
-            if (!PostMessage(GetAppMainHwnd(), WM_APP_TABLE_LATEX_DONE,
-                    static_cast<WPARAM>(progressId), reinterpret_cast<LPARAM>(payload))) {
-                delete payload;
-                PostMessage(GetAppMainHwnd(), WM_APP_CLOSE_OCR_PROGRESS,
-                    static_cast<WPARAM>(progressId), 0);
-            }
-        });
 }
 
 PinnedImageOptions ScreenshotSession::MakePinOptions() const {
@@ -1145,11 +984,19 @@ PinnedImageCallbacks ScreenshotSession::MakePinCallbacks() {
     cb.onCloseAllPins = [this]() {
         CloseAllPins();
     };
+    cb.onReplaceImage = [this](HWND target, uint64_t generation, const std::wstring& path) {
+        for (const auto& pin : m_pins) {
+            if (pin && pin->GetHwnd() == target) {
+                QueuePinFiles({ path }, {}, std::weak_ptr<PinnedImageWindow>(pin), generation);
+                break;
+            }
+        }
+    };
     cb.onShowToast = [](const std::wstring& toastText) {
         ShowAppCopyToast(toastText);
     };
-    cb.onRequestInPlaceOcr = [this](HWND targetWindow, UINT completionMsg, RECT anchorRect, HBITMAP bitmap) {
-        return StartInPlaceOcr(targetWindow, completionMsg, anchorRect, bitmap);
+    cb.onRequestInPlaceOcr = [this](HWND targetWindow, UINT completionMsg, RECT anchorRect, HBITMAP bitmap, uint64_t requestId) {
+        return StartInPlaceOcr(targetWindow, completionMsg, anchorRect, bitmap, requestId);
     };
     cb.onRequestTranslateText = [this](HWND owner, RECT anchorRect, const std::wstring& text) {
         return StartTextTranslation(owner, anchorRect, text);
@@ -1204,70 +1051,7 @@ bool ScreenshotSession::PinFromClipboard() {
     if (clip.kind == ClipboardPinKind::FilePaths && !clip.filePaths.empty()) {
         std::vector<std::wstring> paths = std::move(clip.filePaths);
         if (paths.size() > 8) paths.resize(8);
-        if (!m_clipboardPinState) {
-            m_clipboardPinState = std::make_shared<ClipboardPinWorkerState>();
-        }
-        auto state = m_clipboardPinState;
-        std::lock_guard<std::mutex> lock(state->mtx);
-        state->stopping = false;
-        ++state->generation;
-        state->pendingPaths = std::move(paths);
-        state->pendingAnchor = anchorRect;
-        state->hasPending = true;
-        if (!state->worker.joinable()) {
-            state->worker = std::jthread([state](std::stop_token st) {
-                while (!st.stop_requested()) {
-                    std::vector<std::wstring> batchPaths;
-                    RECT batchAnchor = {};
-                    uint64_t myGen = 0;
-                    {
-                        std::unique_lock<std::mutex> waitLock(state->mtx);
-                        state->cv.wait(waitLock, st, [&state]() {
-                            return state->stopping || state->hasPending;
-                        });
-                        if (st.stop_requested() || state->stopping) break;
-                        if (!state->hasPending) continue;
-                        batchPaths = std::move(state->pendingPaths);
-                        batchAnchor = state->pendingAnchor;
-                        myGen = state->generation;
-                        state->hasPending = false;
-                    }
-
-                    for (size_t i = 0; i < batchPaths.size(); ++i) {
-                        if (st.stop_requested()) return;
-                        {
-                            std::lock_guard<std::mutex> checkLock(state->mtx);
-                            if (state->stopping || state->generation != myGen) break;
-                        }
-                        PinnedRasterData decoded = DecodeImageFileToPixels(batchPaths[i]);
-                        if (st.stop_requested()) return;
-                        {
-                            std::lock_guard<std::mutex> checkLock(state->mtx);
-                            if (state->stopping || state->generation != myGen) break;
-                        }
-                        if (decoded.width <= 0 || decoded.height <= 0 || decoded.pixelsTopDown.empty()) {
-                            continue;
-                        }
-                        auto* payload = new ClipboardPinFilePayload{
-                            myGen,
-                            std::move(decoded),
-                            RECT{
-                                batchAnchor.left + static_cast<LONG>(i * 20),
-                                batchAnchor.top + static_cast<LONG>(i * 20),
-                                batchAnchor.right + static_cast<LONG>(i * 20),
-                                batchAnchor.bottom + static_cast<LONG>(i * 20)
-                            }
-                        };
-                        HWND mainHwnd = GetAppMainHwnd();
-                        if (!mainHwnd || !PostMessage(mainHwnd, WM_APP_CLIPBOARD_PIN_FILE_LOADED,
-                                static_cast<WPARAM>(myGen), reinterpret_cast<LPARAM>(payload))) {
-                            delete payload;
-                        }
-                    }
-                }
-            });
-        }
-        state->cv.notify_all();
+        QueuePinFiles(std::move(paths), anchorRect, std::nullopt, 0);
         return true;
     }
 
@@ -1277,17 +1061,75 @@ bool ScreenshotSession::PinFromClipboard() {
     return false;
 }
 
-void ScreenshotSession::HandleClipboardPinFileLoaded(WPARAM wParam, LPARAM lParam) {
-    std::unique_ptr<ClipboardPinFilePayload> payload(
-        reinterpret_cast<ClipboardPinFilePayload*>(lParam));
-    if (!payload) return;
-    if (m_clipboardPinState) {
-        std::lock_guard<std::mutex> lock(m_clipboardPinState->mtx);
-        if (m_clipboardPinState->stopping ||
-            static_cast<uint64_t>(wParam) != m_clipboardPinState->generation ||
-            payload->generation != m_clipboardPinState->generation) {
+void ScreenshotSession::QueuePinFiles(
+    std::vector<std::wstring> paths,
+    RECT anchor,
+    std::optional<std::weak_ptr<PinnedImageWindow>> replacement,
+    uint64_t generation) {
+    if (!m_pinFileState) m_pinFileState = std::make_shared<PinFileWorkerState>();
+    auto state = m_pinFileState;
+    std::lock_guard lock(state->mtx);
+    if (state->stopping) return;
+    if (!replacement) generation = ++state->clipboardGeneration;
+    std::erase_if(state->pending, [&](const PinFileJob& job) {
+        if (!job.replacement) return !replacement;
+        return job.replacement->expired() || (replacement &&
+            !replacement->owner_before(*job.replacement) && !job.replacement->owner_before(*replacement));
+    });
+    state->pending.push_back({ std::move(paths), anchor, std::move(replacement), generation });
+
+    if (!state->worker.joinable()) {
+        const HWND mainHwnd = GetAppMainHwnd();
+        state->worker = std::jthread([state, mainHwnd](std::stop_token stop) {
+            while (!stop.stop_requested()) {
+                PinFileJob job;
+                {
+                    std::unique_lock lock(state->mtx);
+                    state->cv.wait(lock, stop, [&] { return state->stopping || !state->pending.empty(); });
+                    if (state->stopping || stop.stop_requested()) return;
+                    job = std::move(state->pending.front());
+                    state->pending.erase(state->pending.begin());
+                }
+
+                for (const auto& path : job.paths) {
+                    {
+                        std::lock_guard lock(state->mtx);
+                        if (state->stopping || (job.replacement ? job.replacement->expired()
+                                                              : job.generation != state->clipboardGeneration)) {
+                            break;
+                        }
+                    }
+                    auto raster = DecodeImageFileToPixels(path);
+                    if (stop.stop_requested()) return;
+                    auto payload = std::make_unique<PinFilePayload>(
+                        job.generation, std::move(raster), job.anchor, job.replacement);
+                    if (mainHwnd && PostMessageW(mainHwnd, WM_APP_PIN_FILE_LOADED, 0,
+                            reinterpret_cast<LPARAM>(payload.get()))) {
+                        payload.release();
+                    }
+                    OffsetRect(&job.anchor, 20, 20);
+                }
+            }
+        });
+    }
+    state->cv.notify_one();
+}
+
+void ScreenshotSession::HandlePinFileLoaded(LPARAM lParam) {
+    std::unique_ptr<PinFilePayload> payload(reinterpret_cast<PinFilePayload*>(lParam));
+    if (!payload || !m_pinFileState) return;
+    {
+        std::lock_guard lock(m_pinFileState->mtx);
+        if (m_pinFileState->stopping ||
+            (!payload->replacement && payload->generation != m_pinFileState->clipboardGeneration)) {
             return;
         }
+    }
+    if (payload->replacement) {
+        if (auto pin = payload->replacement->lock()) {
+            pin->DeliverFileReplacement(payload->generation, std::move(payload->raster));
+        }
+        return;
     }
     CleanupInvalid();
     if (payload->raster.width <= 0 || payload->raster.height <= 0 || payload->raster.pixelsTopDown.empty()) {
@@ -1427,14 +1269,11 @@ bool ScreenshotSession::StartAutoRedactScan(
         }
     }
 
-    zencrop::ScopedHBITMAP ocrBitmap(Screenshot::DuplicateBitmap(croppedBitmap));
-
-    OcrSettings ocrSettings = LoadOcrSettings();
-    auto selection = SelectOcrEngineForRoute(ocrSettings, L"current");
-    std::shared_ptr<IOcrEngine> ocrEngine = selection.engine;
-    const std::wstring ocrLabel = selection.displayLabel;
-    const bool ocrAvailable = ocrEngine &&
-        (ocrEngine->IsAvailable() || ocrLabel == L"ppocrv6_onnx");
+    const OcrSettings ocrSettings = LoadOcrSettings();
+    // Auto Redact receives the raw image. Only in-process OCR engines may see it.
+    const bool usePpOcr = ocrSettings.mode == L"ppocrv6_onnx";
+    auto ocrEngine = OcrEngineFactory::CreateForRoute(ocrSettings, usePpOcr ? L"ppocrv6_onnx" : L"local");
+    const bool ocrAvailable = ocrEngine && (usePpOcr || ocrEngine->IsAvailable());
     LocalRasterLimits limits;
     limits.maxPixelEdge = ocrSettings.localRasterMaxPixelEdge;
     limits.maxMegapixels = ocrSettings.localRasterMaxMegapixels;
@@ -1455,9 +1294,8 @@ bool ScreenshotSession::StartAutoRedactScan(
     job.height = height;
     job.pixelsTopDown = std::move(pixelsTopDown);
     if (ocrAvailable) {
-        job.ocrBitmap = std::move(ocrBitmap);
+        job.ocrBitmap.reset(Screenshot::DuplicateBitmap(croppedBitmap));
         job.ocrEngine = std::move(ocrEngine);
-        job.ocrLabel = ocrLabel;
         job.limits = limits;
     }
 
@@ -1503,24 +1341,12 @@ bool ScreenshotSession::StartAutoRedactScan(
 
                     if (isSuperseded()) continue;
 
+                    bool textScanCompleted = false;
                     if (current.ocrEngine && current.ocrBitmap) {
                         LocalRasterInfo rasterInfo;
-                        bool prepared = true;
-                        if (current.ocrLabel != L"paddle_cloud") {
-                            std::wstring err;
-                            HBITMAP rawMut = current.ocrBitmap.release();
-                            if (!CanonicalizeLocalRaster(rawMut, current.limits, &rasterInfo, &err)) {
-                                zencrop::ScopedHBITMAP cleanup(rawMut);
-                                prepared = false;
-                            } else {
-                                current.ocrBitmap.reset(rawMut);
-                            }
-                        } else {
-                            rasterInfo.sourceWidth = current.width;
-                            rasterInfo.sourceHeight = current.height;
-                            rasterInfo.canonicalWidth = current.width;
-                            rasterInfo.canonicalHeight = current.height;
-                        }
+                        HBITMAP rawBitmap = current.ocrBitmap.release();
+                        const bool prepared = CanonicalizeLocalRaster(rawBitmap, current.limits, &rasterInfo, nullptr);
+                        current.ocrBitmap.reset(rawBitmap);
 
                         if (prepared && !isSuperseded()) {
                             struct SyncState {
@@ -1543,6 +1369,7 @@ bool ScreenshotSession::StartAutoRedactScan(
                             syncState->cv.wait(lock, jobStop, [&syncState]() { return syncState->done; });
                             if (!isSuperseded() && syncState->done && syncState->output.success) {
                                 OcrOutput out = std::move(syncState->output);
+                                textScanCompleted = !out.textLines.empty() || out.text.empty();
                                 ScaleOcrOutputToOriginalRaster(
                                     out,
                                     rasterInfo.sourceWidth,
@@ -1599,7 +1426,7 @@ bool ScreenshotSession::StartAutoRedactScan(
 
                     auto* payload = new AutoRedactMainPayload{
                         current.targetOverlay,
-                        AutoRedactOverlayResult{ current.generation, current.sourceRect, current.mosaicMode, std::move(deduped) }
+                        AutoRedactOverlayResult{ current.generation, current.sourceRect, current.mosaicMode, textScanCompleted, std::move(deduped) }
                     };
                     HWND mainHwnd = GetAppMainHwnd();
                     if (!mainHwnd || !PostMessage(mainHwnd, current.completionMessage,

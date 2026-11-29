@@ -12,9 +12,6 @@
 #include "LlamaServerManager.h"
 #include "OcrEngine_PaddleOCR_Local.h"
 #include "OcrEngine_PaddleOCR_Doc.h"
-#include "ocr/ScreenshotTableLatexService.h"
-#include "ocr/TableLatexPreviewWindow.h"
-#include "translation/TranslationEngineFactory.h"
 #include "OcrResultWindow.h"
 #include "Version.generated.h"
 #include "OcrProgressWindow.h"
@@ -76,7 +73,6 @@ std::vector<std::shared_ptr<ReparentWindow>> g_reparents;
 std::vector<std::shared_ptr<ThumbnailWindow>> g_thumbnails;
 std::vector<std::shared_ptr<ViewportWindow>> g_viewports;
 std::vector<std::shared_ptr<OcrResultWindow>> g_ocrResults;
-std::vector<std::shared_ptr<TableLatexPreviewWindow>> g_tableLatexWindows;
 std::shared_ptr<OverlayWindow> g_overlay;
 std::unique_ptr<selection::SelectionTranslationController>
     g_selectionTranslation;
@@ -91,7 +87,6 @@ void SetAppMainHwnd(HWND hwnd) {
 
 static void ConfigureOcrEngineServices() {
     OcrEngineFactory::ConfigurePaddleVlServer(&LlamaServerManager::Instance());
-    ScreenshotTableLatexService::ConfigureVisionOcrPort(translation::CreateTranslationVisionOcrPort());
 }
 
 // 全局 OCR progressId 生成器（P1.2 修复：单一 id 空间，避免浮层和 Dashboard 各自计数撞车）
@@ -835,64 +830,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         CloseAppOcrProgress(static_cast<uint64_t>(wParam));
         return 0;
     }
-    case WM_APP_TABLE_LATEX_DONE: {
-        CloseAppOcrProgress(static_cast<uint64_t>(wParam));
-        std::unique_ptr<ocr::VisionOcrCompletionPayload> payload(
-            reinterpret_cast<ocr::VisionOcrCompletionPayload*>(lParam));
-        if (!payload) return 0;
-
-        g_tableLatexWindows.erase(
-            std::remove_if(g_tableLatexWindows.begin(), g_tableLatexWindows.end(),
-                [](const std::shared_ptr<TableLatexPreviewWindow>& w) { return !w || !w->IsValid(); }),
-            g_tableLatexWindows.end());
-
-        const bool zh = S::IsChinese();
-        if (payload->result.success) {
-            const std::wstring fallbackNotice = payload->result.fallbackNotice;
-            const std::wstring fallbackContent = payload->result.content;
-            if (payload->task == ocr::VisionOcrTask::TableMarkdown) {
-                const std::wstring& tsv = payload->result.tsv.empty()
-                    ? payload->result.content : payload->result.tsv;
-                CopyTableToClipboard(hwnd, tsv, payload->result.html);
-            }
-            auto win = std::make_shared<TableLatexPreviewWindow>(
-                payload->task, std::move(payload->result), payload->anchorRect);
-            if (win && win->IsValid()) {
-                g_tableLatexWindows.push_back(std::move(win));
-                if (!fallbackNotice.empty()) {
-                    ShowAppCopyToast(fallbackNotice);
-                }
-            } else if (payload->task == ocr::VisionOcrTask::TableMarkdown) {
-                ShowAppCopyToast(!fallbackNotice.empty()
-                    ? fallbackNotice
-                    : (zh ? L"\u8868\u683C\u5DF2\u590D\u5236" : L"Table copied"));
-            } else if (payload->task == ocr::VisionOcrTask::LatexFormula) {
-                Screenshot::CopyTextToClipboard(hwnd, fallbackContent);
-                ShowAppCopyToast(zh ? L"LaTeX \u5DF2\u590D\u5236" : L"LaTeX copied");
-            }
-        } else if (payload->result.needsConfigGuidance) {
-            const wchar_t* title = payload->task == ocr::VisionOcrTask::LatexFormula
-                ? (zh ? L"LaTeX \u8BC6\u522B" : L"LaTeX Recognition")
-                : (zh ? L"\u8868\u683C\u8BC6\u522B" : L"Table Recognition");
-            std::wstring prompt = payload->result.error;
-            if (!prompt.empty()) prompt += L"\n\n";
-            prompt += zh ? L"\u662F\u5426\u73B0\u5728\u6253\u5F00\u8BBE\u7F6E\uFF1F" : L"Open Settings now?";
-            if (MessageBoxW(hwnd, prompt.c_str(), title, MB_YESNO | MB_ICONINFORMATION) == IDYES) {
-                ShowSettingsDialog(hwnd);
-            }
-        } else {
-            const wchar_t* title = payload->task == ocr::VisionOcrTask::LatexFormula
-                ? (zh ? L"LaTeX \u8BC6\u522B" : L"LaTeX Recognition")
-                : (zh ? L"\u8868\u683C\u8BC6\u522B" : L"Table Recognition");
-            const std::wstring msg = payload->result.error.empty()
-                ? (zh ? L"\u8BC6\u522B\u5931\u8D25\u3002" : L"Recognition failed.")
-                : payload->result.error;
-            MessageBoxW(hwnd, msg.c_str(), title, MB_OK | MB_ICONWARNING);
-        }
-        return 0;
-    }
-    case WM_APP_CLIPBOARD_PIN_FILE_LOADED: {
-        ScreenshotSession::Instance().HandleClipboardPinFileLoaded(wParam, lParam);
+    case WM_APP_PIN_FILE_LOADED: {
+        ScreenshotSession::Instance().HandlePinFileLoaded(lParam);
         return 0;
     }
     case WM_APP_OVERLAY_INPLACE_OCR_READY:
@@ -968,23 +907,19 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
     case WM_DESTROY: {
         UnregisterAppHotkeys(hwnd);
-        g_tableLatexWindows.clear();
         if (g_selectionTranslation) {
             g_selectionTranslation->Shutdown();
             g_selectionTranslation.reset();
         }
         ScreenshotSession::Instance().Shutdown();
-        ScreenshotTableLatexService::ConfigureVisionOcrPort(nullptr);
         // Shutdown drains the translation WM_APP payloads while this HWND is
         // still valid. Publish null immediately afterwards so a late worker
         // cannot target a destroyed composition-root window.
         SetAppMainHwnd(nullptr);
         MSG drainMsg = {};
         while (PeekMessageW(&drainMsg, hwnd, WM_APP_PIN_INPLACE_OCR_READY, WM_APP_OVERLAY_AUTOMOSAIC_READY, PM_REMOVE)) {
-            if (drainMsg.message == WM_APP_TABLE_LATEX_DONE) {
-                delete reinterpret_cast<ocr::VisionOcrCompletionPayload*>(drainMsg.lParam);
-            } else if (drainMsg.message == WM_APP_CLIPBOARD_PIN_FILE_LOADED) {
-                ScreenshotSession::Instance().HandleClipboardPinFileLoaded(drainMsg.wParam, drainMsg.lParam);
+            if (drainMsg.message == WM_APP_PIN_FILE_LOADED) {
+                ScreenshotSession::Instance().HandlePinFileLoaded(drainMsg.lParam);
             } else if (drainMsg.message == WM_APP_OVERLAY_INPLACE_OCR_READY ||
                        drainMsg.message == WM_APP_PIN_INPLACE_OCR_READY) {
                 ScreenshotSession::Instance().HandleInPlaceOcrReady(drainMsg.message, drainMsg.lParam);

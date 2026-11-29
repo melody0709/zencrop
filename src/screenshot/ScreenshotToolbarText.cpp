@@ -209,12 +209,8 @@ const wchar_t* ScreenshotToolbarDisplayTextLocal(
         return L"\x66f4\x591a\x5de5\x5177";
     case ScreenshotToolbarCommand::FunctionAreaAdjust:
         return L"\x8c03\x6574";
-    case ScreenshotToolbarCommand::OcrTable:
-        return L"\x8868\x683c\x8bc6\x522b";
     case ScreenshotToolbarCommand::QuickSave:
         return L"\x5feb\x901f\x4fdd\x5b58";
-    case ScreenshotToolbarCommand::LatexRecognition:
-        return L"LaTeX\x8bc6\x522b";
     case ScreenshotToolbarCommand::WinRoi:
         return L"\x7a97\x53e3\x8d34\x56fe";
     case ScreenshotToolbarCommand::Print:

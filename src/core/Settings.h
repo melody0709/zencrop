@@ -142,7 +142,7 @@ struct ScreenshotSettings {
     int postProcessBorderSize = 2;
     COLORREF postProcessBorderColor = RGB(255, 255, 255);
     std::wstring functionAreaAlwaysShow = L"LongShot,GifShot,CopyOcr,Translate,Pin,Save,Close,Copy";
-    std::wstring functionAreaMorePanel = L"OcrTable,QuickSave,LatexRecognition,WinRoi";
+    std::wstring functionAreaMorePanel = L"QuickSave,WinRoi";
     std::wstring functionAreaAlwaysHide = L"Print";
 
     // Hover magnifier color picker.

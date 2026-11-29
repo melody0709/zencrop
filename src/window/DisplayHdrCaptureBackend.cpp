@@ -367,15 +367,18 @@ bool BuildMonitorCaptureResources(
     return true;
 }
 
+using WgcClock = std::chrono::steady_clock;
+
 bool CaptureWgcFrameWithResources(
     const MonitorBlitPlan& plan,
-    DWORD timeoutMs,
+    WgcClock::time_point deadline,
     DWORD* destSurfaceTopDown,
     int destWidth,
     const winrt::com_ptr<ID3D11Device>& device,
     const winrt::com_ptr<ID3D11DeviceContext>& context,
     const winrt::Windows::Graphics::DirectX::Direct3D11::IDirect3DDevice& winrtDevice,
     const winrt::Windows::Graphics::Capture::GraphicsCaptureItem& item) {
+    if (WgcClock::now() >= deadline) return false;
     try {
         const auto itemSize = item.Size();
         if (itemSize.Width <= 0 || itemSize.Height <= 0) {
@@ -504,6 +507,7 @@ bool CaptureWgcFrameWithResources(
                         };
                         asyncState->context->CopySubresourceRegion(
                             staging.get(), 0, 0, 0, 0, frameTex.get(), 0, &box);
+                        asyncState->context->Flush();
                         asyncState->stagingTex = staging;
                         asyncState->format = frameDesc.Format;
                         asyncState->copyWidth = cw;
@@ -521,9 +525,9 @@ bool CaptureWgcFrameWithResources(
         bool gotFrame = false;
         {
             std::unique_lock<std::mutex> lock(asyncState->mtx);
-            gotFrame = asyncState->cv.wait_for(
+            gotFrame = asyncState->cv.wait_until(
                 lock,
-                std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 150u),
+                deadline,
                 [&]() { return asyncState->completed; });
         }
 
@@ -548,8 +552,14 @@ bool CaptureWgcFrameWithResources(
         }
 
         D3D11_MAPPED_SUBRESOURCE mapped = {};
-        if (FAILED(context->Map(asyncState->stagingTex.get(), 0, D3D11_MAP_READ, 0, &mapped)) ||
-            !mapped.pData) {
+        HRESULT mapResult = DXGI_ERROR_WAS_STILL_DRAWING;
+        while (WgcClock::now() < deadline) {
+            mapResult = context->Map(asyncState->stagingTex.get(), 0,
+                D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
+            if (mapResult != DXGI_ERROR_WAS_STILL_DRAWING) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        if (FAILED(mapResult) || !mapped.pData) {
             return false;
         }
 
@@ -611,6 +621,7 @@ bool TryCaptureWgcMonitorSubRect(
         return false;
     }
 
+    const auto deadline = WgcClock::now() + std::chrono::milliseconds(timeoutMs > 0 ? timeoutMs : 150u);
     ComApartmentGuard comGuard;
     try {
         if (!winrt::Windows::Graphics::Capture::GraphicsCaptureSession::IsSupported()) {
@@ -624,17 +635,18 @@ bool TryCaptureWgcMonitorSubRect(
 
         if (sessionCache && sessionCache->Acquire(plan.hMonitor, device, context, winrtDevice, item)) {
             if (CaptureWgcFrameWithResources(
-                    plan, timeoutMs, destSurfaceTopDown, destWidth, device, context, winrtDevice, item)) {
+                    plan, deadline, destSurfaceTopDown, destWidth, device, context, winrtDevice, item)) {
                 return true;
             }
             sessionCache->Evict(plan.hMonitor);
         }
 
-        if (!BuildMonitorCaptureResources(plan.hMonitor, device, context, winrtDevice, item)) {
+        if (WgcClock::now() >= deadline ||
+            !BuildMonitorCaptureResources(plan.hMonitor, device, context, winrtDevice, item)) {
             return false;
         }
         if (!CaptureWgcFrameWithResources(
-                plan, timeoutMs, destSurfaceTopDown, destWidth, device, context, winrtDevice, item)) {
+                plan, deadline, destSurfaceTopDown, destWidth, device, context, winrtDevice, item)) {
             return false;
         }
         if (sessionCache) {

@@ -3,8 +3,8 @@
 #include "PinnedImageWindow.h"
 #include "ScreenshotEditorWindow.h"
 #include "OverlayWindow.h"
-#include "ocr/IVisionOcrPort.h"
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -36,7 +36,7 @@ public:
     void CleanupInvalid();
     void Shutdown();
     bool PinFromClipboard();
-    void HandleClipboardPinFileLoaded(WPARAM wParam, LPARAM lParam);
+    void HandlePinFileLoaded(LPARAM lParam);
     int RestoreAllClickThroughPins();
     int ToggleAllPinsClickThrough();
     void CloseAllPins();
@@ -57,14 +57,10 @@ public:
         UINT completionMessage,
         RECT sourceRect,
         HBITMAP hBitmap,
+        uint64_t requestId,
         const std::wstring& route = L"current");
     void HandleInPlaceOcrReady(UINT completionMessage, LPARAM lParam);
 
-    void StartTableOrLatexOcr(
-        HWND owner,
-        RECT sourceRect,
-        HBITMAP hBitmap,
-        ocr::VisionOcrTask task);
     bool StartAutoRedactScan(
         HWND targetWindow,
         UINT completionMessage,
@@ -81,7 +77,7 @@ public:
     void HandleTranslationDone(uint64_t generation, translation::TranslationResult* result);
 
 private:
-    struct ClipboardPinWorkerState;
+    struct PinFileWorkerState;
     struct AutoRedactWorkerState;
 
     ScreenshotSession() = default;
@@ -90,7 +86,7 @@ private:
     std::unique_ptr<longshot::LongShotSession> m_longShot;
     std::vector<std::shared_ptr<ScreenshotEditorWindow>> m_editors;
     std::vector<std::shared_ptr<PinnedImageWindow>> m_pins;
-    std::shared_ptr<ClipboardPinWorkerState> m_clipboardPinState;
+    std::shared_ptr<PinFileWorkerState> m_pinFileState;
     std::shared_ptr<AutoRedactWorkerState> m_autoRedactState;
     std::unique_ptr<translation::TranslationCoordinator> m_translation;
     std::vector<std::weak_ptr<PinnedImageWindow>> m_hiddenPinsForCapture;
@@ -116,6 +112,11 @@ private:
         RECT sourceRect,
         std::unique_ptr<PinnedAnnotationSessionPayload> payload);
     void OnLongShotEditRequested(HBITMAP hBitmap, RECT sourceRect);
+    void QueuePinFiles(
+        std::vector<std::wstring> paths,
+        RECT anchor,
+        std::optional<std::weak_ptr<PinnedImageWindow>> replacement,
+        uint64_t generation);
     PinnedImageCallbacks MakePinCallbacks();
     PinnedImageOptions MakePinOptions() const;
 };

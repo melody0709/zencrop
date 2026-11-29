@@ -1756,6 +1756,7 @@ bool OverlayWindow::HandleScreenshotLButtonUp(HWND hwnd) {
     if (ScreenshotEditorIsHoldingRefresh(m_editorState)) {
     ScreenshotEditorSetHoldingRefresh(m_editorState, false);
         KillTimer(hwnd, ScreenshotRefreshTimerId);
+        ScheduleQrDetection();
         ReleaseCapture();
         SetCapture(hwnd);
         return true;

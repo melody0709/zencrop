@@ -22,8 +22,6 @@ enum class ScreenshotToolbarCommand {
     LongShot,
     GifShot,
     Translate,
-    OcrTable,
-    LatexRecognition,
     WinRoi,
     Print,
     ToolGeometry,

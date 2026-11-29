@@ -48,7 +48,7 @@ ZenCrop 从零开始重构，完全独立运行，不依赖 PowerToys，不仅�
 - **浏览器网页智能选框（配套扩展）**: 支持对 Chrome / Edge 网页中按钮、段落、图片、卡片及跨域/iframe 元素的毫米级 DOM 自动吸附与滚轮层级导航。
   - **安装与启用**: MSI 安装器自动注册桥接；便携版或开发版先在 ZenCrop **设置 ➔ 常规** 点击 **“一键注册”**，无需管理员权限或 PowerShell。然后打开 `chrome://extensions` 或 `edge://extensions` ➔ 开启“开发者模式” ➔ 点击“加载已解压的扩展程序”，选择 `extensions/browser-companion/`（可通过 **“打开扩展目录”** 定位）。扩展已加载时注册、或移动程序目录后重新注册，须重新加载扩展或点击扩展图标重连。
   - **优雅降级与 0 负担保证**: 若未安装扩展，截取浏览器时会自动吸附整个浏览器窗口，用户亦可随意拖拽框选任意区域；由于彻底剥离了 Chromium 无障碍注入，**待机 0% 额外负担，绝不拖慢浏览器**。
-- **截图标注**: 完整的截图编辑器，支持可配置工具栏（始终显示 / 更多工具 / 始终隐藏，拖拽排序）、丰富标注工具（矩形、椭圆、直线、箭头、画笔、荧光笔、马赛克/模糊、智能**自动脱敏**（隐私正则 + 视觉头像/气泡识别）、**测量标尺**、**对话气泡**、带描边/背景的文字、序号、放大镜、橡皮擦、水印，可选同步工具颜色与十字/三等分辅助线）、调色板（含自定义取色器）、后处理效果（圆角、阴影、边框）以及快捷操作（复制、保存、置顶、**表格识别 OcrTable**、**LaTeX 公式识别**、**原位 OCR 划词选字**）。内置支持 **`BottomLeft → TopLeft → BottomRight → TopRight`** 四角自动让位的双语快捷键提示面板、`Ctrl+Z/Y` 撤销重做、`R` 复现上次选区、双击尺寸标签编辑精确 `X/Y/W/H`、后台**二维码自动检测**、双击/延时/聚焦窗口/当前全屏直截选项、可选截图时隐藏贴图（`excludePinsDuringCapture`），并在 HDR 显示器上支持 **Active HDR（WGC + Tonemap）** 自动采集与多屏混拼。支持 PNG/JPEG/BMP 输出、自动复制、快速保存目录和文件名模板。
+- **截图标注**: 完整的截图编辑器，支持可配置工具栏（始终显示 / 更多工具 / 始终隐藏，拖拽排序）、丰富标注工具（矩形、椭圆、直线、箭头、画笔、荧光笔、马赛克/模糊、智能**自动脱敏**（隐私正则 + 视觉头像/气泡识别）、**测量标尺**、**对话气泡**、带描边/背景的文字、序号、放大镜、橡皮擦、水印，可选同步工具颜色与十字/三等分辅助线）、调色板（含自定义取色器）、后处理效果（圆角、阴影、边框）以及快捷操作（复制、保存、置顶、**原位 OCR 划词选字**）。内置支持 **`BottomLeft → TopLeft → BottomRight → TopRight`** 四角自动让位的双语快捷键提示面板、`Ctrl+Z/Y` 撤销重做、`R` 复现上次选区、双击尺寸标签编辑精确 `X/Y/W/H`、后台**二维码自动检测**、双击/延时/聚焦窗口/当前全屏直截选项、可选截图时隐藏贴图（`excludePinsDuringCapture`），并在 HDR 显示器上支持 **Active HDR（WGC + Tonemap）** 自动采集与多屏混拼。支持 PNG/JPEG/BMP 输出、自动复制、快速保存目录和文件名模板。
 - **截图贴图工作台**: 基于 `HTCLIENT` 交互的桌面贴图工作台，支持围绕指针锚点缩放（`10%–500%`，滚轮 / `Ctrl+滚轮`）、`Shift+滚轮` 透明度调节（`10%–100%`）、90° 旋转与水平/垂直翻转、`56×56 DIP` 缩略图模式、所属显示器顶部工作区 5px 贴边收起与悬停展开（支持多屏与负坐标屏）、锁定窗口、鼠标点击穿透及托盘/热键逃生恢复、直接贴入剪贴板图片/文字卡片与拖放文件（含后台异步 WebP/AVIF 解码，以及兼容 AltSnap 等外部窗口管理器的分层表面自愈与 GDI 防黑屏回退），并支持**原位 OCR 选字**以及通过外置悬浮工具条延续编辑截图矢量标注。
 - **长截图**: 对网页、文档、聊天记录等可滚动窗口自动滚动截取。支持纵向和横向拼接、手动滚动模式、实时累计预览、导出和复制。
 - **OCR 与文档解析**: 四种 OCR 引擎——Windows OCR（内置 WinRT）、**PP-OCRv6 Local**（ONNX Runtime CPU，小/中模型）、**PaddleOCR-VL 1.6 Local**（llama.cpp VLM，适用复杂版面、公式、表格、图表）、PaddleOCR Cloud（官方 API）。双 OCR 快捷键可分别绑定不同引擎。内置 PP-DocLayout 版面检测、表格/公式/图表/印章识别、页眉页脚/脚注控制、应用内模型下载管理器（HuggingFace/ModelScope，断点续传、SHA-256 校验）、本地 VLM 空闲自动释放、可选 Recursive XY-Cut 多栏物理排序以及结果置顶浮动窗口。
@@ -197,11 +197,8 @@ zencrop/
 │   ├── ocr/                  # OCR 模块
 │   │   ├── OcrUtils.h/cpp            # OCR 工具函数
 │   │   ├── OcrTextGeometry.h/cpp     # 词/行文本几何坐标与命中测试
-│   │   ├── IVisionOcrPort.h          # L2 表格/LaTeX 视觉识别抽象端口
 │   │   ├── AutoRedactDetector.h/cpp  # PII 正则与视觉头像/气泡智能脱敏
 │   │   ├── QrCodeDetector.h/cpp      # 后台 OpenCV 二维码检测
-│   │   ├── ScreenshotTableLatexService.h/cpp # 表格行列聚类与 LaTeX 服务
-│   │   ├── TableLatexPreviewWindow.h/cpp     # KaTeX / 表格预览与复制窗口
 │   │   ├── engine/                   # OCR 引擎实现
 │   │   │   ├── OcrEngine.h/cpp           # OCR 引擎工厂与接口
 │   │   │   ├── OcrEngine_Local.h/cpp     # Windows OCR 引擎 (WinRT)
@@ -227,7 +224,6 @@ zencrop/
 │   ├── translation/          # 划词翻译与 LLM / MT 适配器
 │   │   ├── TranslationCoordinator.h/cpp  # 翻译流程协调器
 │   │   ├── TranslationEngineFactory.h/cpp # 服务商/引擎工厂
-│   │   ├── VisionOcrPortAdapter.h/cpp    # 面向 IVisionOcrPort 的多模态视觉适配器
 │   │   └── TranslationSettingsPage.h/cpp # 翻译、服务商与提示词设置页
 │   ├── net/                  # 网络模块
 │   │   ├── Network.h/cpp             # WinHTTP 封装

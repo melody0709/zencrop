@@ -37,9 +37,9 @@ ZenCrop uses a strictly layered C++23 architecture structured into 7 static libr
 - **L4 UI**: `zencrop_ui` (`src/ocr/ui/`) - Dashboard, history, settings, and progress UI dialogs.
 - **L3 Domain**:
   - `zencrop_shot` (`src/screenshot/`) - Screenshot session, overlay (`OverlayWindow`), shortcut hints (`ScreenshotShortcutHints`), pinned image workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), extracted `AnnotationEditController`, in-place OCR (`InPlaceOcrOverlay`), annotations, and longshot stitching.
-  - `zencrop_translate` (`src/translation/`) - Translation coordinator, engine factories, prompt composers, vision OCR port adapter (`VisionOcrPortAdapter`), and result windows.
+  - `zencrop_translate` (`src/translation/`) - Translation coordinator, engine factories, prompt composers, and result windows.
   - `src/selection/` - Selection text acquirers, clipboard transaction handling.
-- **L2 OCR**: `zencrop_ocr` (`src/ocr/`, `src/ocr/engine/`, `src/ocr/layout/`, `src/ocr/batch/`, `src/ocr/document/`, `src/ocr/model_download/`) - OCR engine factory, PaddleOCR adapters, layout analysis, batch document materializers, text geometry (`OcrTextGeometry`), vision port (`IVisionOcrPort`), table/LaTeX service & preview (`ScreenshotTableLatexService`, `TableLatexPreviewWindow`), QR detector (`QrCodeDetector`), and smart PII/visual redaction (`AutoRedactDetector`).
+- **L2 OCR**: `zencrop_ocr` (`src/ocr/`, `src/ocr/engine/`, `src/ocr/layout/`, `src/ocr/batch/`, `src/ocr/document/`, `src/ocr/model_download/`) - OCR engine factory, PaddleOCR adapters, layout analysis, batch document materializers, text geometry (`OcrTextGeometry`), QR detector (`QrCodeDetector`), and smart PII/visual redaction (`AutoRedactDetector`).
 - **L1 Platform**: `zencrop_platform` (`src/window/`, `src/detect/`, `src/net/`) - Window modes (Reparent, Thumbnail, Viewport, AlwaysOnTop), capture privacy & HDR WGC/Tonemap multi-monitor capture (`WindowCapturePrivacy`, `DisplayHdrCaptureBackend`), accessibility/browser DOM detector (`SmartDetector`, `BrowserDomDetector`), WinHTTP/WebSocket client, and mini HTTP server.
 - **L0 Core & Media**:
   - `zencrop_image` (`src/image/`) - Bitmap codec, WIC encoders/decoders, image scaling.

@@ -13,7 +13,7 @@ static void Expect(bool c, const char* n) {
 int main() {
     size_t count = 0;
     const auto* table = ScreenshotFunctionActionsTable(count);
-    Expect(table != nullptr && count == 13, "catalog size");
+    Expect(table != nullptr && count == 11, "catalog size");
 
     Expect(ScreenshotToolbarIconForCommand(ScreenshotToolbarCommand::ToolGeometry) == 0xe60c, "icon geo");
     Expect(ScreenshotToolbarIconForCommand(ScreenshotToolbarCommand::Copy) == 0xe607, "icon copy");
@@ -71,6 +71,14 @@ int main() {
         custom[0].visibility == ScreenshotFunctionVisibility::AlwaysShow;
     Expect(pinFirst, "pin first always");
     Expect(custom.size() == count, "custom still full catalog");
+
+    const auto legacyRows = ScreenshotBuildFunctionRows(
+        L"LatexRecognition,Pin", L"OcrTable,WinRoi,QuickSave", L"Print");
+    const auto legacyMore = ScreenshotJoinFunctionIds(legacyRows, ScreenshotFunctionVisibility::MoreTools);
+    Expect(legacyRows.size() == count && legacyMore.starts_with(L"WinRoi,QuickSave") &&
+        legacyMore.find(L"OcrTable") == std::wstring::npos &&
+        ScreenshotFunctionMetaForId(L"LatexRecognition") == nullptr,
+        "retired OCR actions are dropped and surviving order is preserved");
 
     auto joined = ScreenshotJoinFunctionIds(rows, ScreenshotFunctionVisibility::AlwaysHide);
     Expect(joined.find(L"Print") != std::wstring::npos, "join hide print");

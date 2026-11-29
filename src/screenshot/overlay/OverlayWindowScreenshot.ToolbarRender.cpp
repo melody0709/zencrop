@@ -2488,7 +2488,8 @@ void CompositePremulSourceOverPixelLocal(DWORD& dst, DWORD src) {
 ScreenshotHintStage ResolveScreenshotHintStageLocal(
     const ScreenshotEditorState& editorState,
     OverlayState overlayState,
-    bool isEditingText) {
+    bool isEditingText,
+    bool inPlaceOcr) {
     if (!ScreenshotEditorIsScreenshotMode(editorState) || isEditingText) {
         return ScreenshotHintStage::Hidden;
     }
@@ -2498,6 +2499,7 @@ ScreenshotHintStage ResolveScreenshotHintStageLocal(
     case OverlayState::DragCreate:
         return ScreenshotHintStage::DragCreate;
     case OverlayState::Adjust:
+        if (inPlaceOcr) return ScreenshotHintStage::InPlaceOcr;
         return ScreenshotEditorHasDrawingTool(editorState)
             ? ScreenshotHintStage::AdjustTool
             : ScreenshotHintStage::Adjust;
@@ -2520,7 +2522,8 @@ HMONITOR ResolveScreenshotHintMonitorLocal(
         }
         return MonitorFromPoint(cursorScreen, MONITOR_DEFAULTTONEAREST);
     }
-    if (stage == ScreenshotHintStage::Adjust || stage == ScreenshotHintStage::AdjustTool) {
+    if (stage == ScreenshotHintStage::Adjust || stage == ScreenshotHintStage::AdjustTool ||
+        stage == ScreenshotHintStage::InPlaceOcr) {
         const RECT cropRect = ScreenshotEditorCropRect(editorState);
         return MonitorFromRect(&cropRect, MONITOR_DEFAULTTONEAREST);
     }
@@ -2590,9 +2593,10 @@ ScreenshotHintContext BuildScreenshotHintContextFromHostLocal(
     bool browserWindowFallback,
     int screenshotDoubleClickAction,
     bool hasLastSelectionRect,
-    bool isEditingText) {
+    bool isEditingText,
+    bool inPlaceOcr) {
     ScreenshotHintContext ctx;
-    ctx.stage = ResolveScreenshotHintStageLocal(editorState, state, isEditingText);
+    ctx.stage = ResolveScreenshotHintStageLocal(editorState, state, isEditingText, inPlaceOcr);
     if (ctx.stage == ScreenshotHintStage::Hidden) {
         return ctx;
     }
@@ -2623,7 +2627,7 @@ ScreenshotHintContext BuildScreenshotHintContextFromHostLocal(
 bool OverlayWindow::EvaluateScreenshotHintHoverState(
     POINT cursorScreen, HMONITOR& outMonitor, bool& outObscured) const {
     const ScreenshotHintStage stage = ResolveScreenshotHintStageLocal(
-        m_editorState, m_state, IsEditingScreenshotText());
+        m_editorState, m_state, IsEditingScreenshotText(), m_inPlaceOcr.IsActive());
     if (stage == ScreenshotHintStage::Hidden) {
         outMonitor = nullptr;
         outObscured = true;
@@ -2730,7 +2734,8 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         m_browserWindowFallback,
         m_screenshotDoubleClickAction,
         m_hasLastSelectionRect,
-        IsEditingScreenshotText());
+        IsEditingScreenshotText(),
+        m_inPlaceOcr.IsActive());
     if (ctx.stage == ScreenshotHintStage::Hidden) {
         clearCachedGeometry(nullptr);
         return;

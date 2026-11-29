@@ -236,11 +236,8 @@ target_link_libraries(zencrop_platform PUBLIC
 add_library(zencrop_ocr STATIC
     src/ocr/OcrUtils.h src/ocr/OcrUtils.cpp
     src/ocr/OcrTextGeometry.h src/ocr/OcrTextGeometry.cpp
-    src/ocr/IVisionOcrPort.h
     src/ocr/QrCodeDetector.h src/ocr/QrCodeDetector.cpp
     src/ocr/AutoRedactDetector.h src/ocr/AutoRedactDetector.cpp
-    src/ocr/ScreenshotTableLatexService.h src/ocr/ScreenshotTableLatexService.cpp
-    src/ocr/TableLatexPreviewWindow.h src/ocr/TableLatexPreviewWindow.cpp
     src/ocr/BitmapUtils.h src/ocr/BitmapUtils.cpp
     src/ocr/OcrTableUtils.h src/ocr/OcrTableUtils.cpp
     src/ocr/LocalRaster.h src/ocr/LocalRaster.cpp
@@ -419,7 +416,6 @@ add_library(zencrop_translate STATIC
     src/translation/MachineTranslationEngine.h src/translation/MachineTranslationEngine.cpp
     src/translation/TranslationEngineFactory.h src/translation/TranslationEngineFactory.cpp
     src/translation/TranslationReasoningWire.h
-    src/translation/VisionOcrPortAdapter.h src/translation/VisionOcrPortAdapter.cpp
     src/translation/TranslationSettingsPage.h src/translation/TranslationSettingsPage.cpp
     src/translation/TranslationProviderSettingsPage.h src/translation/TranslationProviderSettingsPage.cpp
     src/translation/TranslationPromptSettingsPage.h src/translation/TranslationPromptSettingsPage.cpp

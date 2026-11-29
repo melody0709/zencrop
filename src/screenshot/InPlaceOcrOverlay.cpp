@@ -144,6 +144,12 @@ void InPlaceOcrOverlay::SetCallbacks(
     m_onClosed = std::move(onClosed);
 }
 
+bool InPlaceOcrOverlay::AcceptResult(uint64_t requestId) {
+    if (!m_requestPending || requestId != m_requestId) return false;
+    m_requestPending = false;
+    return true;
+}
+
 void InPlaceOcrOverlay::Activate(HWND ownerWindow, const RECT& anchorScreenRect, OcrOutput output) {
     Deactivate(false);
     m_ownerWindow = ownerWindow;
@@ -166,6 +172,7 @@ void InPlaceOcrOverlay::Activate(HWND ownerWindow, const RECT& anchorScreenRect,
 }
 
 void InPlaceOcrOverlay::Deactivate(bool notifyClosed) {
+    m_requestPending = false;
     const bool wasActive = m_active;
     m_active = false;
     m_model.Reset();

@@ -1033,6 +1033,9 @@ void OverlayWindow::ClampCropRect() {
         crop.bottom = cy + MinCropSize / 2;
     }
     ScreenshotEditorSyncCropRect(m_editorState, crop.left, crop.top, crop.right, crop.bottom);
+    if ((m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending()) && !EqualRect(&crop, &m_inPlaceOcrCrop)) {
+        m_inPlaceOcr.Deactivate(false);
+    }
 }
 
 // S-B-30: SyncScreenshotAspectRatioFromCropRect deleted; pure ScreenshotEditorSyncAspectRatioFromCropRect.
@@ -1959,9 +1962,11 @@ LRESULT CALLBACK OverlayWindow::WndProc(HWND hwnd, UINT msg, WPARAM wParam, LPAR
     return DefWindowProcW(hwnd, msg, wParam, lParam);
 }
 
-bool OverlayWindow::DeliverInPlaceOcrResult(uint64_t /*progressId*/, OcrOutput out) {
+bool OverlayWindow::DeliverInPlaceOcrResult(uint64_t requestId, OcrOutput out) {
+    const RECT crop = ScreenshotEditorCropRect(m_editorState);
     if (!m_window || !IsWindow(m_window) || m_state != OverlayState::Adjust ||
-        !ScreenshotEditorIsScreenshotMode(m_editorState)) {
+        !ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !m_inPlaceOcr.AcceptResult(requestId) || !EqualRect(&crop, &m_inPlaceOcrCrop)) {
         return false;
     }
     if (!out.success || (out.textLines.empty() && out.text.empty())) {
@@ -1991,26 +1996,30 @@ bool OverlayWindow::DeliverInPlaceOcrResult(uint64_t /*progressId*/, OcrOutput o
             }
         },
         [this]() { UpdateOverlay(); });
-    m_inPlaceOcr.Activate(m_window, ScreenshotEditorCropRect(m_editorState), std::move(out));
+    m_inPlaceOcr.Activate(m_window, crop, std::move(out));
     UpdateCursorForPoint(POINT{ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
     return true;
 }
 
 void OverlayWindow::DeliverAutoRedactResult(uint64_t generation, AutoRedactOverlayResult payload) {
+    const RECT crop = ScreenshotEditorCropRect(m_editorState);
     if (!m_window || !IsWindow(m_window) ||
         m_state != OverlayState::Adjust ||
         !ScreenshotEditorIsScreenshotMode(m_editorState) ||
-        generation != m_autoRedactGen) {
+        generation != m_autoRedactGen || !EqualRect(&crop, &payload.sourceRect)) {
         return;
     }
     const bool zh = S::IsChinese();
+    const wchar_t* textScanFailed = zh
+        ? L"本地文字扫描未完成"
+        : L"Local text scan incomplete";
     if (payload.candidates.empty()) {
-        ShowToast(zh ? L"\u672A\u68C0\u6D4B\u5230\u53EF\u8131\u654F\u533A\u57DF" : L"No sensitive regions detected");
+        ShowToast(!payload.textScanCompleted ? textScanFailed
+            : (zh ? L"\u672A\u68C0\u6D4B\u5230\u53EF\u8131\u654F\u533A\u57DF" : L"No sensitive regions detected"));
         UpdateOverlay();
         return;
     }
 
-    const RECT crop = ScreenshotEditorCropRect(m_editorState);
     const int penWidth = ScreenshotEditorToolStyleOf(m_editorState).mosaicPenWidth;
     const int mosaicMode = (std::min)((std::max)(payload.mosaicMode, 0), 1);
     size_t created = 0;
@@ -2044,7 +2053,9 @@ void OverlayWindow::DeliverAutoRedactResult(uint64_t generation, AutoRedactOverl
     ScreenshotEditorSetHistoryAvailability(
         m_editorState, m_annotationHistory.canUndo(), m_annotationHistory.canRedo());
 
-    if (created > 0) {
+    if (!payload.textScanCompleted) {
+        ShowToast(textScanFailed);
+    } else if (created > 0) {
         ShowToast(zh
             ? std::format(L"\u5DF2\u81EA\u52A8\u8131\u654F {} \u5904\u533A\u57DF", created)
             : std::format(L"Auto-redacted {} region(s)", created));
@@ -2832,7 +2843,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
         if (wParam == VK_ESCAPE) {
-            if (m_state == OverlayState::Adjust && m_inPlaceOcr.IsActive()) {
+            if (m_state == OverlayState::Adjust && (m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending())) {
                 m_inPlaceOcr.Deactivate(true);
                 return 0;
             }
@@ -3312,10 +3323,11 @@ InPlaceOcrDisplayTransform OverlayWindow::BuildOverlayInPlaceOcrTransform() cons
 
 void OverlayWindow::StartOverlayInPlaceOcr() {
     if (!m_window || !IsWindow(m_window) || m_state != OverlayState::Adjust ||
+        ScreenshotEditorIsHoldingRefresh(m_editorState) ||
         !ScreenshotEditorIsScreenshotMode(m_editorState)) {
         return;
     }
-    if (m_inPlaceOcr.IsActive()) {
+    if (m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending()) {
         m_inPlaceOcr.Deactivate(true);
         return;
     }
@@ -3326,7 +3338,10 @@ void OverlayWindow::StartOverlayInPlaceOcr() {
     ScreenshotEditorCloseAllToolbarPanels(m_editorState);
 
     zencrop::ScopedHBITMAP crop(CreateScreenshotResultBitmap(rect, nullptr));
-    if (!crop || !m_onInPlaceOcrRequest || !m_onInPlaceOcrRequest(m_window, rect, crop.get())) {
+    m_inPlaceOcrCrop = rect;
+    if (!crop || !m_onInPlaceOcrRequest ||
+        !m_onInPlaceOcrRequest(m_window, rect, crop.get(), m_inPlaceOcr.BeginRequest())) {
+        m_inPlaceOcr.Deactivate(false);
         ShowToast(S::IsChinese() ? L"OCR \u5f15\u64ce\u4e0d\u53ef\u7528" : L"OCR engine unavailable");
         UpdateOverlay();
         return;
@@ -3353,7 +3368,7 @@ void OverlayWindow::CancelQrDetection() {
 
 void OverlayWindow::ScheduleQrDetection() {
     if (!m_window || !IsWindow(m_window) ||
-        m_state != OverlayState::Adjust ||
+        m_state != OverlayState::Adjust || ScreenshotEditorIsHoldingRefresh(m_editorState) ||
         !ScreenshotEditorIsScreenshotMode(m_editorState)) {
         return;
     }
@@ -3437,7 +3452,7 @@ void OverlayWindow::StartQrDetectionNow() {
 
 void OverlayWindow::StartAutoRedactScan() {
     if (!m_window || !IsWindow(m_window) ||
-        m_state != OverlayState::Adjust ||
+        m_state != OverlayState::Adjust || ScreenshotEditorIsHoldingRefresh(m_editorState) ||
         !ScreenshotEditorIsScreenshotMode(m_editorState)) {
         return;
     }

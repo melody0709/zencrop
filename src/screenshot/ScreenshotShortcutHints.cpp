@@ -127,6 +127,12 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
         }
         return rows;
 
+    case ScreenshotHintStage::InPlaceOcr:
+        rows.push_back({ S::IsChinese() ? L"全选文字" : L"Select all text", { L"Ctrl", L"A" } });
+        rows.push_back({ S::IsChinese() ? L"复制文字" : L"Copy text", { L"Ctrl", L"C" } });
+        rows.push_back({ S::IsChinese() ? L"退出取字" : L"Exit text selection", { L"Esc" } });
+        return rows;
+
     case ScreenshotHintStage::AdjustTool:
         if (context.drawingBrokenLinePath) {
             rows.push_back({ S::IsChinese() ? L"完成折线" : L"Finish polyline", { L"Enter", ChipRightClick() } });

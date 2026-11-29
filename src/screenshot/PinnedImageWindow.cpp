@@ -10,81 +10,17 @@
 #include "Utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
-#include <condition_variable>
 #include <cstring>
 #include <format>
 #include <gdiplus.h>
 #include <imm.h>
 #include <limits>
 #include <memory>
-#include <mutex>
-#include <optional>
 #include <shellapi.h>
-#include <thread>
 #include <utility>
 #include <windowsx.h>
-
-struct PinFileLoadState {
-    std::mutex mtx;
-    std::condition_variable cv;
-    bool exitRequested = false;
-    bool hasPending = false;
-    uint64_t pendingGen = 0;
-    std::wstring pendingPath;
-    HWND notifyHwnd = nullptr;
-    std::optional<std::pair<uint64_t, PinnedRasterData>> readyResult;
-    std::jthread worker;
-
-    void EnsureWorkerRunning(const std::shared_ptr<PinFileLoadState>& self) {
-        if (worker.joinable()) return;
-        worker = std::jthread([self](std::stop_token) {
-            for (;;) {
-                std::wstring path;
-                uint64_t gen = 0;
-                HWND hwnd = nullptr;
-                {
-                    std::unique_lock<std::mutex> lock(self->mtx);
-                    self->cv.wait(lock, [&]() {
-                        return self->exitRequested || self->hasPending;
-                    });
-                    if (self->exitRequested) return;
-                    path = std::move(self->pendingPath);
-                    gen = self->pendingGen;
-                    hwnd = self->notifyHwnd;
-                    self->hasPending = false;
-                }
-                PinnedRasterData decoded = DecodeImageFileToPixels(path);
-                bool shouldPost = false;
-                {
-                    std::lock_guard<std::mutex> lock(self->mtx);
-                    if (self->exitRequested) return;
-                    if (gen == self->pendingGen) {
-                        self->readyResult.emplace(gen, std::move(decoded));
-                        shouldPost = true;
-                    }
-                }
-                if (shouldPost && hwnd && IsWindow(hwnd)) {
-                    PostMessage(hwnd, WM_APP_PIN_FILE_LOADED, static_cast<WPARAM>(gen), 0);
-                }
-            }
-        });
-    }
-
-    void Shutdown() {
-        {
-            std::lock_guard<std::mutex> lock(mtx);
-            exitRequested = true;
-            hasPending = false;
-            pendingPath.clear();
-            readyResult.reset();
-        }
-        cv.notify_all();
-        if (worker.joinable()) {
-            worker.join();
-        }
-    }
-};
 
 struct PinPersistentSurface {
     zencrop::ScopedDC memDc;
@@ -318,10 +254,6 @@ PinnedImageWindow::PinnedImageWindow(
 }
 
 PinnedImageWindow::~PinnedImageWindow() {
-    m_loadGeneration.fetch_add(1, std::memory_order_relaxed);
-    if (m_fileLoadState) {
-        m_fileLoadState->Shutdown();
-    }
     m_annotationEditActive = false;
     m_annotationToolbar.reset();
     m_annotationCtrl.reset();
@@ -459,6 +391,7 @@ void PinnedImageWindow::InitAnnotationController(
     if (m_imageWidth <= 0 || m_imageHeight <= 0 || m_rawBasePixels.empty()) {
         return;
     }
+    m_annotationToolbar.reset();
     m_annotationCtrl = std::make_unique<AnnotationEditController>();
     AnnotationEditHostCallbacks cb;
     cb.getHostHwnd = [this]() { return m_window; };
@@ -973,6 +906,7 @@ void PinnedImageWindow::SetClickThrough(bool enabled) {
     if (enabled && m_annotationEditActive) {
         SetAnnotationEditMode(false);
     }
+    if (enabled) ClearInPlaceOcr();
     m_state.clickThrough = enabled;
     LONG_PTR exStyle = GetWindowLongPtrW(m_window, GWL_EXSTYLE);
     if (enabled) {
@@ -1005,26 +939,37 @@ void PinnedImageWindow::ApplyOptions(const PinnedImageOptions& options) {
 }
 
 void PinnedImageWindow::ReplaceImageFromFileAsync(const std::wstring& path) {
-    if (!IsValid() || m_state.locked || !IsSupportedPinImageFileExtension(path)) return;
-    const uint64_t gen = m_loadGeneration.fetch_add(1, std::memory_order_relaxed) + 1;
-    if (!m_fileLoadState) {
-        m_fileLoadState = std::make_shared<PinFileLoadState>();
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_fileLoadState->mtx);
-        m_fileLoadState->exitRequested = false;
-        m_fileLoadState->pendingGen = gen;
-        m_fileLoadState->pendingPath = path;
-        m_fileLoadState->notifyHwnd = m_window;
-        m_fileLoadState->hasPending = true;
-        m_fileLoadState->readyResult.reset();
-        m_fileLoadState->EnsureWorkerRunning(m_fileLoadState);
-    }
-    m_fileLoadState->cv.notify_one();
+    if (!IsValid() || m_state.locked || !IsSupportedPinImageFileExtension(path) ||
+        !m_callbacks.onReplaceImage) return;
+    m_callbacks.onReplaceImage(m_window, ++m_loadGeneration, path);
 }
 
-void PinnedImageWindow::DeliverInPlaceOcrResult(OcrOutput out) {
-    if (!IsValid()) return;
+void PinnedImageWindow::DeliverFileReplacement(uint64_t generation, PinnedRasterData raster) {
+    if (!IsValid() || m_state.locked || generation != m_loadGeneration) return;
+    if (raster.width <= 0 || raster.height <= 0 || raster.pixelsTopDown.empty()) {
+        if (m_callbacks.onShowToast && !raster.error.empty()) {
+            m_callbacks.onShowToast(raster.error);
+        }
+        return;
+    }
+
+    ClearInPlaceOcr();
+    SetAnnotationEditMode(false);
+    PinResetTransform(m_state);
+    m_state.thumbnailMode = false;
+    m_state.collapsedToEdge = false;
+    m_state.edgeExpanded = false;
+    m_state.zoom = 1.0;
+    SetPixelsInternal(std::move(raster.pixelsTopDown), raster.width, raster.height, true);
+    InitAnnotationController(nullptr);
+    const UINT dpi = (std::max)(96u, GetDpiForWindow(m_window));
+    const SIZE sz = PinComputeWindowSizeForZoom(m_state, m_state.zoom, PinFrameMarginPx(m_state, dpi));
+    SetWindowPos(m_window, nullptr, 0, 0, sz.cx, sz.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    UpdateLayeredSurface();
+}
+
+void PinnedImageWindow::DeliverInPlaceOcrResult(uint64_t requestId, OcrOutput out) {
+    if (!IsValid() || !m_inPlaceOcr.AcceptResult(requestId)) return;
     if (!out.success || (out.textLines.empty() && out.text.empty())) {
         if (m_callbacks.onShowToast) {
             m_callbacks.onShowToast(!out.error.empty()
@@ -1068,9 +1013,7 @@ RECT PinnedImageWindow::MonitorWorkRectForWindow() const {
 }
 
 void PinnedImageWindow::ClearInPlaceOcr() {
-    if (m_inPlaceOcr.IsActive()) {
-        m_inPlaceOcr.Deactivate(false);
-    }
+    m_inPlaceOcr.Deactivate(false);
 }
 
 void PinnedImageWindow::CopyTransformedImage() {
@@ -1101,7 +1044,7 @@ void PinnedImageWindow::StartInPlaceOcr() {
     if (m_annotationEditActive) {
         SetAnnotationEditMode(false);
     }
-    if (m_inPlaceOcr.IsActive()) {
+    if (m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending()) {
         ClearInPlaceOcr();
         UpdateLayeredSurface();
         return;
@@ -1111,7 +1054,10 @@ void PinnedImageWindow::StartInPlaceOcr() {
     if (!hBmp) return;
     RECT wndRc = {};
     GetWindowRect(m_window, &wndRc);
-    if (!m_callbacks.onRequestInPlaceOcr(m_window, WM_APP_PIN_INPLACE_OCR_READY, wndRc, hBmp.get()) && m_callbacks.onShowToast) {
+    if (m_callbacks.onRequestInPlaceOcr(m_window, WM_APP_PIN_INPLACE_OCR_READY, wndRc, hBmp.get(),
+            m_inPlaceOcr.BeginRequest())) return;
+    ClearInPlaceOcr();
+    if (m_callbacks.onShowToast) {
         m_callbacks.onShowToast(S::IsChinese() ? L"OCR \u5F15\u64CE\u4E0D\u53EF\u7528" : L"OCR engine unavailable");
     }
 }
@@ -1831,7 +1777,7 @@ LRESULT PinnedImageWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LP
         const bool ctrl = (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool alt = (GetKeyState(VK_MENU) & 0x8000) != 0;
-        if (m_inPlaceOcr.IsActive()) {
+        if (m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending()) {
             if (wParam == VK_ESCAPE) {
                 ClearInPlaceOcr();
                 UpdateLayeredSurface();
@@ -1883,48 +1829,8 @@ LRESULT PinnedImageWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LP
         return 0;
     }
 
-    case WM_APP_PIN_FILE_LOADED: {
-        std::optional<PinnedRasterData> loaded;
-        const uint64_t gen = static_cast<uint64_t>(wParam);
-        if (m_fileLoadState) {
-            std::lock_guard<std::mutex> lock(m_fileLoadState->mtx);
-            if (m_fileLoadState->readyResult && m_fileLoadState->readyResult->first == gen) {
-                loaded = std::move(m_fileLoadState->readyResult->second);
-                m_fileLoadState->readyResult.reset();
-            }
-        }
-        if (!loaded || gen != m_loadGeneration.load(std::memory_order_relaxed)) {
-            return 0;
-        }
-        if (loaded->width <= 0 || loaded->height <= 0 || loaded->pixelsTopDown.empty()) {
-            if (m_callbacks.onShowToast && !loaded->error.empty()) {
-                m_callbacks.onShowToast(loaded->error);
-            }
-            return 0;
-        }
-        ClearInPlaceOcr();
-        SetAnnotationEditMode(false);
-        PinResetTransform(m_state);
-        m_state.thumbnailMode = false;
-        m_state.collapsedToEdge = false;
-        m_state.edgeExpanded = false;
-        m_state.zoom = 1.0;
-        SetPixelsInternal(std::move(loaded->pixelsTopDown), loaded->width, loaded->height, true);
-        InitAnnotationController(nullptr);
-        const UINT dpi = (std::max)(96u, GetDpiForWindow(hwnd));
-        const SIZE sz = PinComputeWindowSizeForZoom(m_state, m_state.zoom, PinFrameMarginPx(m_state, dpi));
-        SetWindowPos(hwnd, nullptr, 0, 0, sz.cx, sz.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
-        UpdateLayeredSurface();
-        return 0;
-    }
-
     case WM_NCDESTROY:
         CancelEdgeCollapseTimer();
-        if (m_fileLoadState) {
-            std::lock_guard<std::mutex> lock(m_fileLoadState->mtx);
-            m_fileLoadState->notifyHwnd = nullptr;
-            m_fileLoadState->readyResult.reset();
-        }
         m_annotationEditActive = false;
         m_annotationToolbar.reset();
         m_restoringLayeredStyle = false;
