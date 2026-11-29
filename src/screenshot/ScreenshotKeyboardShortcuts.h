@@ -14,6 +14,26 @@ constexpr bool ScreenshotIsCopyOcrShortcut(
     return virtualKey == 'C' && shift && !ctrl && !alt;
 }
 
+// Pin screenshot selection to screen (Shift+D) in screenshot Adjust mode.
+constexpr bool ScreenshotIsPinShortcut(
+    unsigned int virtualKey,
+    bool ctrl,
+    bool shift,
+    bool alt)
+{
+    return virtualKey == 'D' && shift && !ctrl && !alt;
+}
+
+constexpr bool ScreenshotIsToggleShortcutHintsShortcut(
+    unsigned int virtualKey,
+    bool ctrl,
+    bool shift,
+    bool alt)
+{
+    // 0x70 is VK_F1; keep this policy header independent of windows.h.
+    return virtualKey == 0x70u && !ctrl && !shift && !alt;
+}
+
 // LongShot is deliberately non-activating so the captured application keeps
 // wheel focus. Its Ctrl+C route is therefore shared by WM_HOTKEY dispatch and
 // the focused-window fallback instead of relying on WM_KEYDOWN alone.

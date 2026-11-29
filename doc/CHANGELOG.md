@@ -1,11 +1,16 @@
 # Changelog
 
-## Unreleased
+## V3.5.1 (2026-11-29)
 
+- **截图快捷键提示面板样式升级与快捷键补充**（`ScreenshotShortcutHints.*`、`ScreenshotKeyboardShortcuts.h`、`OverlayWindow*`）：
+  - 将截图快捷键提示面板改版为高对比度半透明深色圆角样式：左侧列右对齐纯白实心圆角按键胶囊（内配粗体深黑文字），右侧列左对齐纯白说明文字（中文优先使用 `Microsoft YaHei UI` / `Microsoft YaHei` 黑体字体，英文使用 `Segoe UI`），组合键合并为单胶囊呈现（如 `Shift+C`、`Shift+D`、`Ctrl+C`、`M / Ctrl+Shift+C`）。
+  - 面板底部新增分隔条与 `F1: 显示/隐藏快捷键提示`（`F1: Show/hide shortcut hints`）底栏，并在截图叠加层接入 `F1` 显隐切换（仅截图模式且非文本编辑态生效）。
+  - 新增截图调整态贴图快捷键 **`Shift+D`**（`ScreenshotIsPinShortcut`，经 `HandleScreenshotToolbarCommand(Pin)` 先提交草稿标注再执行贴图），同步纳入 `Adjust` 提示矩阵。
 - 移除截图工具栏独立表格与 LaTeX 识别入口。以 `Alt+Shift+X` 调用配置好的高级备用 OCR 进行结构化识别。
 - 自动脱敏仅使用本地 OCR，文字扫描未完成时明确提示。
 - 修复拖入文件替换贴图后的标注工具栏引用、关闭贴图时等待后台解码，以及截图刷新后沿用旧二维码、改选区或贴图后接收旧取字结果的问题。
 - HDR 抓帧重试共享同一等待预算。原位取字时的快捷键面板显示文字操作。
+- **版本源同步**：CMake `project(ZenCrop VERSION 3.5.1)`、架构基线、守卫脚本、双 README 与方案文档同步更新至 `v3.5.1`。
 
 ## V3.5.0 (2026-11-29)
 

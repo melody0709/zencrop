@@ -1,4 +1,4 @@
-# ZenCrop v3.5.0
+# ZenCrop v3.5.1
 
 Browser webpage selection uses the optional [Chrome/Edge companion](extensions/browser-companion/README.md) (accessible via Settings ➔ General ➔ "Open Extension Folder..."); without it, standard full-window and manual box selection remain available with zero standby overhead.
 
@@ -76,11 +76,13 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 | `Alt+Shift+X` | OCR with alternate engine (configurable) |
 | `Shift+A` | Translate selected text, or open the result window for manual WYSIWYG input when no readable selection is found (configurable) |
 | `Shift+C` | In screenshot or OCR adjust mode: OCR selection and copy text only (toast, no result window / history). Same engine route as the session (`Shift+X` → primary, `Alt+Shift+X` → alternate). |
+| `Shift+D` | In screenshot adjust mode: pin the selected region directly to the screen (`Pin to screen`) |
+| `F1` | In screenshot mode: show or hide the shortcut hint panel |
 | `ESC` | Cancel current crop rectangle / cancel entire crop mode / close focused Thumbnail window |
 | Right-click tray icon | Open menu (toggle titlebar / OCR Dashboard / pin clipboard / restore click-through pins / close all pins / settings / exit) |
 
 > All global hotkeys are customizable in Settings (right-click tray → Settings), including optional hotkeys for Focused Window Capture, Current Fullscreen Capture, Delayed Capture, Pin Clipboard, and Toggle All Pins Click-Through.
-> Inside screenshot **adjust mode**: `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) undo/redo, `R` repeats the last selection, and double-clicking the dimension readout edits exact `X / Y / W / H`.
+> Inside screenshot **adjust mode**: `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) undo/redo, `Shift+D` pins the selection, `R` repeats the last selection, `F1` toggles shortcut hints, and double-clicking the dimension readout edits exact `X / Y / W / H`.
 
 ## Usage
 

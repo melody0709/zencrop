@@ -1395,10 +1395,16 @@ int main() {
             ScreenshotHintContext adjBase;
             adjBase.stage = ScreenshotHintStage::Adjust;
             const auto rBase = ScreenshotBuildHintRows(adjBase);
-            Expect(rBase.size() == 7, "adjust base has 7 rows");
+            Expect(rBase.size() == 8, "adjust base has 8 rows");
+            const auto* copyConfirmRow = findRow(rBase, L"Confirm and copy");
+            Expect(copyConfirmRow && copyConfirmRow->chips.size() == 1 &&
+                   hasChip(copyConfirmRow, L"Enter / Double-click"), "adjust combined Enter/Double-click pill");
             const auto* edgeRow = findRow(rBase, L"Shrink / expand edge");
-            Expect(edgeRow && edgeRow->chips.size() == 2 &&
-                   hasChip(edgeRow, L"Shift / Ctrl") && hasChip(edgeRow, L"Arrows"), "adjust multi-chip edge row");
+            Expect(edgeRow && edgeRow->chips.size() == 1 &&
+                   hasChip(edgeRow, L"Shift / Ctrl + Arrows"), "adjust single-pill edge row");
+            const auto* pinShortcutRow = findRow(rBase, L"Pin to screen");
+            Expect(pinShortcutRow && pinShortcutRow->chips.size() == 1 &&
+                   hasChip(pinShortcutRow, L"Shift+D"), "adjust Shift+D pin shortcut row");
             Expect(hasLabel(rBase, L"Symmetric resize"), "adjust default symmetric resize");
             Expect(!hasLabel(rBase, L"Proportional scale"), "adjust default omits proportional scale");
 
@@ -1412,29 +1418,29 @@ int main() {
             adjPicker.colorPickerEnabled = true;
             adjPicker.colorPickerUserEnabled = true;
             const auto rPicker = ScreenshotBuildHintRows(adjPicker);
-            Expect(rPicker.size() == 9, "adjust + picker = 9 rows");
+            Expect(rPicker.size() == 10, "adjust + picker = 10 rows");
             const auto* fmtRow = findRow(rPicker, L"Color picker / format");
-            Expect(fmtRow && fmtRow->chips.size() == 3 &&
-                   hasChip(fmtRow, L"M / Ctrl") && hasChip(fmtRow, L"Shift") && hasChip(fmtRow, L"C"),
-                   "adjust M/Ctrl+Shift+C multi-chip split");
+            Expect(fmtRow && fmtRow->chips.size() == 1 &&
+                   hasChip(fmtRow, L"M / Ctrl+Shift+C"),
+                   "adjust M/Ctrl+Shift+C unified keycap pill");
 
             ScreenshotHintContext adjPickerMuted = adjPicker;
             adjPickerMuted.colorPickerUserEnabled = false;
             const auto rPickerMuted = ScreenshotBuildHintRows(adjPickerMuted);
-            Expect(rPickerMuted.size() == 8 && !hasLabel(rPickerMuted, L"Copy color") &&
+            Expect(rPickerMuted.size() == 9 && !hasLabel(rPickerMuted, L"Copy color") &&
                    hasLabel(rPickerMuted, L"Color picker / format"), "adjust M hide omits C keeps toggle row");
 
             ScreenshotHintContext adjSel = adjPicker;
             adjSel.annotationSelected = true;
             const auto rSel = ScreenshotBuildHintRows(adjSel);
-            Expect(rSel.size() <= 10 && rSel.size() == 10 && hasLabel(rSel, L"Delete selected"),
-                "adjust with selection stays <= 10 rows");
+            Expect(rSel.size() == 11 && hasLabel(rSel, L"Delete selected"),
+                "adjust with selection stays <= 11 rows");
 
             ScreenshotHintContext adjFuture = adjSel;
             adjFuture.undoRedoShortcutEnabled = true;
             const auto rFuture = ScreenshotBuildHintRows(adjFuture);
-            Expect(rFuture.size() <= 11 && rFuture.size() == 11 && hasLabel(rFuture, L"Undo / redo"),
-                "adjust with undoRedo slot stays <= 11 rows");
+            Expect(rFuture.size() == 12 && hasLabel(rFuture, L"Undo / redo"),
+                "adjust with undoRedo slot stays <= 12 rows");
 
             ScreenshotHintContext adjPin = adjBase;
             adjPin.doubleClickAction = ScreenshotHintDoubleClickAction::ConfirmPin;
@@ -1522,11 +1528,11 @@ int main() {
             Expect(rcMulti.left == 1936 && rcMulti.bottom == 1024, "multi-monitor local panel anchored bottom-left");
 
             const ScreenshotHintMetrics m96 = ScreenshotHintMetricsForDpi(96);
-            Expect(ScreenshotHintMaxVisibleRows(43, m96) == 0, "short screen < 1 row returns 0");
-            Expect(ScreenshotHintMaxVisibleRows(44, m96) == 1, "exact 1 row fits 1");
-            Expect(ScreenshotHintMaxVisibleRows(75, m96) == 1, "75px fits 1");
-            Expect(ScreenshotHintMaxVisibleRows(76, m96) == 2, "76px fits 2");
-            Expect(ScreenshotHintMaxVisibleRows(200, m96) == 5, "200px truncates rows cleanly");
+            Expect(ScreenshotHintMaxVisibleRows(75, m96) == 0, "short screen < 1 row + footer returns 0");
+            Expect(ScreenshotHintMaxVisibleRows(76, m96) == 1, "exact 1 row + footer fits 1");
+            Expect(ScreenshotHintMaxVisibleRows(107, m96) == 1, "107px fits 1");
+            Expect(ScreenshotHintMaxVisibleRows(108, m96) == 2, "108px fits 2");
+            Expect(ScreenshotHintMaxVisibleRows(204, m96) == 5, "204px truncates rows cleanly");
             const RECT tinyPanel = ScreenshotHintPanelRectLocal(RECT{ 0, 0, 20, 20 }, 100, 100, 16);
             Expect(IsRectEmpty(&tinyPanel),
                 "tiny workArea returns empty rect");
@@ -1607,9 +1613,12 @@ int main() {
             const auto d96 = ScreenshotHintMetricsForDpi(96);
             const auto d144 = ScreenshotHintMetricsForDpi(144);
             const auto d192 = ScreenshotHintMetricsForDpi(192);
-            Expect(d96.margin == 16 && d96.shadowRadius == 8 && d96.lineHeight == 24 && d96.chipBorder == 1, "96 DPI metrics");
-            Expect(d144.margin == 24 && d144.shadowRadius == 12 && d144.lineHeight == 36 && d144.chipBorder == 2, "144 DPI metrics");
-            Expect(d192.margin == 32 && d192.shadowRadius == 16 && d192.lineHeight == 48 && d192.chipBorder == 2, "192 DPI metrics");
+            Expect(d96.margin == 16 && d96.radius == 10 && d96.shadowRadius == 8 &&
+                   d96.lineHeight == 24 && d96.chipBorder == 0 && d96.footerHeight == 28, "96 DPI metrics");
+            Expect(d144.margin == 24 && d144.radius == 15 && d144.shadowRadius == 12 &&
+                   d144.lineHeight == 36 && d144.chipBorder == 0 && d144.footerHeight == 42, "144 DPI metrics");
+            Expect(d192.margin == 32 && d192.radius == 20 && d192.shadowRadius == 16 &&
+                   d192.lineHeight == 48 && d192.chipBorder == 0 && d192.footerHeight == 56, "192 DPI metrics");
         }
 
         // 10. Bilingual parity contract (EN & ZH non-empty, unique, expected terms).
@@ -1621,6 +1630,8 @@ int main() {
             fullAdj.annotationSelected = true;
             fullAdj.undoRedoShortcutEnabled = true;
             verifyRowsValidAndUnique(ScreenshotBuildHintRows(fullAdj), "en adjust unique non-empty");
+            Expect(std::wstring(ScreenshotHintFooterText()).find(L"F1:") != std::wstring::npos,
+                "en footer F1 hint present");
             fullAdj.keepAspectRatio = true;
             verifyRowsValidAndUnique(ScreenshotBuildHintRows(fullAdj), "en adjust aspect unique non-empty");
 
@@ -1638,7 +1649,10 @@ int main() {
             verifyRowsValidAndUnique(zhAdj, "zh adjust unique non-empty");
             Expect(hasLabel(zhAdj, L"\u5355\u8fb9\u5185\u7f29 / \u5916\u6269") &&
                    hasLabel(zhAdj, L"\u5bf9\u79f0\u6269\u7f29") &&
+                   hasLabel(zhAdj, L"\u8d34\u56fe") &&
                    hasLabel(zhAdj, L"\u64a4\u9500 / \u91cd\u505a"), "zh adjust labels present");
+            Expect(std::wstring(ScreenshotHintFooterText()).find(L"F1:") != std::wstring::npos,
+                "zh footer F1 hint present");
             fullAdj.keepAspectRatio = true;
             Expect(hasLabel(ScreenshotBuildHintRows(fullAdj), L"\u7b49\u6bd4\u7f29\u653e"), "zh aspect toggle present");
             const auto zhHover = ScreenshotBuildHintRows(fullHover);

@@ -1,6 +1,6 @@
 # 截图叠加层左下角快捷键提示面板（对齐 Snow Shot）
 
-- 状态：**已于 v3.5.0 落地实施（Decision 4 已演进为四角自动让位 `BottomLeft → TopLeft → BottomRight → TopRight` + 12px 迟滞 + 刷新期隐藏放大镜；§5.2 实机手工矩阵仍待签收）**
+- 状态：**已于 v3.5.0 落地实施；v3.5.1 改版为高对比度白底黑字粗体胶囊 + 黑体白字说明 + 底栏 `F1` 显隐切换，并新增 `Shift+D` 贴图快捷键（§5.2 实机手工矩阵仍待签收）**
 - 日期：2026-11-28
 - 参考项目：`D:\GITHUB_melody0709\snow-shot`（GPL-3.0-or-later，只参考行为与结构，不复制代码）
 - 范围：
@@ -226,9 +226,10 @@ Snow Shot 的提示控件在画布之上、工具条是独立窗口，z 序由�
 | 移动选框 | 方向键 | 总是 |
 | 单边内缩 / 外扩 | Shift / Ctrl、方向键 | 总是（由 `Shift` 单边内缩 1px、`Ctrl` 单边外扩 1px 合并精简 1 行） |
 | 对称扩缩 / 等比缩放 | 滚轮 | 总是（默认 `!keepAspectRatio` 显示 `对称扩缩`，仅当 `keepAspectRatio == true` 时显示 `等比缩放`） |
-| 复制图片 | Ctrl、C | 总是 |
-| OCR 复制 | Shift、C | 总是 |
-| 撤销 / 重做 | Ctrl、Z / Y | `undoRedoShortcutEnabled`（本期默认 `false`，后续补齐 `Ctrl+Z/Y` 键盘映射后由宿主传 `true` 立即生效） |
+| 复制图片 | Ctrl+C | 总是 |
+| OCR 复制 | Shift+C | 总是 |
+| 贴图 | Shift+D | 总是（v3.5.1 新增，与 `OverlayWindow` `ScreenshotIsPinShortcut` 对齐） |
+| 撤销 / 重做 | Ctrl+Z / Y | `undoRedoShortcutEnabled`（v3.5.0 接入 `Ctrl+Z/Y` 后默认启用） |
 | 删除所选 | Delete | `annotationSelected`（与 `DeleteSelectedScreenshotAnnotation()` 一致，含 `activeItem()` 兜底） |
 | 复制颜色 | C | `colorPickerEnabled && colorPickerUserEnabled`（按 `M` 隐藏取色器后 `CopyColor` 失效） |
 | 取色器 / 切格式 | M / Ctrl、Shift、C | `colorPickerEnabled`（合并开关与格式切换 1 行，保持当前 `<= 10` 行上限） |
@@ -254,29 +255,24 @@ Snow Shot 的提示控件在画布之上、工具条是独立窗口，z 序由�
 
 > 说明：我们的绘图工具没有 `Shift` 保持比例 / `Alt` 中心缩放之类的修饰键策略（已在 `AnnotationEdit.cpp` 检索确认），因此不照抄 Snow Shot 的工具矩阵；另外绘图态在悬停标注/滑块时支持滚轮调粗细，但为避免与“选框等比缩放”混淆且保持工具态精简，本期不额外列滚轮行。
 
-### 3.3 视觉规格
+### 3.3 视觉规格（v3.5.1 改版）
 
 按 96 DPI 逻辑像素定义，绘制时用目标显示器 DPI 缩放：
 
 | 项 | 值 | 说明 |
 |---|---|---|
-| 外边距 | 16 | 距已夹取 `workAreaLocal` 左边与下边 |
-| 内边距 | 水平 12 / 垂直 10 | 比 Snow Shot 略紧，控制高度 |
-| 面板圆角 | 6 | 与工具条一致 |
-| 面板填充 | `Color(242, 0x18, 0x18, 0x1B)`（`0xF218181B`） | 预乘入纯前景 PARGB Sprite，绘制/贴回时用 `SourceOver` 混合到当前 `m_pixels`（因文字直接按灰阶抗锯齿叠加，不再调 `ForceOpaquePixelsLocal`，无需按 `hasFrozenFrame` 切换双 alpha，全局统一 `242` 无任何接缝） |
-| 面板阴影 | `ScreenshotDrawBlurredRoundedShadowLocal(..., radius 6, shadow 8, RGB(0,0,0), 90)` | 与 tooltip 相同；外延占用 `shadowPad = Scale(8)` |
-| 标签字号 | Segoe UI 14px（`-Scale(14)`） | 复用 `m_toolbarFontCache`；96 DPI 下实际 `tmHeight` 约 19px |
-| 胶囊字号 | Segoe UI 12px（`-Scale(12)`） | 96 DPI 下实际 `tmHeight` 约 16px；配合 `chipPadY=2` + `1px` 描边，总高 22px 不超行高 |
-| 行高 | `max(Scale(24), max(labelTextH, chipH))` | 保证任意 DPI 缩放下胶囊不溢出、不挤压行距 |
-| 行间距 | 8 | 当前阶段至多 10 行 ≈ 332px（含 Plan 2 扩展槽至多 11 行） |
-| 标签与胶囊列间距 | 16 | 同一面板内标签左对齐、胶囊组右对齐 |
-| 标签颜色 | `0xFFA1A1AA`（普通）/ `0xFFE4E4E7`（降级警示或 `0xFFA1A1AA`） | 弱化；使用 `DT_LEFT \| DT_VCENTER \| DT_SINGLELINE \| DT_END_ELLIPSIS \| DT_NOPREFIX` |
-| 胶囊文字 | `0xFFFCFCFC` | 前景（`DT_CENTER \| DT_VCENTER \| DT_SINGLELINE \| DT_NOPREFIX`） |
-| 胶囊描边 | `0xFF52525B`，`Scale(1)` px，圆角 6 | GDI+ 圆角 `GraphicsPath` + `PenAlignmentInset`（不用直角 `StrokeRectPixelsLocal`） |
-| 胶囊内边距 | 水平 8 / 垂直 2 | |
-| 胶囊间距 | 6 | |
-| 面板最大宽 | `workAreaLocal 宽 - 2 * 外边距` | 超出时对单行标签按 `maxContentW - labelChipGap - chipsW` 做 `DT_END_ELLIPSIS` 截断，确保右侧胶囊不被挤出 |
-| 面板最大高 | `workAreaLocal 高 - 2 * 外边距` | 超出时按模型顺序截断尾部行 |
+| 外边距 | 16 | 距已夹取 `workAreaLocal` 角落 |
+| 内边距 | 水平 16 / 垂直 12 | 上下左右对称留白，分隔底栏与行区 |
+| 面板圆角 | 10 | 柔和圆角卡片 |
+| 面板填充 | `Color(208, 0x0A, 0x0A, 0x0D)` | 半透明深黑底色，预乘入纯前景 PARGB Sprite |
+| 面板阴影 | `ScreenshotDrawBlurredRoundedShadowLocal(..., radius 10, shadow 8, RGB(0,0,0), 90)` | 外延占用 `shadowPad = Scale(8)` |
+| 字体家族 | 中文 `Microsoft YaHei UI`（回退 `Microsoft YaHei` / `Segoe UI`），英文 `Segoe UI` | 中文确保正统黑体粗/细渲染 |
+| 胶囊列位置 | **左侧列右对齐** | 所有按键胶囊右侧对齐同一垂直参考线 |
+| 说明列位置 | **右侧列左对齐** | 紧跟 `labelChipGap = 14` 之后 |
+| 说明字号 / 样式 | 14px，`FontStyleRegular`，纯白 `0xFFFFFFFF`（无胶囊状态行 `0xFFFCD34D`） | 清晰高对比度白字 |
+| 胶囊样式 / 字号 | 12px，**`FontStyleBold`**，深黑文字 `0xFF111114`，纯白实心填充 `0xFFFFFFFF`，圆角 `5`，无描边 | 白底黑字粗体，组合键合并为单胶囊（如 `Shift+D`） |
+| 行高 / 行距 | `lineHeight >= 24`，`rowGap = 8` | |
+| 底部提示栏 | 高 `28`（随内容扩展），顶部分隔线 + 居中 `12px` 白字 `F1: 显示/隐藏快捷键提示` | `F1` 在截图叠加层实际切换面板显隐 |
 
 颜色取工具条既有令牌（`ToolbarRender.cpp:2241-2254`），不引入新主题色；Snow Shot 的 `rgba(0,0,0,163)` 仅作为参考记录，不照搬，避免和我们深色工具条出现两套观感。
 

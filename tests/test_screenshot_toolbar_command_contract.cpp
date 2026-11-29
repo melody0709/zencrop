@@ -58,6 +58,14 @@ int main() {
     Expect(!ScreenshotIsCopyOcrShortcut('C', false, false, false), "bare C does not invoke Copy OCR");
     Expect(!ScreenshotIsCopyOcrShortcut('C', false, true, true), "Alt+Shift+C does not invoke Copy OCR");
     Expect(!ScreenshotIsCopyOcrShortcut('V', false, true, false), "Shift+V does not invoke Copy OCR");
+    Expect(ScreenshotIsPinShortcut('D', false, true, false), "Shift+D invokes Pin");
+    Expect(!ScreenshotIsPinShortcut('D', true, true, false), "Ctrl+Shift+D does not invoke Pin");
+    Expect(!ScreenshotIsPinShortcut('D', false, false, false), "bare D does not invoke Pin");
+    Expect(!ScreenshotIsPinShortcut('D', false, true, true), "Alt+Shift+D does not invoke Pin");
+    Expect(ScreenshotIsToggleShortcutHintsShortcut(0x70u, false, false, false), "F1 toggles shortcut hints");
+    Expect(!ScreenshotIsToggleShortcutHintsShortcut(0x70u, true, false, false), "Ctrl+F1 does not toggle shortcut hints");
+    Expect(!ScreenshotIsToggleShortcutHintsShortcut(0x70u, false, true, false), "Shift+F1 does not toggle shortcut hints");
+    Expect(!ScreenshotIsToggleShortcutHintsShortcut(0x70u, false, false, true), "Alt+F1 does not toggle shortcut hints");
     // Policy is mode-agnostic: OCR crop sessions gate enablement via
     // OverlayWindow::m_enableSilentOcrCopy, not via a different chord.
     Expect(ScreenshotIsLongShotCopyShortcut('C', true, false, false), "LongShot Ctrl+C copies and closes");

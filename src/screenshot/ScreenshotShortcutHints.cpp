@@ -34,8 +34,11 @@ const wchar_t* ChipDrag() { return S::IsChinese() ? L"拖拽" : L"Drag"; }
 const wchar_t* ChipWheel() { return S::IsChinese() ? L"滚轮" : L"Wheel"; }
 const wchar_t* ChipRelease() { return S::IsChinese() ? L"松开" : L"Release"; }
 const wchar_t* ChipDoubleClick() { return S::IsChinese() ? L"双击" : L"Double-click"; }
+const wchar_t* ChipEnterDoubleClick() { return S::IsChinese() ? L"Enter / 双击" : L"Enter / Double-click"; }
 const wchar_t* ChipArrows() { return S::IsChinese() ? L"方向键" : L"Arrows"; }
+const wchar_t* ChipShiftCtrlArrows() { return S::IsChinese() ? L"Shift / Ctrl + 方向键" : L"Shift / Ctrl + Arrows"; }
 const wchar_t* ChipRightClick() { return S::IsChinese() ? L"右键" : L"Right-click"; }
+const wchar_t* ChipEnterRightClick() { return S::IsChinese() ? L"Enter / 右键" : L"Enter / Right-click"; }
 
 }  // namespace
 
@@ -43,19 +46,24 @@ ScreenshotHintMetrics ScreenshotHintMetricsForDpi(int dpi) {
     const int effectiveDpi = NormalizeHintDpiLocal(dpi);
     return ScreenshotHintMetrics{
         .margin = ScaleHintMetricLocal(16, effectiveDpi),
-        .paddingX = ScaleHintMetricLocal(12, effectiveDpi),
-        .paddingY = ScaleHintMetricLocal(10, effectiveDpi),
-        .radius = ScaleHintMetricLocal(6, effectiveDpi),
+        .paddingX = ScaleHintMetricLocal(16, effectiveDpi),
+        .paddingY = ScaleHintMetricLocal(12, effectiveDpi),
+        .radius = ScaleHintMetricLocal(10, effectiveDpi),
         .shadowRadius = ScaleHintMetricLocal(8, effectiveDpi),
         .rowGap = ScaleHintMetricLocal(8, effectiveDpi),
         .lineHeight = ScaleHintMetricLocal(24, effectiveDpi),
-        .labelChipGap = ScaleHintMetricLocal(16, effectiveDpi),
+        .labelChipGap = ScaleHintMetricLocal(14, effectiveDpi),
         .chipPadX = ScaleHintMetricLocal(8, effectiveDpi),
         .chipPadY = ScaleHintMetricLocal(2, effectiveDpi),
         .chipGap = ScaleHintMetricLocal(6, effectiveDpi),
-        .chipRadius = ScaleHintMetricLocal(6, effectiveDpi),
-        .chipBorder = ScaleHintMetricLocal(1, effectiveDpi),
+        .chipRadius = ScaleHintMetricLocal(5, effectiveDpi),
+        .chipBorder = 0,
+        .footerHeight = ScaleHintMetricLocal(28, effectiveDpi),
     };
+}
+
+const wchar_t* ScreenshotHintFooterText() {
+    return S::IsChinese() ? L"F1: 显示/隐藏快捷键提示" : L"F1: Show/hide shortcut hints";
 }
 
 std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintContext& context) {
@@ -93,7 +101,7 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
 
     case ScreenshotHintStage::Adjust:
         if (context.doubleClickAction == ScreenshotHintDoubleClickAction::ConfirmCopy) {
-            rows.push_back({ S::IsChinese() ? L"确认并复制" : L"Confirm and copy", { L"Enter", ChipDoubleClick() } });
+            rows.push_back({ S::IsChinese() ? L"确认并复制" : L"Confirm and copy", { ChipEnterDoubleClick() } });
         } else {
             rows.push_back({ S::IsChinese() ? L"确认" : L"Confirm", { L"Enter" } });
             if (context.doubleClickAction == ScreenshotHintDoubleClickAction::ConfirmPin) {
@@ -104,17 +112,18 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
         }
         rows.push_back({ S::IsChinese() ? L"取消" : L"Cancel", { L"Esc" } });
         rows.push_back({ S::IsChinese() ? L"移动选框" : L"Move selection", { ChipArrows() } });
-        rows.push_back({ S::IsChinese() ? L"单边内缩 / 外扩" : L"Shrink / expand edge", { L"Shift / Ctrl", ChipArrows() } });
+        rows.push_back({ S::IsChinese() ? L"单边内缩 / 外扩" : L"Shrink / expand edge", { ChipShiftCtrlArrows() } });
         rows.push_back({
             context.keepAspectRatio
                 ? (S::IsChinese() ? L"等比缩放" : L"Proportional scale")
                 : (S::IsChinese() ? L"对称扩缩" : L"Symmetric resize"),
             { ChipWheel() }
         });
-        rows.push_back({ S::IsChinese() ? L"复制图片" : L"Copy image", { L"Ctrl", L"C" } });
-        rows.push_back({ S::IsChinese() ? L"OCR 复制" : L"OCR copy", { L"Shift", L"C" } });
+        rows.push_back({ S::IsChinese() ? L"复制图片" : L"Copy image", { L"Ctrl+C" } });
+        rows.push_back({ S::IsChinese() ? L"OCR 复制" : L"OCR copy", { L"Shift+C" } });
+        rows.push_back({ S::IsChinese() ? L"贴图" : L"Pin to screen", { L"Shift+D" } });
         if (context.undoRedoShortcutEnabled) {
-            rows.push_back({ S::IsChinese() ? L"撤销 / 重做" : L"Undo / redo", { L"Ctrl", L"Z / Y" } });
+            rows.push_back({ S::IsChinese() ? L"撤销 / 重做" : L"Undo / redo", { L"Ctrl+Z / Y" } });
         }
         if (context.annotationSelected) {
             rows.push_back({ S::IsChinese() ? L"删除所选" : L"Delete selected", { L"Delete" } });
@@ -123,19 +132,19 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
             rows.push_back({ S::IsChinese() ? L"复制颜色" : L"Copy color", { L"C" } });
         }
         if (context.colorPickerEnabled) {
-            rows.push_back({ S::IsChinese() ? L"取色器 / 切格式" : L"Color picker / format", { L"M / Ctrl", L"Shift", L"C" } });
+            rows.push_back({ S::IsChinese() ? L"取色器 / 切格式" : L"Color picker / format", { L"M / Ctrl+Shift+C" } });
         }
         return rows;
 
     case ScreenshotHintStage::InPlaceOcr:
-        rows.push_back({ S::IsChinese() ? L"全选文字" : L"Select all text", { L"Ctrl", L"A" } });
-        rows.push_back({ S::IsChinese() ? L"复制文字" : L"Copy text", { L"Ctrl", L"C" } });
+        rows.push_back({ S::IsChinese() ? L"全选文字" : L"Select all text", { L"Ctrl+A" } });
+        rows.push_back({ S::IsChinese() ? L"复制文字" : L"Copy text", { L"Ctrl+C" } });
         rows.push_back({ S::IsChinese() ? L"退出取字" : L"Exit text selection", { L"Esc" } });
         return rows;
 
     case ScreenshotHintStage::AdjustTool:
         if (context.drawingBrokenLinePath) {
-            rows.push_back({ S::IsChinese() ? L"完成折线" : L"Finish polyline", { L"Enter", ChipRightClick() } });
+            rows.push_back({ S::IsChinese() ? L"完成折线" : L"Finish polyline", { ChipEnterRightClick() } });
             rows.push_back({ S::IsChinese() ? L"取消绘制" : L"Cancel drawing", { L"Esc" } });
         } else {
             rows.push_back({ S::IsChinese() ? L"退出工具" : L"Exit tool", { L"Esc" } });
@@ -153,7 +162,8 @@ int ScreenshotHintMaxVisibleRows(int availableHeightPx, const ScreenshotHintMetr
     if (availableHeightPx <= 0 || metrics.lineHeight <= 0) {
         return 0;
     }
-    const int minSingleRowHeight = metrics.paddingY * 2 + metrics.lineHeight;
+    const int minSingleRowHeight =
+        metrics.paddingY * 2 + metrics.lineHeight + (std::max)(0, metrics.footerHeight);
     if (availableHeightPx < minSingleRowHeight) {
         return 0;
     }

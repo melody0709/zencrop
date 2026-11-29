@@ -44,18 +44,19 @@ struct ScreenshotHintRow {
 
 struct ScreenshotHintMetrics {
     int margin = 16;
-    int paddingX = 12;
-    int paddingY = 10;
-    int radius = 6;
+    int paddingX = 16;
+    int paddingY = 12;
+    int radius = 10;
     int shadowRadius = 8;
     int rowGap = 8;
     int lineHeight = 24;
-    int labelChipGap = 16;
+    int labelChipGap = 14;
     int chipPadX = 8;
     int chipPadY = 2;
     int chipGap = 6;
-    int chipRadius = 6;
-    int chipBorder = 1;
+    int chipRadius = 5;
+    int chipBorder = 0;
+    int footerHeight = 28;
 };
 
 enum class ScreenshotHintAnchorCorner {
@@ -74,6 +75,7 @@ struct ScreenshotHintPlacementResult {
 
 ScreenshotHintMetrics ScreenshotHintMetricsForDpi(int dpi);
 std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintContext& context);
+const wchar_t* ScreenshotHintFooterText();
 int ScreenshotHintMaxVisibleRows(int availableHeightPx, const ScreenshotHintMetrics& metrics);
 RECT ScreenshotHintPanelRectLocal(const RECT& workAreaLocal, int panelWidth, int panelHeight, int marginPx);
 RECT ScreenshotHintPanelRectForCornerLocal(

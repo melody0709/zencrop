@@ -2842,6 +2842,13 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
 
+        if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+            ScreenshotIsToggleShortcutHintsShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+            m_screenshotHintUserHidden = !m_screenshotHintUserHidden;
+            UpdateOverlay();
+            return 0;
+        }
+
         if (wParam == VK_ESCAPE) {
             if (m_state == OverlayState::Adjust && (m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending())) {
                 m_inPlaceOcr.Deactivate(true);
@@ -3010,6 +3017,11 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ConfirmNonScreenshotCrop(hwnd, /*copyOnly=*/true);
                     return 0;
                 }
+            }
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+                ScreenshotIsPinShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::Pin, {});
+                return 0;
             }
 
             if (ScreenshotEditorIsScreenshotMode(m_editorState) && m_inPlaceOcr.IsActive()) {

@@ -50,10 +50,12 @@ struct ScreenshotShortcutHintSpriteCache {
 
     int maxPanelW = 0;
     int maxPanelH = 0;
+    int maxChipsW = 0;
     int panelW = 0;
     int panelH = 0;
     int cachedLineHeight = 0;
     int cachedChipH = 0;
+    int cachedFooterH = 0;
     size_t cachedVisibleRows = 0;
     bool measureValid = false;
     std::vector<ScreenshotShortcutHintMeasuredRowCache> measuredRows;
@@ -172,6 +174,7 @@ private:
     int m_screenshotHintCornerOrdinal = 0;
     bool m_screenshotHintLastObscured = false;
     bool m_screenshotHintVisible = false;
+    bool m_screenshotHintUserHidden = false;
     ClosedCallback m_onClosed;
     InPlaceOcrRequestCallback m_onInPlaceOcrRequest;
     TextTranslateRequestCallback m_onTranslateTextRequest;

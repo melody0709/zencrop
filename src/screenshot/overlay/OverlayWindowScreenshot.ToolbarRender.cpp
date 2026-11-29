@@ -2626,6 +2626,11 @@ ScreenshotHintContext BuildScreenshotHintContextFromHostLocal(
 
 bool OverlayWindow::EvaluateScreenshotHintHoverState(
     POINT cursorScreen, HMONITOR& outMonitor, bool& outObscured) const {
+    if (m_screenshotHintUserHidden) {
+        outMonitor = nullptr;
+        outObscured = true;
+        return false;
+    }
     const ScreenshotHintStage stage = ResolveScreenshotHintStageLocal(
         m_editorState, m_state, IsEditingScreenshotText(), m_inPlaceOcr.IsActive());
     if (stage == ScreenshotHintStage::Hidden) {
@@ -2722,7 +2727,8 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         m_screenshotHintVisible = false;
     };
 
-    if (!m_pixels || !m_memDc || m_bitmapWidth <= 0 || m_bitmapHeight <= 0) {
+    if (!m_pixels || !m_memDc || m_bitmapWidth <= 0 || m_bitmapHeight <= 0 ||
+        m_screenshotHintUserHidden) {
         clearCachedGeometry(nullptr);
         return;
     }
@@ -2817,41 +2823,66 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         return logicalPx <= 0 ? 0 : (std::max)(1, MulDiv(logicalPx, dpi, 96));
     };
 
+    const wchar_t* footerText = ScreenshotHintFooterText();
+    struct HintFontSet {
+        Gdiplus::FontFamily primary;
+        Gdiplus::FontFamily yaHei;
+        Gdiplus::FontFamily segoe;
+        const Gdiplus::FontFamily* family = nullptr;
+        INT chipStyle = Gdiplus::FontStyleRegular;
+        Gdiplus::Font label;
+        Gdiplus::Font chip;
+        Gdiplus::Font footer;
+
+        HintFontSet(bool zh, int labelPx, int chipPx, int footerPx)
+            : primary(zh ? L"Microsoft YaHei UI" : L"Segoe UI")
+            , yaHei(L"Microsoft YaHei")
+            , segoe(L"Segoe UI")
+            , family(primary.IsAvailable()
+                  ? &primary
+                  : (yaHei.IsAvailable()
+                      ? &yaHei
+                      : (segoe.IsAvailable() ? &segoe : Gdiplus::FontFamily::GenericSansSerif())))
+            , chipStyle(family->IsStyleAvailable(Gdiplus::FontStyleBold)
+                  ? Gdiplus::FontStyleBold
+                  : Gdiplus::FontStyleRegular)
+            , label(family, static_cast<Gdiplus::REAL>(labelPx), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel)
+            , chip(family, static_cast<Gdiplus::REAL>(chipPx), chipStyle, Gdiplus::UnitPixel)
+            , footer(family, static_cast<Gdiplus::REAL>(footerPx), Gdiplus::FontStyleRegular, Gdiplus::UnitPixel) {}
+    };
+    const int labelFontPx = scalePx(14);
+    const int chipFontPx = scalePx(12);
+    const int footerFontPx = scalePx(12);
+
     int chipH = 0;
+    int maxChipsW = 0;
     int panelW = 0;
     int panelH = 0;
     if (measureCacheHit) {
         rows.resize(cache.cachedVisibleRows);
         metrics.lineHeight = cache.cachedLineHeight;
+        metrics.footerHeight = cache.cachedFooterH;
         chipH = cache.cachedChipH;
+        maxChipsW = cache.maxChipsW;
         panelW = cache.panelW;
         panelH = cache.panelH;
     } else {
-        const int labelFontPx = scalePx(14);
-        const int chipFontPx = scalePx(12);
         Gdiplus::Graphics measureGraphics(m_memDc);
         measureGraphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-        Gdiplus::FontFamily segoeFamily(L"Segoe UI");
-        const Gdiplus::FontFamily* effectiveFamily = segoeFamily.IsAvailable()
-            ? &segoeFamily
-            : Gdiplus::FontFamily::GenericSansSerif();
-        Gdiplus::Font labelFont(
-            effectiveFamily,
-            static_cast<Gdiplus::REAL>(labelFontPx),
-            Gdiplus::FontStyleRegular,
-            Gdiplus::UnitPixel);
-        Gdiplus::Font chipFont(
-            effectiveFamily,
-            static_cast<Gdiplus::REAL>(chipFontPx),
-            Gdiplus::FontStyleRegular,
-            Gdiplus::UnitPixel);
+        HintFontSet fonts(isChinese, labelFontPx, chipFontPx, footerFontPx);
         Gdiplus::StringFormat measureFmt(Gdiplus::StringFormat::GenericTypographic());
         measureFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
 
-        const int labelTextH = static_cast<int>(std::ceil(labelFont.GetHeight(&measureGraphics)));
-        const int chipTextH = static_cast<int>(std::ceil(chipFont.GetHeight(&measureGraphics)));
+        const int labelTextH = static_cast<int>(std::ceil(fonts.label.GetHeight(&measureGraphics)));
+        const int chipTextH = static_cast<int>(std::ceil(fonts.chip.GetHeight(&measureGraphics)));
+        const int footerTextH = static_cast<int>(std::ceil(fonts.footer.GetHeight(&measureGraphics)));
         chipH = chipTextH + metrics.chipPadY * 2 + metrics.chipBorder * 2;
         metrics.lineHeight = (std::max)(metrics.lineHeight, (std::max)(labelTextH, chipH));
+        if (footerText && footerText[0]) {
+            metrics.footerHeight = (std::max)(metrics.footerHeight, footerTextH + scalePx(10));
+        } else {
+            metrics.footerHeight = 0;
+        }
 
         const int maxVisibleRows = ScreenshotHintMaxVisibleRows(maxPanelH, metrics);
         if (maxVisibleRows <= 0) {
@@ -2862,22 +2893,30 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
             rows.resize(static_cast<size_t>(maxVisibleRows));
         }
 
+        int footerW = 0;
+        if (footerText && footerText[0]) {
+            Gdiplus::RectF footerBounds;
+            measureGraphics.MeasureString(footerText, -1, &fonts.footer, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &footerBounds);
+            footerW = static_cast<int>(std::ceil(footerBounds.Width)) + scalePx(4);
+        }
+
         cache.measuredRows.clear();
         cache.measuredRows.reserve(rows.size());
-        int maxRowW = 0;
+        int maxLabelWithChipsW = 0;
+        int maxNoChipRowW = 0;
         for (const auto& row : rows) {
             ScreenshotShortcutHintMeasuredRowCache mr;
             if (row.label && row.label[0]) {
                 Gdiplus::RectF bounds;
-                measureGraphics.MeasureString(row.label, -1, &labelFont, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &bounds);
+                measureGraphics.MeasureString(row.label, -1, &fonts.label, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &bounds);
                 mr.labelW = static_cast<int>(std::ceil(bounds.Width)) + scalePx(2);
             }
             for (const wchar_t* chip : row.chips) {
                 int textW = 0;
                 if (chip && chip[0]) {
                     Gdiplus::RectF bounds;
-                    measureGraphics.MeasureString(chip, -1, &chipFont, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &bounds);
-                    textW = static_cast<int>(std::ceil(bounds.Width)) + scalePx(2);
+                    measureGraphics.MeasureString(chip, -1, &fonts.chip, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &bounds);
+                    textW = static_cast<int>(std::ceil(bounds.Width)) + scalePx(3);
                 }
                 const int chipW = textW + metrics.chipPadX * 2 + metrics.chipBorder * 2;
                 mr.chipWidths.push_back(chipW);
@@ -2887,18 +2926,24 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
                     mr.totalChipsW += metrics.chipGap + chipW;
                 }
             }
-            const int rowContentW = mr.totalChipsW > 0
-                ? (mr.labelW + metrics.labelChipGap + mr.totalChipsW)
-                : mr.labelW;
-            maxRowW = (std::max)(maxRowW, rowContentW);
+            if (mr.totalChipsW > 0) {
+                maxChipsW = (std::max)(maxChipsW, mr.totalChipsW);
+                maxLabelWithChipsW = (std::max)(maxLabelWithChipsW, mr.labelW);
+            } else {
+                maxNoChipRowW = (std::max)(maxNoChipRowW, mr.labelW);
+            }
             cache.measuredRows.push_back(std::move(mr));
         }
 
+        const int desiredChipsAndLabelsW = maxChipsW > 0
+            ? (maxChipsW + (maxLabelWithChipsW > 0 ? metrics.labelChipGap + maxLabelWithChipsW : 0))
+            : maxLabelWithChipsW;
+        const int maxRowW = (std::max)(desiredChipsAndLabelsW, (std::max)(maxNoChipRowW, footerW));
         const int rowCount = static_cast<int>(rows.size());
         const int desiredPanelW = metrics.paddingX * 2 + maxRowW;
         panelW = (std::min)(desiredPanelW, maxPanelW);
         panelH = metrics.paddingY * 2 + rowCount * metrics.lineHeight +
-            (std::max)(0, rowCount - 1) * metrics.rowGap;
+            (std::max)(0, rowCount - 1) * metrics.rowGap + metrics.footerHeight;
 
         cache.stage = static_cast<int>(ctx.stage);
         cache.hasHoveredWindow = ctx.hasHoveredWindow;
@@ -2916,10 +2961,12 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.isChinese = isChinese;
         cache.maxPanelW = maxPanelW;
         cache.maxPanelH = maxPanelH;
+        cache.maxChipsW = maxChipsW;
         cache.panelW = panelW;
         cache.panelH = panelH;
         cache.cachedLineHeight = metrics.lineHeight;
         cache.cachedChipH = chipH;
+        cache.cachedFooterH = metrics.footerHeight;
         cache.cachedVisibleRows = rows.size();
         cache.measureValid = true;
     }
@@ -2998,20 +3045,7 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.pixels.size() == static_cast<size_t>(spriteW) * static_cast<size_t>(spriteH);
 
     if (!cacheHit) {
-        Gdiplus::FontFamily segoeFamily(L"Segoe UI");
-        const Gdiplus::FontFamily* effectiveFamily = segoeFamily.IsAvailable()
-            ? &segoeFamily
-            : Gdiplus::FontFamily::GenericSansSerif();
-        Gdiplus::Font labelFont(
-            effectiveFamily,
-            static_cast<Gdiplus::REAL>(scalePx(14)),
-            Gdiplus::FontStyleRegular,
-            Gdiplus::UnitPixel);
-        Gdiplus::Font chipFont(
-            effectiveFamily,
-            static_cast<Gdiplus::REAL>(scalePx(12)),
-            Gdiplus::FontStyleRegular,
-            Gdiplus::UnitPixel);
+        HintFontSet fonts(isChinese, labelFontPx, chipFontPx, footerFontPx);
 
         cache.pixels.assign(static_cast<size_t>(spriteW) * static_cast<size_t>(spriteH), 0u);
         const RECT panelInSprite = {
@@ -3043,17 +3077,13 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
 
         Gdiplus::GraphicsPath bgPath(Gdiplus::FillModeWinding);
         ScreenshotBuildRoundedPathLocal(bgPath, panelInSprite, metrics.radius);
-        Gdiplus::SolidBrush bgBrush(Gdiplus::Color(242, 0x18, 0x18, 0x1B));
+        Gdiplus::SolidBrush bgBrush(Gdiplus::Color(208, 0x0A, 0x0A, 0x0D));
         graphics.FillPath(&bgBrush, &bgPath);
 
-        Gdiplus::SolidBrush labelMutedBrush(Gdiplus::Color(255, 0xA1, 0xA1, 0xAA));
-        Gdiplus::SolidBrush labelWarnBrush(Gdiplus::Color(255, 0xE4, 0xE4, 0xE7));
-        Gdiplus::SolidBrush chipTextBrush(Gdiplus::Color(255, 0xFC, 0xFC, 0xFC));
-        Gdiplus::Pen chipPen(
-            Gdiplus::Color(255, 0x52, 0x52, 0x5B),
-            static_cast<Gdiplus::REAL>(metrics.chipBorder));
-        chipPen.SetAlignment(Gdiplus::PenAlignmentInset);
-        chipPen.SetLineJoin(Gdiplus::LineJoinRound);
+        Gdiplus::SolidBrush labelWhiteBrush(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+        Gdiplus::SolidBrush labelWarnBrush(Gdiplus::Color(255, 0xFC, 0xD3, 0x4D));
+        Gdiplus::SolidBrush chipFillBrush(Gdiplus::Color(255, 0xFF, 0xFF, 0xFF));
+        Gdiplus::SolidBrush chipTextBrush(Gdiplus::Color(255, 0x11, 0x11, 0x14));
 
         Gdiplus::StringFormat labelFmt(Gdiplus::StringFormat::GenericTypographic());
         labelFmt.SetAlignment(Gdiplus::StringAlignmentNear);
@@ -3066,8 +3096,16 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         chipFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
         chipFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
 
+        Gdiplus::StringFormat footerFmt(Gdiplus::StringFormat::GenericTypographic());
+        footerFmt.SetAlignment(Gdiplus::StringAlignmentCenter);
+        footerFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        footerFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        footerFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+
         const int contentLeft = static_cast<int>(panelInSprite.left) + metrics.paddingX;
         const int contentRight = static_cast<int>(panelInSprite.right) - metrics.paddingX;
+        const int effectiveChipsColW = (std::min)(maxChipsW, (std::max)(0, contentRight - contentLeft));
+        const int chipsRight = contentLeft + effectiveChipsColW;
         int rowY = static_cast<int>(panelInSprite.top) + metrics.paddingY;
 
         for (size_t i = 0; i < rows.size(); ++i) {
@@ -3075,26 +3113,23 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
             const auto& mr = cache.measuredRows[i];
             const bool hasChips = !row.chips.empty() && mr.totalChipsW > 0;
             if (hasChips) {
-                int chipX = contentRight - mr.totalChipsW;
-                if (chipX < contentLeft) {
-                    chipX = contentLeft;
-                }
+                int chipX = (std::max)(contentLeft, chipsRight - mr.totalChipsW);
                 const int chipTop = rowY + (metrics.lineHeight - chipH) / 2;
                 const int chipBottom = chipTop + chipH;
                 for (size_t c = 0; c < row.chips.size(); ++c) {
                     const int chipW = mr.chipWidths[c];
                     const RECT chipRc = { chipX, chipTop, chipX + chipW, chipBottom };
-                    if (chipRc.right <= contentRight + 1) {
+                    if (chipRc.right <= chipsRight + 1) {
                         Gdiplus::GraphicsPath chipPath(Gdiplus::FillModeWinding);
                         ScreenshotBuildRoundedPathLocal(chipPath, chipRc, metrics.chipRadius);
-                        graphics.DrawPath(&chipPen, &chipPath);
+                        graphics.FillPath(&chipFillBrush, &chipPath);
                         if (row.chips[c] && row.chips[c][0]) {
                             const Gdiplus::RectF chipTextRect(
                                 static_cast<Gdiplus::REAL>(chipRc.left),
                                 static_cast<Gdiplus::REAL>(chipRc.top),
                                 static_cast<Gdiplus::REAL>(chipRc.right - chipRc.left),
                                 static_cast<Gdiplus::REAL>(chipRc.bottom - chipRc.top));
-                            graphics.DrawString(row.chips[c], -1, &chipFont, chipTextRect, &chipFmt, &chipTextBrush);
+                            graphics.DrawString(row.chips[c], -1, &fonts.chip, chipTextRect, &chipFmt, &chipTextBrush);
                         }
                     }
                     chipX += chipW + metrics.chipGap;
@@ -3102,21 +3137,50 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
             }
 
             if (row.label && row.label[0]) {
-                const int labelRight = hasChips
-                    ? (std::max)(contentLeft, contentRight - mr.totalChipsW - metrics.labelChipGap)
-                    : contentRight;
-                const int labelWidth = labelRight - contentLeft;
+                const int labelLeft = hasChips
+                    ? (std::min)(contentRight, chipsRight + metrics.labelChipGap)
+                    : contentLeft;
+                const int labelWidth = contentRight - labelLeft;
                 if (labelWidth > 0) {
                     const Gdiplus::RectF labelRect(
-                        static_cast<Gdiplus::REAL>(contentLeft),
+                        static_cast<Gdiplus::REAL>(labelLeft),
                         static_cast<Gdiplus::REAL>(rowY),
                         static_cast<Gdiplus::REAL>(labelWidth),
                         static_cast<Gdiplus::REAL>(metrics.lineHeight));
-                    Gdiplus::SolidBrush& brush = row.chips.empty() ? labelWarnBrush : labelMutedBrush;
-                    graphics.DrawString(row.label, -1, &labelFont, labelRect, &labelFmt, &brush);
+                    Gdiplus::SolidBrush& brush = row.chips.empty() ? labelWarnBrush : labelWhiteBrush;
+                    graphics.DrawString(row.label, -1, &fonts.label, labelRect, &labelFmt, &brush);
                 }
             }
             rowY += metrics.lineHeight + metrics.rowGap;
+        }
+
+        if (metrics.footerHeight > 0 && footerText && footerText[0]) {
+            const int footerTop = static_cast<int>(panelInSprite.bottom) - metrics.footerHeight;
+            graphics.SetClip(&bgPath);
+            Gdiplus::SolidBrush footerBgBrush(Gdiplus::Color(68, 0x00, 0x00, 0x00));
+            graphics.FillRectangle(
+                &footerBgBrush,
+                static_cast<INT>(panelInSprite.left),
+                static_cast<INT>(footerTop),
+                static_cast<INT>(panelInSprite.right - panelInSprite.left),
+                static_cast<INT>(metrics.footerHeight));
+            Gdiplus::Pen footerSepPen(
+                Gdiplus::Color(36, 0xFF, 0xFF, 0xFF),
+                static_cast<Gdiplus::REAL>(scalePx(1)));
+            const Gdiplus::REAL sepY = static_cast<Gdiplus::REAL>(footerTop) + 0.5f;
+            graphics.DrawLine(
+                &footerSepPen,
+                Gdiplus::PointF(static_cast<Gdiplus::REAL>(panelInSprite.left), sepY),
+                Gdiplus::PointF(static_cast<Gdiplus::REAL>(panelInSprite.right), sepY));
+            graphics.ResetClip();
+
+            const Gdiplus::RectF footerRect(
+                static_cast<Gdiplus::REAL>(contentLeft),
+                static_cast<Gdiplus::REAL>(footerTop),
+                static_cast<Gdiplus::REAL>((std::max)(1, contentRight - contentLeft)),
+                static_cast<Gdiplus::REAL>(metrics.footerHeight));
+            Gdiplus::SolidBrush footerTextBrush(Gdiplus::Color(232, 0xEC, 0xEC, 0xEF));
+            graphics.DrawString(footerText, -1, &fonts.footer, footerRect, &footerFmt, &footerTextBrush);
         }
         graphics.Flush(Gdiplus::FlushIntentionFlush);
 
