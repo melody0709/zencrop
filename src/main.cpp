@@ -1031,7 +1031,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         ScreenshotSession::Instance().HandleInPlaceOcrReady(msg, lParam);
         return 0;
     }
-    case WM_APP_OVERLAY_AUTOMOSAIC_READY: {
+    case WM_APP_OVERLAY_AUTOMOSAIC_READY:
+    case WM_APP_PIN_AUTOMOSAIC_READY: {
         ScreenshotSession::Instance().HandleOverlayAutoRedactReady(
             static_cast<uint64_t>(wParam), lParam);
         return 0;
@@ -1146,6 +1147,10 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 ScreenshotSession::Instance().HandleOverlayAutoRedactReady(
                     static_cast<uint64_t>(drainMsg.wParam), drainMsg.lParam);
             }
+        }
+        while (PeekMessageW(&drainMsg, hwnd, WM_APP_PIN_AUTOMOSAIC_READY, WM_APP_PIN_AUTOMOSAIC_READY, PM_REMOVE)) {
+            ScreenshotSession::Instance().HandleOverlayAutoRedactReady(
+                static_cast<uint64_t>(drainMsg.wParam), drainMsg.lParam);
         }
         AlwaysOnTopManager::Instance().UnpinAll();
         MiniHttpServer::Instance().Stop();

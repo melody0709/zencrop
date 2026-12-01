@@ -1,5 +1,6 @@
 #pragma once
 
+#include "ocr/AutoRedactDetector.h"
 #include "screenshot/InPlaceOcrOverlay.h"
 #include "screenshot/PinnedImageState.h"
 
@@ -22,6 +23,8 @@ struct PinnedImageCallbacks {
     std::function<bool(HWND targetWindow, UINT completionMsg, RECT anchorRect, HBITMAP bitmap, uint64_t requestId)> onRequestInPlaceOcr;
     std::function<bool(HWND owner, RECT anchorRect, const std::wstring& text)> onRequestTranslateText;
     std::function<bool(HWND owner, HBITMAP bitmap, bool alphaPremultiplied)> onSaveImageAs;
+    std::function<bool(HWND targetWindow, UINT completionMsg, uint64_t generation, RECT sourceRect, HBITMAP bitmap, bool wholeLine, int mosaicMode)> onRequestAutoMosaicScan;
+    std::function<void(HWND targetWindow)> onCancelAutoMosaicScan;
 };
 
 class PinnedImageWindow {
@@ -62,6 +65,7 @@ public:
     void ReplaceImageFromFileAsync(const std::wstring& path);
     void DeliverFileReplacement(uint64_t generation, PinnedRasterData raster);
     void DeliverInPlaceOcrResult(uint64_t requestId, OcrOutput output);
+    void DeliverAutoMosaicResult(uint64_t generation, AutoRedactOverlayResult result);
     void RequestClose();
 
 private:

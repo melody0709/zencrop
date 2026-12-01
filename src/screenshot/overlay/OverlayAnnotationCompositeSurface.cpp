@@ -30,6 +30,7 @@ bool ScreenshotRenderAnnotationCompositeSurface(
     bool includeSelectionOverlay,
     int renderDpi,
     POINT pointerCanvas,
+    POINT mosaicGridOrigin,
     bool recordDrafts) {
     if (!destPixels || !cleanBasePixels || width <= 0 || height <= 0) return false;
     const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
@@ -84,6 +85,7 @@ bool ScreenshotRenderAnnotationCompositeSurface(
         content.width = width;
         content.height = height;
         content.screenOrigin = { 0, 0 };
+        content.mosaicGridOrigin = mosaicGridOrigin;
         content.cropBounds = { 0, 0, width, height };
         content.frozenPixels = cleanBasePixels;
         content.frozenWidth = width;
@@ -95,6 +97,8 @@ bool ScreenshotRenderAnnotationCompositeSurface(
         content.eraserPenWidth = ScreenshotEditorToolStyleOf(editorState).eraserPenWidth;
         content.magnifierPenWidth = ScreenshotEditorToolStyleOf(editorState).magnifierPenWidth;
         content.mosaicStrength = ScreenshotEditorMosaicStrength(editorState);
+        content.mosaicBlurStrength = ScreenshotEditorBlurStrength(editorState);
+        content.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(editorState));
         content.magnifierRoundedRadius = ScreenshotEditorMagnifierStyleOf(editorState).roundedRadius;
         content.magnifierMagnification = ScreenshotEditorMagnifierMagnification(editorState);
         content.watermarkFontSize = ScreenshotEditorWatermarkStyleOf(editorState).fontSize;
@@ -106,7 +110,6 @@ bool ScreenshotRenderAnnotationCompositeSurface(
         content.textCaretIndex = !content.textEditingId.empty() ? ScreenshotEditorTextCaretIndex(editorState) : 0;
         content.clampArrowPoints = false;
         content.clampRectsToCrop = true;
-        content.phase = ScreenshotAnnotationContentPhase::All;
 
         ScreenshotAnnotationRenderContentLocal(content);
 
@@ -179,7 +182,9 @@ bool ScreenshotRenderAnnotationCompositeSurface(
                            activeTool == ScreenshotToolbarCommand::ToolAutoMosaic) {
                     preview.pathMode = (activeTool == ScreenshotToolbarCommand::ToolMosaic &&
                                         ScreenshotEditorIsMosaicPencilMode(editorState)) ? 1 : 2;
-                    preview.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(editorState), 0), 1);
+                    preview.mosaicMode = ScreenshotEditorMosaicMode(editorState);
+                    preview.mosaicBlurStrength = ScreenshotEditorBlurStrength(editorState);
+                    preview.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(editorState));
                     if (preview.pathMode == 1) preview.points = freehandPoints;
                 } else if (activeTool == ScreenshotToolbarCommand::ToolEraser) {
                     preview.pathMode = ScreenshotEditorIsEraserPencilMode(editorState) ? 1 : 2;

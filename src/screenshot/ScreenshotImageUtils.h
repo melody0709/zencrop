@@ -47,6 +47,7 @@ void ScreenshotDrawMarkerAnnotationLocal(
 // S-F-9: sole Mosaic draw (preview + export dual bodies deleted).
 // local coords already target-pixel. hdc optional (rotated GDI+ path needs it).
 // clipLocal bounds the effect (crop or full surface).
+// gridOrigin is added to target-pixel coordinates to form shared world/screen grid alignment.
 void ScreenshotDrawMosaicAnnotationLocal(
     DWORD* pixels,
     int width,
@@ -61,7 +62,9 @@ void ScreenshotDrawMosaicAnnotationLocal(
     const POINT* localPoints,
     int localPointCount,
     double angleDegrees,
-    RECT clipLocal);
+    RECT clipLocal,
+    COLORREF solidColor = RGB(0, 0, 0),
+    POINT gridOrigin = {});
 
 bool ScreenshotBuildRoundedAlphaMaskLocal(std::vector<unsigned char>& mask, int rectW, int rectH, int roundedRadius);
 void ScreenshotApplyRoundedAlphaMaskLocal(DWORD* pixels, int width, int height, RECT rect, int roundedRadius);

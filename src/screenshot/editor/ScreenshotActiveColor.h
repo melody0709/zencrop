@@ -26,6 +26,12 @@ inline int ScreenshotEditorActiveColorIndex(const ScreenshotEditorState& state)
         return ScreenshotPresetColorIndexFromColorLocal(
             static_cast<COLORREF>(ScreenshotEditorWatermarkStyleOf(state).color));
     }
+    if ((ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMosaic) ||
+        ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolAutoMosaic)) &&
+        ScreenshotEditorMosaicMode(state) == 2) {
+        return ScreenshotPresetColorIndexFromColorLocal(
+            static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(state)));
+    }
     const auto& pureColors = ScreenshotEditorColorIndicesOf(state);
     if (ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolGeometry)) {
         return pureColors.geometryColorIndex;
@@ -49,6 +55,11 @@ inline COLORREF ScreenshotEditorActiveColor(const ScreenshotEditorState& state)
     }
     if (ScreenshotEditorIsWatermarkColorTargetActive(state)) {
         return static_cast<COLORREF>(ScreenshotEditorWatermarkStyleOf(state).color);
+    }
+    if ((ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMosaic) ||
+        ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolAutoMosaic)) &&
+        ScreenshotEditorMosaicMode(state) == 2) {
+        return static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(state));
     }
     if (ScreenshotEditorUsesCustomColor(state)) {
         return static_cast<COLORREF>(ScreenshotEditorCustomColor(state));

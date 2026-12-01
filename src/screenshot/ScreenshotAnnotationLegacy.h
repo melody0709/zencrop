@@ -53,7 +53,9 @@ struct ScreenshotAnnotation {
     double angle = 0.0;
     int pathMode = 0; // 1=free path, 2=rect, 3=ellipse
     int markerBlendMode = 0; // 0=Multiply, 1=Translucent/SourceOver
-    int mosaicMode = 0; // 0=pixelate, 1=blur
+    int mosaicMode = 0; // 0=pixelate, 1=blur, 2=solid fill
+    int mosaicBlurStrength = 10;
+    COLORREF mosaicSolidColor = RGB(0, 0, 0);
     std::vector<POINT> points;
     POINT auxPoint = {};
     int brokenLineMode = 0;

@@ -19,12 +19,12 @@ int main() {
     Expect(count == kScreenshotMainToolbarFixedSlotCount, "count matches constant");
     Expect(count == 12, "fixed slot count 12");
 
-    Expect(ScreenshotMainToolbarCountFixedSlots(ScreenshotMainToolbarSlotKind::PopupGroup) == 4,
-        "4 popup groups");
+    Expect(ScreenshotMainToolbarCountFixedSlots(ScreenshotMainToolbarSlotKind::PopupGroup) == 5,
+        "5 popup groups");
     Expect(ScreenshotMainToolbarCountFixedSlots(ScreenshotMainToolbarSlotKind::GapLine) == 2,
         "2 gap lines");
-    Expect(ScreenshotMainToolbarCountFixedSlots(ScreenshotMainToolbarSlotKind::Button) == 6,
-        "6 buttons");
+    Expect(ScreenshotMainToolbarCountFixedSlots(ScreenshotMainToolbarSlotKind::Button) == 5,
+        "5 buttons");
 
     // First slot MoveToolbar.
     Expect(slots[0].kind == ScreenshotMainToolbarSlotKind::Button, "slot0 button");
@@ -94,9 +94,9 @@ int main() {
         const int total = ScreenshotMainToolbarTotalWidth(
             kinds, actions, kScreenshotMainToolbarFixedSlotCount,
             normalButton, actionButtonSize, actionMarginX, dropdownW, gapW);
-        // 4 popup groups + 6 buttons + 2 gaps (all action=false)
+        // 5 popup groups + 5 buttons + 2 gaps (all action=false)
         const int expected =
-            4 * (normalButton + dropdownW) + 6 * normalButton + 2 * gapW;
+            5 * (normalButton + dropdownW) + 5 * normalButton + 2 * gapW;
         Expect(total == expected, "fixed catalog total width");
     }
 

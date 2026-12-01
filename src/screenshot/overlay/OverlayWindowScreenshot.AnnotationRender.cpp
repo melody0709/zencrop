@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "screenshot/OverlayWindow.h"
 
+#include "core/Language.h"
 #include "screenshot/ScreenshotAnnotationGeometry.h"
 #include "screenshot/ScreenshotAnnotationHelpers.h"
 #include "screenshot/ScreenshotImageUtils.h"
@@ -43,11 +44,15 @@ void OverlayWindow::DrawScreenshotAnnotations() {
         ScreenshotEditorIsEraserPencilMode(m_editorState) &&
         AnnotationRenderContextIsLivePreview(renderCtx) &&
         PtInRect(&cropRcForEraser, POINT{ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
+    const bool showAutoMosaicOverlay =
+        activeTool == ScreenshotToolbarCommand::ToolAutoMosaic &&
+        (m_autoMosaicCtrl.IsScanInProgress() || m_autoMosaicCtrl.IsScanCompleted());
     // S-E-CLOSE-13: empty early-out Document sole (projection dual empty-check residual deleted).
     if (m_annotationDocument.empty() &&
         !ScreenshotEditorIsDrawingAnnotation(m_editorState) &&
         !ScreenshotEditorIsDrawingBrokenLinePath(m_editorState) &&
-        !showEraserBrushHead) return;
+        !showEraserBrushHead &&
+        !showAutoMosaicOverlay) return;
 
     auto toLocal = [this](POINT pt) -> POINT {
         return { pt.x - ScreenshotEditorScreenRectLeft(m_editorState), pt.y - ScreenshotEditorScreenRectTop(m_editorState) };
@@ -117,6 +122,8 @@ void OverlayWindow::DrawScreenshotAnnotations() {
     content.eraserPenWidth = ScreenshotEditorToolStyleOf(m_editorState).eraserPenWidth;
     content.magnifierPenWidth = ScreenshotEditorToolStyleOf(m_editorState).magnifierPenWidth;
     content.mosaicStrength = ScreenshotEditorMosaicStrength(m_editorState);
+    content.mosaicBlurStrength = ScreenshotEditorBlurStrength(m_editorState);
+    content.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(m_editorState));
     content.magnifierRoundedRadius = ScreenshotEditorMagnifierStyleOf(m_editorState).roundedRadius;
     content.magnifierMagnification = ScreenshotEditorMagnifierMagnification(m_editorState);
     content.watermarkFontSize = ScreenshotEditorWatermarkStyleOf(m_editorState).fontSize;
@@ -257,7 +264,9 @@ void OverlayWindow::DrawScreenshotAnnotations() {
         } else if (activeTool == ScreenshotToolbarCommand::ToolMosaic ||
             activeTool == ScreenshotToolbarCommand::ToolAutoMosaic) {
             preview.pathMode = activeTool == ScreenshotToolbarCommand::ToolMosaic && ScreenshotEditorIsMosaicPencilMode(m_editorState) ? 1 : 2;
-            preview.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 1);
+            preview.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 2);
+            preview.mosaicBlurStrength = ScreenshotEditorBlurStrength(m_editorState);
+            preview.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(m_editorState));
             preview.points = preview.pathMode == 1 ? m_screenshotFreehandPoints : std::vector<POINT>{};
             if (preview.pathMode == 1 &&
                 (preview.points.empty() ||
@@ -287,6 +296,17 @@ void OverlayWindow::DrawScreenshotAnnotations() {
     if (showEraserBrushHead) {
         drawEraserBrushHead(POINT{ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) }, ScreenshotEditorToolStyleOf(m_editorState).eraserPenWidth);
     }
+
+    m_autoMosaicCtrl.RenderOverlay(
+        m_pixels,
+        m_bitmapWidth,
+        m_bitmapHeight,
+        m_memDc,
+        content.screenOrigin,
+        m_window ? static_cast<int>(GetDpiForWindow(m_window)) : 96,
+        S::IsChinese(),
+        activeTool == ScreenshotToolbarCommand::ToolAutoMosaic,
+        true);
 
     GdiFlush();
 

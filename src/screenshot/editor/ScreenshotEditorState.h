@@ -115,12 +115,15 @@ struct ScreenshotEditorPostProcessStyle {
 struct ScreenshotEditorEffectStyle {
     int geometryRoundedRadius = 21;
     int markerBlendMode = 0;   // 0=Multiply, 1=Translucent
-    int mosaicMode = 0;        // 0=Mosaic, 1=Blur
-    int mosaicStrength = 14;
+    int mosaicMode = 0;        // 0=Mosaic, 1=Blur, 2=SolidFill
+    int mosaicStrength = 6;
+    int blurStrength = 10;
+    unsigned int mosaicSolidColor = 0x00000000;
     int serialType = 0;
     int serialCounter = 1;
     bool autoMosaicSync = true;
     bool autoMosaicWholeLine = false;
+    bool autoProcessPrivacyMosaic = true;
 };
 
 // Dual-write crop-session prefs (Stage 2 S-B OWN-68 / OWN-88).
@@ -1177,6 +1180,26 @@ inline int ScreenshotEditorMosaicMode(const ScreenshotEditorState& state)
 inline int ScreenshotEditorMosaicStrength(const ScreenshotEditorState& state)
 {
     return state.effectStyle.mosaicStrength;
+}
+
+inline int ScreenshotEditorBlurStrength(const ScreenshotEditorState& state)
+{
+    return state.effectStyle.blurStrength;
+}
+
+inline unsigned int ScreenshotEditorMosaicSolidColor(const ScreenshotEditorState& state)
+{
+    return state.effectStyle.mosaicSolidColor;
+}
+
+inline bool ScreenshotEditorIsAutoProcessPrivacyMosaic(const ScreenshotEditorState& state)
+{
+    return state.effectStyle.autoProcessPrivacyMosaic;
+}
+
+inline int ScreenshotEditorMosaicActiveStrength(const ScreenshotEditorState& state)
+{
+    return state.effectStyle.mosaicMode == 1 ? state.effectStyle.blurStrength : state.effectStyle.mosaicStrength;
 }
 
 inline int ScreenshotEditorSerialType(const ScreenshotEditorState& state)

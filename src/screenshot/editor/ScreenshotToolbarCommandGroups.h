@@ -67,7 +67,8 @@ inline bool ScreenshotToolbarIsPrimaryToolGroupOpen(ScreenshotToolbarCommand com
     return command == ScreenshotToolbarCommand::OpenGeometryGroup ||
         command == ScreenshotToolbarCommand::OpenMarkerGroup ||
         command == ScreenshotToolbarCommand::OpenArrowGroup ||
-        command == ScreenshotToolbarCommand::OpenTextGroup;
+        command == ScreenshotToolbarCommand::OpenTextGroup ||
+        command == ScreenshotToolbarCommand::OpenMosaicGroup;
 }
 
 // S-C-1: pure sole definition of "drawing toolbar tool" (Host IsScreenshotToolCommand deleted).

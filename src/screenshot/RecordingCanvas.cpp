@@ -82,7 +82,8 @@ bool RecordingCanvas::Reposition(RECT region, bool moveWithRegion) {
     editor_.History().translateAll(offset);
     bounds_ = region;
     previewFrame_.store(nullptr);
-    editor_.SetCanvasBounds({0, 0, region.right - region.left, region.bottom - region.top}, GetDpiForWindow(window_));
+    editor_.SetCanvasBounds({0, 0, region.right - region.left, region.bottom - region.top},
+        GetDpiForWindow(window_), {-offset.x, -offset.y});
     Publish();
     return true;
 }

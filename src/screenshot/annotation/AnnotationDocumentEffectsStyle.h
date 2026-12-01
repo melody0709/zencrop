@@ -98,6 +98,9 @@ struct ScreenshotAnnotationMosaicDrawStyle {
     int penWidth = 0;
     int pathMode = 0;
     int mosaicMode = 0;
+    int blurStrength = 0;
+    bool hasSolidColor = false;
+    COLORREF solidColor = RGB(0, 0, 0);
 };
 
 inline bool ScreenshotAnnotationDocumentResolveMosaicDrawStyle(
@@ -122,7 +125,10 @@ inline bool ScreenshotAnnotationDocumentResolveMosaicDrawStyle(
     out.penWidth = item->getInt(AnnotationProperty::PenWidth, 0);
     out.pathMode = item->getInt(AnnotationProperty::PathMode, 0);
     out.mosaicMode =
-        (std::min)((std::max)(item->getInt(AnnotationProperty::MosaicMode, 0), 0), 1);
+        (std::min)((std::max)(item->getInt(AnnotationProperty::MosaicMode, 0), 0), 2);
+    out.blurStrength = item->getInt(AnnotationProperty::BlurStrength, 0);
+    out.hasSolidColor = item->hasProperty(AnnotationProperty::Color);
+    out.solidColor = out.hasSolidColor ? item->getColor(AnnotationProperty::Color, RGB(0, 0, 0)) : RGB(0, 0, 0);
     return true;
 }
 
@@ -132,7 +138,10 @@ ScreenshotAnnotationMosaicDrawStyleFromHost(const ScreenshotAnnotation& ann)
     ScreenshotAnnotationMosaicDrawStyle s;
     s.penWidth = ann.penWidth;
     s.pathMode = ann.pathMode;
-    s.mosaicMode = ann.mosaicMode;
+    s.mosaicMode = (std::min)((std::max)(ann.mosaicMode, 0), 2);
+    s.blurStrength = ann.mosaicBlurStrength;
+    s.hasSolidColor = true;
+    s.solidColor = ann.mosaicSolidColor;
     return s;
 }
 

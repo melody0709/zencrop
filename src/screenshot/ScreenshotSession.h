@@ -77,6 +77,7 @@ public:
         HBITMAP croppedBitmap,
         bool wholeLine,
         int mosaicMode);
+    void CancelAutoRedactScan(HWND targetWindow);
     void HandleOverlayAutoRedactReady(uint64_t generation, LPARAM lParam);
 
     bool StartTranslation(HWND owner, RECT sourceRect, HBITMAP hBitmap);

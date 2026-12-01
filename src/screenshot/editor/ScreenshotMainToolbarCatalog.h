@@ -57,6 +57,13 @@ inline const ScreenshotToolbarCommand kScreenshotMainToolbarTextGroup[] = {
 inline constexpr size_t kScreenshotMainToolbarTextGroupCount =
     sizeof(kScreenshotMainToolbarTextGroup) / sizeof(kScreenshotMainToolbarTextGroup[0]);
 
+inline const ScreenshotToolbarCommand kScreenshotMainToolbarMosaicGroup[] = {
+    ScreenshotToolbarCommand::ToolMosaic,
+    ScreenshotToolbarCommand::ToolAutoMosaic
+};
+inline constexpr size_t kScreenshotMainToolbarMosaicGroupCount =
+    sizeof(kScreenshotMainToolbarMosaicGroup) / sizeof(kScreenshotMainToolbarMosaicGroup[0]);
+
 // Fixed main-toolbar slots BEFORE dynamic function-area AlwaysShow rows and More.
 // Host appends function-area rows + More after this catalog.
 // PopupGroup.command is sticky default; Host replaces with tool-group memory when present.
@@ -77,8 +84,9 @@ inline const ScreenshotMainToolbarSlot kScreenshotMainToolbarFixedSlots[] = {
       kScreenshotMainToolbarTextGroup, kScreenshotMainToolbarTextGroupCount },
     { ScreenshotMainToolbarSlotKind::Button, ScreenshotToolbarCommand::ToolSerial,
       ScreenshotToolbarCommand::Confirm, nullptr, 0 },
-    { ScreenshotMainToolbarSlotKind::Button, ScreenshotToolbarCommand::ToolMosaic,
-      ScreenshotToolbarCommand::Confirm, nullptr, 0 },
+    { ScreenshotMainToolbarSlotKind::PopupGroup, ScreenshotToolbarCommand::ToolMosaic,
+      ScreenshotToolbarCommand::OpenMosaicGroup,
+      kScreenshotMainToolbarMosaicGroup, kScreenshotMainToolbarMosaicGroupCount },
     { ScreenshotMainToolbarSlotKind::Button, ScreenshotToolbarCommand::ToolEraser,
       ScreenshotToolbarCommand::Confirm, nullptr, 0 },
     { ScreenshotMainToolbarSlotKind::GapLine, ScreenshotToolbarCommand::Confirm,

@@ -11,13 +11,6 @@
 // S-D/S-F: shared Preview/Export annotation-content coordinator. Callers own
 // surface lifetime and annotation projection; this owner owns tool dispatch,
 // local-space policy, source-pixel policy, and HighLight batch rendering.
-enum class ScreenshotAnnotationContentPhase {
-    All = 0,
-    ExportAxisMosaic,
-    ExportRotatedMosaic,
-    ExportPathMosaic,
-};
-
 struct ScreenshotAnnotationContentRenderContext {
     HDC hdc = nullptr;
     DWORD* pixels = nullptr;
@@ -36,6 +29,9 @@ struct ScreenshotAnnotationContentRenderContext {
     int eraserPenWidth = 0;
     int magnifierPenWidth = 0;
     int mosaicStrength = 0;
+    int mosaicBlurStrength = 0;
+    COLORREF mosaicSolidColor = RGB(0, 0, 0);
+    POINT mosaicGridOrigin = {};
     int magnifierRoundedRadius = 0;
     int magnifierMagnification = 100;
     int watermarkFontSize = 0;
@@ -44,10 +40,8 @@ struct ScreenshotAnnotationContentRenderContext {
     std::wstring textEditingId;
     int textSelectionAnchor = -1;
     int textCaretIndex = 0;
-    bool mosaicPathOnly = false;
     bool clampArrowPoints = false;
     bool clampRectsToCrop = false;
-    ScreenshotAnnotationContentPhase phase = ScreenshotAnnotationContentPhase::All;
 };
 
 inline POINT ScreenshotAnnotationContentToLocal(
@@ -80,17 +74,6 @@ inline void ScreenshotAnnotationRenderContentLocal(
     for (const ScreenshotAnnotation& ann : *ctx.annotations) {
         const bool isMosaic = ann.type == ScreenshotToolbarCommand::ToolMosaic ||
             ann.type == ScreenshotToolbarCommand::ToolAutoMosaic;
-        if (ctx.phase != ScreenshotAnnotationContentPhase::All) {
-            if (!isMosaic) continue;
-            const auto style = ScreenshotAnnotationResolveMosaicDrawStyle(document, ann);
-            const bool rotated = !IsZeroAngleLocal(
-                IsRotatableGeometryScreenshotAnnotationLocal(ann) ? ann.angle : 0.0);
-            const bool matches =
-                (ctx.phase == ScreenshotAnnotationContentPhase::ExportAxisMosaic && style.pathMode != 1 && !rotated) ||
-                (ctx.phase == ScreenshotAnnotationContentPhase::ExportRotatedMosaic && style.pathMode != 1 && rotated) ||
-                (ctx.phase == ScreenshotAnnotationContentPhase::ExportPathMosaic && style.pathMode == 1);
-            if (!matches) continue;
-        }
         const POINT start = ClampPointToRectLocal(ann.start, ctx.cropBounds);
         const POINT end = ClampPointToRectLocal(ann.end, ctx.cropBounds);
         if (ScreenshotAnnotationRendererIsSharedVectorTool(ann.type)) {
@@ -159,23 +142,25 @@ inline void ScreenshotAnnotationRenderContentLocal(
                 ScreenshotAnnotationContentToLocal(ctx, GetRectLikeAnnotationRectLocal(ann)));
         } else if (isMosaic) {
             const auto style = ScreenshotAnnotationResolveMosaicDrawStyle(document, ann);
-            if (!ctx.mosaicPathOnly || style.pathMode == 1) {
-                std::vector<POINT> localPoints;
-                if (style.pathMode == 1 && !ann.points.empty()) {
-                    localPoints.reserve(ann.points.size());
-                    for (const POINT point : ann.points) localPoints.push_back(ScreenshotAnnotationContentToLocal(ctx, point));
-                }
-                ScreenshotAnnotationRenderMosaicLocal(
-                    ctx.pixels, ctx.width, ctx.height, ctx.hdc, document, ann,
-                    ScreenshotAnnotationContentToLocal(ctx, ann.start),
-                    ScreenshotAnnotationContentToLocal(ctx, ann.end),
-                    localPoints.empty() ? nullptr : localPoints.data(),
-                    static_cast<int>(localPoints.size()),
-                    ScreenshotAnnotationContentToLocal(ctx, ctx.cropBounds),
-                    style.pathMode == 1 && ctx.mosaicPathPenWidth > 0
-                        ? ctx.mosaicPathPenWidth : ctx.mosaicPenWidth,
-                    ctx.mosaicStrength);
+            std::vector<POINT> localPoints;
+            if (style.pathMode == 1 && !ann.points.empty()) {
+                localPoints.reserve(ann.points.size());
+                for (const POINT point : ann.points) localPoints.push_back(ScreenshotAnnotationContentToLocal(ctx, point));
             }
+            GdiFlush();
+            ScreenshotAnnotationRenderMosaicLocal(
+                ctx.pixels, ctx.width, ctx.height, ctx.hdc, document, ann,
+                ScreenshotAnnotationContentToLocal(ctx, ann.start),
+                ScreenshotAnnotationContentToLocal(ctx, ann.end),
+                localPoints.empty() ? nullptr : localPoints.data(),
+                static_cast<int>(localPoints.size()),
+                ScreenshotAnnotationContentToLocal(ctx, ctx.cropBounds),
+                style.pathMode == 1 && ctx.mosaicPathPenWidth > 0
+                    ? ctx.mosaicPathPenWidth : ctx.mosaicPenWidth,
+                ctx.mosaicStrength,
+                ctx.mosaicBlurStrength,
+                ctx.mosaicSolidColor,
+                ctx.mosaicGridOrigin);
         } else if (ann.type == ScreenshotToolbarCommand::ToolEraser) {
             const auto style = ScreenshotAnnotationResolveEraserDrawStyle(document, ann);
             std::vector<POINT> localPoints;

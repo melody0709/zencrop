@@ -900,7 +900,8 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
     const std::wstring highLightOpacityText = WideFormatIntLabel(
         ScreenshotEditorHighLightOpacity(editorState));
     const wchar_t* markerBlendText = ScreenshotEditorMarkerBlendMode(editorState) == 0 ? L"Multiply" : L"Translucent";
-    const wchar_t* mosaicModeText = ScreenshotEditorMosaicMode(editorState) == 1 ? L"Blur" : L"Mosaic";
+    const int mosaicModeVal = ScreenshotEditorMosaicMode(editorState);
+    const wchar_t* mosaicModeText = mosaicModeVal == 1 ? L"Blur" : (mosaicModeVal == 2 ? L"Solid fill" : L"Mosaic");
     const auto& pureMagStyle = ScreenshotEditorMagnifierStyleOf(editorState);
     const wchar_t* magnifierLinkText = pureMagStyle.linkType == 0 ? L"Line" :
         (pureMagStyle.linkType == 1 ? L"Dot Line" :
@@ -1174,14 +1175,34 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
         add(ConfigControlKind::GapLine, L"", 12);
         add(ConfigControlKind::Combo, mosaicModeText, 120, false,
             0, L"", ScreenshotToolbarCommand::ConfigMosaicMode);
-        add(ConfigControlKind::Slider, L"", 160, false,
-            0, L"", ScreenshotToolbarCommand::ConfigMosaicStrengthSet);
+        if (mosaicModeVal == 2) {
+            add(ConfigControlKind::ColorPalette, L"");
+        } else {
+            add(ConfigControlKind::Slider, L"", 160, false,
+                0, L"", ScreenshotToolbarCommand::ConfigMosaicStrengthSet);
+        }
         add(ConfigControlKind::GapLine, L"", 12);
         add(ConfigControlKind::Button, L"Auto Redact", 0, false,
             0, L"", ScreenshotToolbarCommand::ConfigAutoMosaicRun);
-        add(ConfigControlKind::Toggle, L"Whole line", 0,
-            ScreenshotEditorIsAutoMosaicWholeLine(editorState), 0, L"",
-            ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine);
+        add(ConfigControlKind::Toggle, L"Sync", 0,
+            ScreenshotEditorIsAutoMosaicSync(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleAutoMosaicSync);
+        break;
+    case ScreenshotToolbarCommand::ToolAutoMosaic:
+        add(ConfigControlKind::Combo, mosaicModeText, 120, false,
+            0, L"", ScreenshotToolbarCommand::ConfigMosaicMode);
+        if (mosaicModeVal == 2) {
+            add(ConfigControlKind::ColorPalette, L"");
+        } else {
+            add(ConfigControlKind::Slider, L"", 160, false,
+                0, L"", ScreenshotToolbarCommand::ConfigMosaicStrengthSet);
+        }
+        add(ConfigControlKind::GapLine, L"", 12);
+        add(ConfigControlKind::Toggle, L"Sync", 0,
+            ScreenshotEditorIsAutoMosaicSync(editorState), 0, L"",
+            ScreenshotToolbarCommand::ConfigToggleAutoMosaicSync);
+        add(ConfigControlKind::Button, L"Auto Redact", 0, false,
+            0, L"", ScreenshotToolbarCommand::ConfigAutoMosaicRun);
         break;
     case ScreenshotToolbarCommand::ToolEraser:
         add(ConfigControlKind::IconRadioGroup, L"PathMode", 64, !ScreenshotEditorIsEraserPencilMode(editorState),
@@ -1487,8 +1508,15 @@ static RECT ScreenshotDrawToolbarConfigPrimarySurface(
         if (control.command == ScreenshotToolbarCommand::ConfigHighLightOpacitySet) {
             value = ScreenshotEditorHighLightOpacity(state);
         } else if (control.command == ScreenshotToolbarCommand::ConfigMosaicStrengthSet) {
-            value = ScreenshotEditorMosaicStrength(state);
-            maxValue = kScreenshotMosaicStrengthMaxLocal;
+            if (ScreenshotEditorMosaicMode(state) == 1) {
+                minValue = 3;
+                maxValue = 50;
+                value = ScreenshotEditorBlurStrength(state);
+            } else {
+                minValue = 2;
+                maxValue = kScreenshotMosaicStrengthMaxLocal;
+                value = ScreenshotEditorMosaicStrength(state);
+            }
         }
         value = (std::min)((std::max)(value, minValue), maxValue);
         int activeRight = trackLeft;
@@ -2146,6 +2174,7 @@ static ScreenshotConfigTertiaryDrawResult ScreenshotDrawToolbarConfigTertiaryMen
         std::vector<TertiaryItem> itemsMosaic = {
             { L"Mosaic", ScreenshotToolbarCommand::ConfigMosaicModeMosaic, 0, true, false },
             { L"Blur", ScreenshotToolbarCommand::ConfigMosaicModeBlur, 1, true, false },
+            { L"Solid fill", ScreenshotToolbarCommand::ConfigMosaicModeSolidFill, 2, true, false },
         };
         drawTertiaryMenu(findButton(ScreenshotToolbarCommand::ConfigMosaicMode), itemsMosaic, 142, ScreenshotEditorMosaicMode(state));
     } else if (ScreenshotEditorIsOpenTertiary(state, ScreenshotToolbarCommand::ConfigSerialType) /* OWN-83 pure */) {
@@ -3543,7 +3572,8 @@ bool ScreenshotRenderPinnedToolbarSurface(
     if (recording) {
         std::erase_if(controls, [](const auto& control) {
             return control.command == ScreenshotToolbarCommand::ConfigAutoMosaicRun ||
-                control.command == ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine;
+                control.command == ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine ||
+                control.command == ScreenshotToolbarCommand::ConfigToggleAutoMosaicSync;
         });
         if (!controls.empty() && controls.back().kind == ConfigControlKind::GapLine) controls.pop_back();
     }

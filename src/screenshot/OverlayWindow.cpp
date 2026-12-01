@@ -46,6 +46,7 @@ static const UINT_PTR ScreenshotRefreshTimerId = 0x5A15;
 static const UINT_PTR ScreenshotToolbarTooltipTimerId = 0x5A16;
 static const UINT_PTR ToastHideTimerId = 0x5A17;
 static const UINT_PTR QrDetectTimerId = 0x5A19;
+static const UINT_PTR AutoMosaicScanTimerId = 0x5A1A;
 static const DWORD RectAnimationFrameMs = 16;
 static const DWORD ScreenshotRefreshFrameMs = 150;
 static const DWORD ScreenshotToolbarTooltipDelayMs = 1000;
@@ -483,7 +484,7 @@ OverlayWindow::~OverlayWindow() {
     if (m_detectorThread) {
         m_detectorThread->Stop();
     }
-    ++m_autoRedactGen;
+    CancelAutoRedactScanState();
     CancelQrDetection();
     if (m_qrState) {
         m_qrState->Shutdown();
@@ -494,6 +495,7 @@ OverlayWindow::~OverlayWindow() {
         KillTimer(m_window, ScreenshotToolbarTooltipTimerId);
         KillTimer(m_window, ToastHideTimerId);
         KillTimer(m_window, QrDetectTimerId);
+        KillTimer(m_window, AutoMosaicScanTimerId);
 
         // NEW-4: drain any WM_APP_SMART_RESULT_READY that the background thread
         // posted between Stop() returning and window destruction. Stop() only
@@ -1033,6 +1035,11 @@ void OverlayWindow::ClampCropRect() {
         crop.bottom = cy + MinCropSize / 2;
     }
     ScreenshotEditorSyncCropRect(m_editorState, crop.left, crop.top, crop.right, crop.bottom);
+    const RECT scannedCrop = m_autoMosaicCtrl.ScannedSourceRect();
+    if (!EqualRect(&crop, &scannedCrop) && m_autoMosaicCtrl.IsScanInProgress()) {
+        CancelAutoRedactScanState();
+    }
+    m_autoMosaicCtrl.InvalidateIfSelectionChanged(crop);
     if ((m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending()) && !EqualRect(&crop, &m_inPlaceOcrCrop)) {
         m_inPlaceOcr.Deactivate(false);
     }
@@ -1095,6 +1102,13 @@ void OverlayWindow::UpdateCursorForPoint(POINT pt) {
             SetCursor(LoadCursorW(nullptr, IDC_IBEAM));
             return;
         }
+    }
+
+    if (ScreenshotEditorIsScreenshotMode(m_editorState) && m_state == OverlayState::Adjust &&
+        ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+        !m_autoMosaicCtrl.HoveredIndices().empty()) {
+        SetCursor(LoadCursorW(nullptr, IDC_HAND));
+        return;
     }
 
     if (ScreenshotEditorIsScreenshotMode(m_editorState) && m_state == OverlayState::Adjust &&
@@ -2001,6 +2015,27 @@ bool OverlayWindow::DeliverInPlaceOcrResult(uint64_t requestId, OcrOutput out) {
     return true;
 }
 
+void OverlayWindow::PresentAutoRedactResultSummaryToast(size_t created, bool textScanCompleted) {
+    const bool zh = S::IsChinese();
+    if (!textScanCompleted) {
+        ShowToast(AutoMosaicSessionController::IncompleteTextScanMessage());
+        return;
+    }
+    if (m_autoMosaicCtrl.Regions().empty()) {
+        ShowToast(zh ? L"\u672A\u68C0\u6D4B\u5230\u53EF\u8131\u654F\u533A\u57DF" : L"No sensitive regions detected");
+        return;
+    }
+    if (created > 0) {
+        ShowToast(zh
+            ? std::format(L"\u5DF2\u81EA\u52A8\u8131\u654F {} \u5904\u533A\u57DF", created)
+            : std::format(L"Auto-redacted {} region(s)", created));
+    } else {
+        ShowToast(zh
+            ? std::format(L"\u5DF2\u8BC6\u522B {} \u4E2A\u5019\u9009\u533A\u57DF\uFF08\u5355\u51FB\u5207\u6362\u906E\u6321\uFF09", m_autoMosaicCtrl.Regions().size())
+            : std::format(L"Detected {} region(s) (click to toggle)", m_autoMosaicCtrl.Regions().size()));
+    }
+}
+
 void OverlayWindow::DeliverAutoRedactResult(uint64_t generation, AutoRedactOverlayResult payload) {
     const RECT crop = ScreenshotEditorCropRect(m_editorState);
     if (!m_window || !IsWindow(m_window) ||
@@ -2009,60 +2044,51 @@ void OverlayWindow::DeliverAutoRedactResult(uint64_t generation, AutoRedactOverl
         generation != m_autoRedactGen || !EqualRect(&crop, &payload.sourceRect)) {
         return;
     }
-    const bool zh = S::IsChinese();
-    const wchar_t* textScanFailed = zh
-        ? L"本地文字扫描未完成"
-        : L"Local text scan incomplete";
-    if (payload.candidates.empty()) {
-        ShowToast(!payload.textScanCompleted ? textScanFailed
-            : (zh ? L"\u672A\u68C0\u6D4B\u5230\u53EF\u8131\u654F\u533A\u57DF" : L"No sensitive regions detected"));
-        UpdateOverlay();
+    if (payload.cancelled) {
+        if (m_autoMosaicCtrl.CancelInFlightIfGeneration(generation, payload.sourceRect)) {
+            const bool hadPending = m_pendingAutoMosaicExportCommand.has_value() &&
+                m_pendingAutoMosaicExportGen == generation;
+            m_pendingAutoMosaicExportCommand.reset();
+            m_pendingAutoMosaicExportGen = 0;
+            KillTimer(m_window, AutoMosaicScanTimerId);
+            if (hadPending) {
+                ShowToast(S::IsChinese() ? L"\u81EA\u52A8\u8131\u654F\u5DF2\u53D6\u6D88" : L"Auto redact cancelled");
+            }
+            UpdateOverlay();
+        }
         return;
     }
-
-    const int penWidth = ScreenshotEditorToolStyleOf(m_editorState).mosaicPenWidth;
-    const int mosaicMode = (std::min)((std::max)(payload.mosaicMode, 0), 1);
+    if (m_pendingAutoMosaicExportCommand.has_value() &&
+        m_pendingAutoMosaicExportGen == generation &&
+        m_autoMosaicCtrl.IsScanInProgress()) {
+        m_autoMosaicCtrl.DeliverResult(
+            generation, payload, m_annotationDocument, m_annotationHistory, m_editorState);
+        KillTimer(m_window, AutoMosaicScanTimerId);
+        const ScreenshotToolbarCommand pendingCmd = *m_pendingAutoMosaicExportCommand;
+        m_pendingAutoMosaicExportCommand.reset();
+        m_pendingAutoMosaicExportGen = 0;
+        if (!payload.textScanCompleted) {
+            ShowToast(AutoMosaicSessionController::IncompleteTextScanMessage());
+            UpdateOverlay();
+            return;
+        }
+        if (pendingCmd == ScreenshotToolbarCommand::GifShot) {
+            HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::GifShot, {});
+        } else if (pendingCmd == ScreenshotToolbarCommand::InPlaceOcr) {
+            StartOverlayInPlaceOcr();
+        } else {
+            RunScreenshotCommand(pendingCmd);
+        }
+        return;
+    }
     size_t created = 0;
-    m_annotationHistory.beginGroup(L"automosaic");
-    for (const auto& candidate : payload.candidates) {
-        RECT rc = candidate.bounds;
-        rc.left = (std::max)(crop.left, (std::min)(rc.left, crop.right));
-        rc.top = (std::max)(crop.top, (std::min)(rc.top, crop.bottom));
-        rc.right = (std::max)(crop.left, (std::min)(rc.right, crop.right));
-        rc.bottom = (std::max)(crop.top, (std::min)(rc.bottom, crop.bottom));
-        if (rc.right - rc.left < 4 || rc.bottom - rc.top < 4) continue;
-
-        ScreenshotAnnotation ann;
-        ann.type = ScreenshotToolbarCommand::ToolAutoMosaic;
-        ann.start = { rc.left, rc.top };
-        ann.end = { rc.right, rc.bottom };
-        ann.pathMode = 2;
-        ann.mosaicMode = mosaicMode;
-        ann.penWidth = penWidth;
-        ScreenshotAnnotationDocumentCreate(m_annotationDocument, ann, m_editorState);
-
-        AnnotationSnapshot snap;
-        ScreenshotAnnotationDocumentCommitCreateSnapshot(m_annotationDocument, ann, -1, snap);
-        m_annotationHistory.pushCreate(ann.id, snap);
-        ++created;
+    const bool textScanCompleted = payload.textScanCompleted;
+    if (m_autoMosaicCtrl.QueueOrDeliverResult(
+            generation, std::move(payload), m_annotationDocument, m_annotationHistory, m_editorState, created)) {
+        KillTimer(m_window, AutoMosaicScanTimerId);
+        PresentAutoRedactResultSummaryToast(created, textScanCompleted);
+        UpdateOverlay();
     }
-    m_annotationHistory.endGroup();
-    ScreenshotAnnotationSelectById(m_editorState, m_annotationDocument, L"");
-    ScreenshotEditorSetAnnotationCount(
-        m_editorState, static_cast<int>(m_annotationDocument.count()));
-    ScreenshotEditorSetHistoryAvailability(
-        m_editorState, m_annotationHistory.canUndo(), m_annotationHistory.canRedo());
-
-    if (!payload.textScanCompleted) {
-        ShowToast(textScanFailed);
-    } else if (created > 0) {
-        ShowToast(zh
-            ? std::format(L"\u5DF2\u81EA\u52A8\u8131\u654F {} \u5904\u533A\u57DF", created)
-            : std::format(L"Auto-redacted {} region(s)", created));
-    } else {
-        ShowToast(zh ? L"\u672A\u68C0\u6D4B\u5230\u53EF\u8131\u654F\u533A\u57DF" : L"No sensitive regions detected");
-    }
-    UpdateOverlay();
 }
 
 LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
@@ -2101,6 +2127,22 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     case WM_TIMER:
         if (wParam == RectAnimationTimerId) {
             PumpRectAnimationFrame(true);
+            return 0;
+        }
+        if (wParam == AutoMosaicScanTimerId) {
+            bool committed = false;
+            size_t created = 0;
+            const bool stillScanning = m_autoMosaicCtrl.TickScanAnimationAndCommit(
+                m_annotationDocument, m_annotationHistory, m_editorState, committed, created);
+            if (committed) {
+                KillTimer(hwnd, AutoMosaicScanTimerId);
+                PresentAutoRedactResultSummaryToast(created, m_autoMosaicCtrl.LastTextScanCompleted());
+                UpdateOverlay();
+            } else if (stillScanning) {
+                UpdateOverlay();
+            } else {
+                KillTimer(hwnd, AutoMosaicScanTimerId);
+            }
             return 0;
         }
         if (wParam == QrDetectTimerId) {
@@ -2941,7 +2983,8 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 m_cropLabelRectLocal = {};
                 m_inPlaceOcr.Deactivate(false);
                 ++m_qrSessionId;
-                ++m_autoRedactGen;
+                CancelAutoRedactScanState();
+                m_autoMosaicCtrl.Clear();
                 CancelQrDetection();
                 SetCursor(LoadCursorW(nullptr, IDC_CROSS));
                 if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
@@ -3348,6 +3391,7 @@ void OverlayWindow::StartOverlayInPlaceOcr() {
     CommitScreenshotBrokenLinePath();
     CommitScreenshotTextEdit(true);
     ScreenshotEditorCloseAllToolbarPanels(m_editorState);
+    if (!PrepareAutoMosaicOutput(ScreenshotToolbarCommand::InPlaceOcr)) return;
 
     zencrop::ScopedHBITMAP crop(CreateScreenshotResultBitmap(rect, nullptr));
     m_inPlaceOcrCrop = rect;
@@ -3462,6 +3506,46 @@ void OverlayWindow::StartQrDetectionNow() {
     m_qrState->Enqueue(m_qrState, std::move(job));
 }
 
+void OverlayWindow::CancelAutoRedactScanState() {
+    m_pendingAutoMosaicExportCommand.reset();
+    m_pendingAutoMosaicExportGen = 0;
+    const bool wasScanning = m_autoMosaicCtrl.IsScanInProgress();
+    m_autoMosaicCtrl.CancelInFlight();
+    ++m_autoRedactGen;
+    if (m_window && IsWindow(m_window)) {
+        KillTimer(m_window, AutoMosaicScanTimerId);
+    }
+    if (wasScanning && m_onAutoRedactCancel && m_window) {
+        m_onAutoRedactCancel(m_window);
+    }
+}
+
+bool OverlayWindow::PrepareAutoMosaicOutput(ScreenshotToolbarCommand command) {
+    size_t created = 0;
+    if (m_autoMosaicCtrl.FlushPendingResult(m_annotationDocument, m_annotationHistory, m_editorState, created)) {
+        KillTimer(m_window, AutoMosaicScanTimerId);
+        UpdateOverlay();
+    }
+    if (!m_autoMosaicCtrl.IsScanInProgress()) {
+        if (!m_autoMosaicCtrl.HasIncompleteTextScan()) return true;
+        const HWND owner = m_window;
+        ReleaseCapture();
+        const bool confirmed = m_autoMosaicCtrl.ConfirmOutput(owner);
+        if (!owner || m_window != owner || !IsWindow(owner)) return false;
+        SetFocus(owner);
+        SetCapture(owner);
+        return confirmed;
+    }
+
+    m_pendingAutoMosaicExportCommand = command;
+    m_pendingAutoMosaicExportGen = m_autoRedactGen;
+    ShowToast(S::IsChinese()
+        ? L"\u6B63\u5728\u7B49\u5F85\u81EA\u52A8\u8131\u654F\u626B\u63CF\u5B8C\u6210..."
+        : L"Waiting for auto-redact scan to finish...");
+    UpdateOverlay();
+    return false;
+}
+
 void OverlayWindow::StartAutoRedactScan() {
     if (!m_window || !IsWindow(m_window) ||
         m_state != OverlayState::Adjust || ScreenshotEditorIsHoldingRefresh(m_editorState) ||
@@ -3480,16 +3564,22 @@ void OverlayWindow::StartAutoRedactScan() {
         return;
     }
 
-    ++m_autoRedactGen;
+    m_pendingAutoMosaicExportCommand.reset();
+    m_pendingAutoMosaicExportGen = 0;
+    const int scanDpi = m_window ? static_cast<int>(GetDpiForWindow(m_window)) : 96;
+    m_autoRedactGen = m_autoMosaicCtrl.BeginScan(crop, scanDpi);
     const bool wholeLine = ScreenshotEditorIsAutoMosaicWholeLine(m_editorState);
     const int mosaicMode = ScreenshotEditorMosaicMode(m_editorState);
     if (!m_onAutoRedactRequest(
             m_window, WM_APP_OVERLAY_AUTOMOSAIC_READY, m_autoRedactGen,
             crop, cleanCrop.get(), wholeLine, mosaicMode)) {
+        m_autoMosaicCtrl.CancelInFlight();
+        KillTimer(m_window, AutoMosaicScanTimerId);
         ShowToast(zh ? L"\u81EA\u52A8\u8131\u654F\u542F\u52A8\u5931\u8D25" : L"Failed to start auto redact");
         return;
     }
-    ShowToast(zh ? L"\u6B63\u5728\u68C0\u6D4B\u654F\u611F\u4FE1\u606F..." : L"Scanning sensitive info...");
+    SetTimer(m_window, AutoMosaicScanTimerId, 16, nullptr);
+    UpdateOverlay();
 }
 
 bool OverlayWindow::HandleQrBadgeLButtonDown(POINT pt) {

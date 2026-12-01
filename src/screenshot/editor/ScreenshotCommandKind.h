@@ -163,6 +163,7 @@ inline ScreenshotCommandKind ScreenshotClassifyCommand(ScreenshotToolbarCommand 
     case ScreenshotToolbarCommand::ConfigMarkerBlendTranslucent:
     case ScreenshotToolbarCommand::ConfigMosaicModeMosaic:
     case ScreenshotToolbarCommand::ConfigMosaicModeBlur:
+    case ScreenshotToolbarCommand::ConfigMosaicModeSolidFill:
     case ScreenshotToolbarCommand::ConfigMosaicModeSmartErase:
     case ScreenshotToolbarCommand::ConfigSerialType123:
     case ScreenshotToolbarCommand::ConfigSerialTypeRoman:

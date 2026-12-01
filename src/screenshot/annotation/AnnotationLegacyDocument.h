@@ -231,7 +231,15 @@ inline bool ScreenshotAnnotationDocumentApplyStyleFromItem(
             state.toolStyle.mosaicPenWidth = penWidth;
         }
         state.effectStyle.mosaicMode =
-            (std::min)((std::max)(item.getInt(AnnotationProperty::MosaicMode, 0), 0), 1);
+            (std::min)((std::max)(item.getInt(AnnotationProperty::MosaicMode, 0), 0), 2);
+        if (item.hasProperty(AnnotationProperty::BlurStrength)) {
+            state.effectStyle.blurStrength =
+                (std::min)((std::max)(item.getInt(AnnotationProperty::BlurStrength, 10), 3), 50);
+        }
+        if (item.hasProperty(AnnotationProperty::Color)) {
+            state.effectStyle.mosaicSolidColor =
+                static_cast<unsigned int>(item.getColor(AnnotationProperty::Color, 0));
+        }
         if (tool == ScreenshotToolbarCommand::ToolMosaic && pathMode > 0) {
             state.toolModes.mosaicPencilMode = pathMode == 1;
         }

@@ -103,7 +103,9 @@ ScreenshotAnnotationItem convertLegacyAnnotation(const ScreenshotAnnotation& leg
 
     if (legacy.type == ScreenshotToolbarCommand::ToolMosaic ||
         legacy.type == ScreenshotToolbarCommand::ToolAutoMosaic) {
-        item.setInt(AnnotationProperty::MosaicMode, (std::min)((std::max)(legacy.mosaicMode, 0), 1));
+        item.setInt(AnnotationProperty::MosaicMode, (std::min)((std::max)(legacy.mosaicMode, 0), 2));
+        item.setInt(AnnotationProperty::BlurStrength, (std::min)((std::max)(legacy.mosaicBlurStrength, 3), 50));
+        item.setColor(AnnotationProperty::Color, legacy.mosaicSolidColor);
     }
 
     // BrokenLine
@@ -224,7 +226,9 @@ ScreenshotAnnotation LegacyAnnotationFromSnapshot(const AnnotationSnapshot& snap
     ann.filling = snap.getBool(AnnotationProperty::Filling, false);
     ann.pathMode = snap.getInt(AnnotationProperty::PathMode, 0);
     ann.markerBlendMode = (std::min)((std::max)(snap.getInt(AnnotationProperty::MarkerBlendMode, 0), 0), 1);
-    ann.mosaicMode = (std::min)((std::max)(snap.getInt(AnnotationProperty::MosaicMode, 0), 0), 1);
+    ann.mosaicMode = (std::min)((std::max)(snap.getInt(AnnotationProperty::MosaicMode, 0), 0), 2);
+    ann.mosaicBlurStrength = (std::min)((std::max)(snap.getInt(AnnotationProperty::BlurStrength, 10), 3), 50);
+    ann.mosaicSolidColor = snap.getColor(AnnotationProperty::Color, RGB(0, 0, 0));
     ann.points = ParseAnnotationPoints(snap.getString(AnnotationProperty::PathPoints));
     ann.ellipse = ann.pathMode == 3;
     ann.brokenLineMode = snap.getInt(AnnotationProperty::BrokenLineMode, 0);

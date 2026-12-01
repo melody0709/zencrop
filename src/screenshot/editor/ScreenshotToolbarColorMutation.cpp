@@ -27,6 +27,10 @@ bool ScreenshotSetToolbarColorTarget(
         state.highLightStyle.strokeColor = static_cast<unsigned int>(color);
     } else if (ScreenshotEditorIsWatermarkColorTargetActive(state)) {
         state.watermarkStyle.color = static_cast<unsigned int>(color);
+    } else if ((ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolMosaic) ||
+        ScreenshotEditorIsActiveTool(state, ScreenshotToolbarCommand::ToolAutoMosaic)) &&
+        ScreenshotEditorMosaicMode(state) == 2) {
+        state.effectStyle.mosaicSolidColor = static_cast<unsigned int>(color);
     } else {
         return false;
     }

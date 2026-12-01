@@ -7,6 +7,7 @@
 #include "screenshot/ScreenshotAnnotationLegacy.h"
 #include "screenshot/ScreenshotOverlayRuntime.h"
 #include "screenshot/HoverMagnifierWidget.h"
+#include "screenshot/AutoMosaicSessionController.h"
 #include "screenshot/InPlaceOcrOverlay.h"
 #include "screenshot/ScreenshotFontCache.h"
 #include "screenshot/annotation/AnnotationHistory.h"
@@ -20,6 +21,7 @@
 #include <mutex>
 #include <cmath>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -113,8 +115,12 @@ public:
         HBITMAP croppedBitmap,
         bool wholeLine,
         int mosaicMode)>;
+    using AutoRedactCancelCallback = std::function<void(HWND targetWindow)>;
     void SetAutoRedactCallback(AutoRedactRequestCallback cb) {
         m_onAutoRedactRequest = std::move(cb);
+    }
+    void SetAutoRedactCancelCallback(AutoRedactCancelCallback cb) {
+        m_onAutoRedactCancel = std::move(cb);
     }
     void SetPinPayloadCallback(PinPayloadCallback cb) {
         m_onPinPayload = std::move(cb);
@@ -187,6 +193,7 @@ private:
         bool wholeLine,
         int mosaicMode)>;
     AutoRedactRequestCallback m_onAutoRedactRequest;
+    AutoRedactCancelCallback m_onAutoRedactCancel;
     InPlaceOcrOverlay m_inPlaceOcr;
     RECT m_inPlaceOcrCrop = {};
     RECT m_cropLabelRectLocal = {};
@@ -202,7 +209,10 @@ private:
     uint64_t m_qrSessionId = 1;
     uint64_t m_qrSelectionGen = 0;
     std::shared_ptr<OverlayQrWorkerState> m_qrState;
+    AutoMosaicSessionController m_autoMosaicCtrl;
     uint64_t m_autoRedactGen = 0;
+    std::optional<ScreenshotToolbarCommand> m_pendingAutoMosaicExportCommand;
+    uint64_t m_pendingAutoMosaicExportGen = 0;
     POINT m_hoverCrosshairLocal = { -1, -1 };
     bool m_hoverCrosshairDrawn = false;
     // S-E-EXIT E3: Host projection member deleted. Document = sole store;
@@ -346,6 +356,9 @@ private:
     void CancelQrDetection();
     void StartQrDetectionNow();
     void StartAutoRedactScan();
+    void CancelAutoRedactScanState();
+    bool PrepareAutoMosaicOutput(ScreenshotToolbarCommand command);
+    void PresentAutoRedactResultSummaryToast(size_t created, bool textScanCompleted);
     bool HandleQrBadgeLButtonDown(POINT pt);
     void DrawCropGuidesLocal(int cropLeft, int cropTop, int cropRight, int cropBottom);
     void DrawHoverCrosshairLocal(POINT cursorScreen);
@@ -356,6 +369,7 @@ private:
     InPlaceOcrDisplayTransform BuildOverlayInPlaceOcrTransform() const;
     void RunScreenshotCommand(ScreenshotToolbarCommand command);
     HBITMAP CreateScreenshotResultBitmap(const RECT& rect, bool* alphaPremultiplied = nullptr) const;
+    POINT MosaicGridOriginForCrop(const RECT& rect) const;
     // S-C-1: IsScreenshotToolCommand deleted; pure ScreenshotIsDrawingToolCommand.
     bool IsEditingScreenshotText() const;
     void CommitScreenshotTextEdit(bool removeEmpty);

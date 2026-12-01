@@ -71,7 +71,11 @@ ScreenshotToolbarSliderMutationResult ScreenshotApplyToolbarSliderMutation(
     } else if (command == ScreenshotToolbarCommand::ConfigRoundedRadiusSet) {
         state.effectStyle.geometryRoundedRadius = valueFromTrack(0, 0x32);
     } else if (command == ScreenshotToolbarCommand::ConfigMosaicStrengthSet) {
-        state.effectStyle.mosaicStrength = valueFromTrack(0, kScreenshotMosaicStrengthMax);
+        if (ScreenshotEditorMosaicMode(state) == 1) {
+            state.effectStyle.blurStrength = valueFromTrack(3, 50);
+        } else {
+            state.effectStyle.mosaicStrength = valueFromTrack(2, kScreenshotMosaicStrengthMax);
+        }
     } else if (command == ScreenshotToolbarCommand::ConfigMagnifierMagnificationSet) {
         state.magnifierStyle.magnification = valueFromTrack(100, 400);
     } else if (command == ScreenshotToolbarCommand::ConfigTextOutlineSizeSet) {
@@ -198,9 +202,15 @@ ScreenshotToolbarConfigMutationResult ScreenshotApplyToolbarNonTextConfigMutatio
     }
 
     if (command == ScreenshotToolbarCommand::ConfigMosaicModeMosaic ||
-        command == ScreenshotToolbarCommand::ConfigMosaicModeBlur) {
-        state.effectStyle.mosaicMode =
-            command == ScreenshotToolbarCommand::ConfigMosaicModeBlur ? 1 : 0;
+        command == ScreenshotToolbarCommand::ConfigMosaicModeBlur ||
+        command == ScreenshotToolbarCommand::ConfigMosaicModeSolidFill) {
+        if (command == ScreenshotToolbarCommand::ConfigMosaicModeBlur) {
+            state.effectStyle.mosaicMode = 1;
+        } else if (command == ScreenshotToolbarCommand::ConfigMosaicModeSolidFill) {
+            state.effectStyle.mosaicMode = 2;
+        } else {
+            state.effectStyle.mosaicMode = 0;
+        }
         ScreenshotEditorCloseTertiaryPanel(state);
         return ScreenshotToolbarHandledNonTextConfigMutation(state, 1, true);
     }
@@ -254,7 +264,8 @@ ScreenshotToolbarConfigMutationResult ScreenshotApplyToolbarNonTextConfigMutatio
                 WideCycleBinaryMode(ScreenshotEditorMarkerBlendMode(state));
             activeStyleApplyCount = 2;
         } else if (command == ScreenshotToolbarCommand::ConfigMosaicMode) {
-            state.effectStyle.mosaicMode = WideCycleBinaryMode(ScreenshotEditorMosaicMode(state));
+            const int cur = ScreenshotEditorMosaicMode(state);
+            state.effectStyle.mosaicMode = (cur + 1) % 3;
             activeStyleApplyCount = 2;
         } else if (command == ScreenshotToolbarCommand::ConfigSerialType) {
             state.effectStyle.serialType = WideCycleSerialType(ScreenshotEditorSerialType(state));

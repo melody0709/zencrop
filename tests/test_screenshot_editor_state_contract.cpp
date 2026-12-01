@@ -768,7 +768,19 @@ int main() {
     Expect(mosaicCycleResult.handled, "mosaic cycle handled");
     Expect(mosaicCycleResult.activeStyleApplyCount == 2,
         "mosaic cycle preserves double style apply request");
-    Expect(ScreenshotEditorMosaicMode(mosaicCycle) == 1, "mosaic cycle updates mode");
+    Expect(ScreenshotEditorMosaicMode(mosaicCycle) == 1, "mosaic cycle updates mode 1");
+    ScreenshotApplyToolbarNonTextConfigMutation(
+        mosaicCycle,
+        ScreenshotToolbarCommand::ConfigMosaicMode);
+    Expect(ScreenshotEditorMosaicMode(mosaicCycle) == 2, "mosaic cycle updates mode 2");
+    ScreenshotApplyToolbarNonTextConfigMutation(
+        mosaicCycle,
+        ScreenshotToolbarCommand::ConfigMosaicMode);
+    Expect(ScreenshotEditorMosaicMode(mosaicCycle) == 0, "mosaic cycle wraps to mode 0");
+    ScreenshotApplyToolbarNonTextConfigMutation(
+        mosaicCycle,
+        ScreenshotToolbarCommand::ConfigMosaicModeSolidFill);
+    Expect(ScreenshotEditorMosaicMode(mosaicCycle) == 2, "solid fill sets mode 2");
 
     ScreenshotEditorState serialDelta;
     serialDelta.effectStyle.serialCounter = 10;

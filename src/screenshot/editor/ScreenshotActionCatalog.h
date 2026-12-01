@@ -126,7 +126,7 @@ inline const wchar_t* ScreenshotToolbarTitleForCommand(ScreenshotToolbarCommand 
     case ScreenshotToolbarCommand::ToolWatermark: return L"Watermark";
     case ScreenshotToolbarCommand::ToolSerial: return L"Serial";
     case ScreenshotToolbarCommand::ToolMosaic: return L"Mosaic";
-    case ScreenshotToolbarCommand::ToolAutoMosaic: return L"Mosaic";
+    case ScreenshotToolbarCommand::ToolAutoMosaic: return L"Auto Mosaic";
     case ScreenshotToolbarCommand::ToolEraser: return L"Eraser";
     default: {
         if (const auto* meta = ScreenshotFunctionMetaForCommand(command)) return meta->title;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.6.5)
+project(ZenCrop VERSION 3.7.0)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -347,6 +347,7 @@ add_library(zencrop_shot STATIC
     src/screenshot/ScreenshotAnnotationLegacy.h
     src/screenshot/ScreenshotAnnotationGeometry.h src/screenshot/ScreenshotAnnotationGeometry.cpp
     src/screenshot/ScreenshotAnnotationHelpers.h src/screenshot/ScreenshotAnnotationHelpers.cpp
+    src/screenshot/AutoMosaicSessionController.h src/screenshot/AutoMosaicSessionController.cpp
     src/screenshot/ScreenshotToolbarText.h src/screenshot/ScreenshotToolbarText.cpp
     src/screenshot/ScreenshotOverlayRuntime.h src/screenshot/ScreenshotOverlayRuntime.cpp
     src/screenshot/ScreenshotColorFormat.h src/screenshot/ScreenshotColorFormat.cpp

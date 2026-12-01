@@ -714,6 +714,15 @@ zencrop_add_simple_hermetic(test_screenshot_action_catalog_contract
         ${CMAKE_SOURCE_DIR}/src/screenshot/editor
 )
 
+zencrop_add_simple_hermetic(test_automosaic_detector_contract
+    INCLUDES
+        ${CMAKE_SOURCE_DIR}/src/ocr
+        ${CMAKE_SOURCE_DIR}/src/screenshot
+        ${CMAKE_SOURCE_DIR}/src/screenshot/editor
+        ${CMAKE_SOURCE_DIR}/src/screenshot/annotation
+    LIBS zencrop_build_flags zencrop_ocr zencrop_shot gdiplus gdi32 user32
+)
+
 # --- R0-S0B: inventory_skip entries for test_*.cpp not yet CMake executables ---
 # Machine-readable inventory: tests/test_inventory.json
 # These always SKIP (77) until a later slice promotes them to hermetic/runtime targets.

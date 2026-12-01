@@ -534,7 +534,8 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
         if (postProcessPlan.captureFrozenFrame) {
             CancelQrDetection();
             m_inPlaceOcr.Deactivate(false);
-            ++m_autoRedactGen;
+            CancelAutoRedactScanState();
+            m_autoMosaicCtrl.Clear();
             m_runtime.CaptureFrozenFrame(
                 m_window,
                 ScreenshotEditorScreenRect(m_editorState),
@@ -588,6 +589,13 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
     if (command == ScreenshotToolbarCommand::ConfigAutoMosaicRun) {
         CommitScreenshotBrokenLinePath();
         CommitScreenshotTextEdit(true);
+        if (!ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic)) {
+            ScreenshotApplyToolbarToolSession(
+                m_editorState,
+                ScreenshotToolbarCommand::ToolAutoMosaic,
+                m_annotationHistory.canUndo(),
+                m_annotationHistory.canRedo());
+        }
         ScreenshotEditorCloseAllToolbarPanels(m_editorState);
         StartAutoRedactScan();
         UpdateOverlay();
@@ -664,6 +672,7 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
 
     if (ScreenshotApplyToolbarClearAllMarksMutation(
             m_editorState, m_annotationDocument, m_annotationHistory, command).handled) {
+        m_autoMosaicCtrl.ReconcileWithDocument(m_annotationDocument);
         UpdateOverlay();
         return;
     }
@@ -758,6 +767,7 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
                 command == ScreenshotToolbarCommand::Redo,
                 m_annotationDocument,
                 m_editorState)) {
+            m_autoMosaicCtrl.ReconcileWithDocument(m_annotationDocument);
             UpdateOverlay();
         }
         return;
@@ -780,8 +790,22 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
             ResetHoverMagnifierRefreshCache();
             m_hoverMagnifier.SetVisible(false);
         }
+        if (m_autoMosaicCtrl.IsScanInProgress() &&
+            (!ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) ||
+             action == ScreenshotToolbarToolSessionAction::ToolDeactivated)) {
+            CancelAutoRedactScanState();
+        }
         if (action == ScreenshotToolbarToolSessionAction::WatermarkActivated) {
             EnsureWatermarkAnnotationSelected(true);
+        }
+        if (command == ScreenshotToolbarCommand::ToolAutoMosaic &&
+            action != ScreenshotToolbarToolSessionAction::GroupOpened &&
+            action != ScreenshotToolbarToolSessionAction::ToolDeactivated) {
+            const RECT crop = ScreenshotEditorCropRect(m_editorState);
+            if (m_autoMosaicCtrl.NeedsScanForRect(crop) &&
+                !ScreenshotEditorIsHoldingRefresh(m_editorState)) {
+                StartAutoRedactScan();
+            }
         }
         if (action != ScreenshotToolbarToolSessionAction::GroupOpened) {
             ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
@@ -810,13 +834,14 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
     }
 
     if (command == ScreenshotToolbarCommand::Cancel) {
-    ScreenshotEditorSetDrawingBrokenLinePath(m_editorState, false);
+        CancelAutoRedactScanState();
+        ScreenshotEditorSetDrawingBrokenLinePath(m_editorState, false);
         m_screenshotBrokenLinePoints.clear();
-    // S-B-18: path counts sole on m_editorState.
-    ScreenshotEditorSyncPathPointCounts(
-        m_editorState,
-        static_cast<int>(m_screenshotFreehandPoints.size()),
-        static_cast<int>(m_screenshotBrokenLinePoints.size()));
+        // S-B-18: path counts sole on m_editorState.
+        ScreenshotEditorSyncPathPointCounts(
+            m_editorState,
+            static_cast<int>(m_screenshotFreehandPoints.size()),
+            static_cast<int>(m_screenshotBrokenLinePoints.size()));
         CommitScreenshotTextEdit(true);
         ResetHoverMagnifierRefreshCache();
         m_hoverMagnifier.DestroyLayeredWindow();
@@ -862,6 +887,7 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
         CommitScreenshotBrokenLinePath();
         CommitScreenshotTextEdit(true);
         ScreenshotEditorCloseTertiaryPanel(m_editorState);
+        if (!PrepareAutoMosaicOutput(command)) return;
         ResetHoverMagnifierRefreshCache();
         m_hoverMagnifier.DestroyLayeredWindow();
         ReleaseCapture();
@@ -869,6 +895,7 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
         const HWND overlay = m_window;
         if (!overlay || !IsWindow(overlay)) return;
         PinnedAnnotationSessionPayload payload{std::move(m_annotationDocument), std::move(m_annotationHistory), m_editorState};
+        payload.mosaicGridOrigin = MosaicGridOriginForCrop(capture);
         const POINT origin{-capture.left, -capture.top};
         payload.document.forEach([origin](ScreenshotAnnotationItem& item) { TranslateAnnotationItem(item, origin); });
         payload.history.translateAll(origin);
@@ -910,6 +937,7 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
 
 void OverlayWindow::RunScreenshotCommand(ScreenshotToolbarCommand command) {
     if (!ScreenshotEditorIsScreenshotMode(m_editorState) || m_state != OverlayState::Adjust) return;
+    if (!PrepareAutoMosaicOutput(command)) return;
     m_inPlaceOcr.Deactivate(false);
     RECT rect = ScreenshotEditorCropRect(m_editorState);
     if (rect.right - rect.left < MinCropSize || rect.bottom - rect.top < MinCropSize) return;
@@ -934,6 +962,19 @@ void OverlayWindow::RunScreenshotCommand(ScreenshotToolbarCommand command) {
         payload->document = std::move(m_annotationDocument);
         payload->history = std::move(m_annotationHistory);
         payload->editorState = m_editorState;
+        payload->mosaicGridOrigin = MosaicGridOriginForCrop(rect);
+        payload->autoMosaicTextScanCompleted = m_autoMosaicCtrl.LastTextScanCompleted();
+        m_autoMosaicCtrl.ExportState(
+            payload->autoMosaicCandidates,
+            payload->autoMosaicScannedRect,
+            payload->autoMosaicScanCompleted);
+        if (payload->autoMosaicScanCompleted) {
+            OffsetRect(&payload->autoMosaicScannedRect, shiftDelta.x, shiftDelta.y);
+            for (auto& c : payload->autoMosaicCandidates) {
+                OffsetRect(&c.bounds, shiftDelta.x, shiftDelta.y);
+                OffsetRect(&c.fullLineBounds, shiftDelta.x, shiftDelta.y);
+            }
+        }
 
         bool accepted = false;
         if (cleanBase) {
@@ -948,6 +989,20 @@ void OverlayWindow::RunScreenshotCommand(ScreenshotToolbarCommand command) {
                 payload->history.translateAll(restoreDelta);
                 m_annotationDocument = std::move(payload->document);
                 m_annotationHistory = std::move(payload->history);
+                if (payload->autoMosaicScanCompleted) {
+                    OffsetRect(&payload->autoMosaicScannedRect, restoreDelta.x, restoreDelta.y);
+                    for (auto& c : payload->autoMosaicCandidates) {
+                        OffsetRect(&c.bounds, restoreDelta.x, restoreDelta.y);
+                        OffsetRect(&c.fullLineBounds, restoreDelta.x, restoreDelta.y);
+                    }
+                    m_autoMosaicCtrl.ImportTransferredState(
+                        payload->autoMosaicCandidates,
+                        payload->autoMosaicScannedRect,
+                        true,
+                        m_annotationDocument,
+                        POINT{ 0, 0 },
+                        payload->autoMosaicTextScanCompleted);
+                }
             }
             if (m_window && IsWindow(m_window)) {
                 ShowWindow(m_window, SW_SHOWNORMAL);
@@ -964,6 +1019,11 @@ void OverlayWindow::RunScreenshotCommand(ScreenshotToolbarCommand command) {
 
     bool alphaPremultiplied = false;
     HBITMAP frozenCrop = CreateScreenshotResultBitmap(rect, &alphaPremultiplied);
+    if (!frozenCrop) {
+        ShowToast(S::IsChinese() ? L"\u65E0\u6CD5\u751F\u6210\u622A\u56FE" : L"Unable to render screenshot");
+        UpdateOverlay();
+        return;
+    }
     HWND owner = m_window;
     ResetHoverMagnifierRefreshCache();
     m_hoverMagnifier.DestroyLayeredWindow();

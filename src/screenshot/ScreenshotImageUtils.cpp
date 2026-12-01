@@ -5,11 +5,47 @@
 #include <gdiplus.h>
 #include <algorithm>
 #include <cmath>
+#ifdef ZENCROP_WITH_OPENCV_DBPOST
+#include <opencv2/core.hpp>
+#include <opencv2/imgproc.hpp>
+#endif
 #include "core/WideColorUtils.h"
 
 // File-local constant mirroring the one in OverlayWindowScreenshot.inl.
 // Both are static (internal linkage), so no ODR conflict across TUs.
 static constexpr int kScreenshotMosaicStrengthMaxLocal = 28;
+
+namespace {
+
+int FloorDivLocal(int a, int b) {
+    int q = a / b;
+    const int r = a % b;
+    if (r != 0 && ((r < 0) != (b < 0))) {
+        --q;
+    }
+    return q;
+}
+
+DWORD BlendBgraOpaqueCoverageLocal(DWORD dst, DWORD srcOpaque, unsigned char coverage) {
+    if (coverage == 0) return dst;
+    if (coverage == 255) return srcOpaque;
+    const unsigned int cov = coverage;
+    const unsigned int inv = 255u - cov;
+    const unsigned int da = (dst >> 24) & 0xFFu;
+    const unsigned int dr = (dst >> 16) & 0xFFu;
+    const unsigned int dg = (dst >> 8) & 0xFFu;
+    const unsigned int db = dst & 0xFFu;
+    const unsigned int sr = (srcOpaque >> 16) & 0xFFu;
+    const unsigned int sg = (srcOpaque >> 8) & 0xFFu;
+    const unsigned int sb = srcOpaque & 0xFFu;
+    const unsigned int r = (sr * cov + dr * inv + 127u) / 255u;
+    const unsigned int g = (sg * cov + dg * inv + 127u) / 255u;
+    const unsigned int b = (sb * cov + db * inv + 127u) / 255u;
+    const unsigned int a = (da == 255u) ? 255u : (std::min)(255u, cov + (da * inv + 127u) / 255u);
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+} // namespace
 
 bool ScreenshotMosaicStrengthEnabledLocal(int strength) {
     return strength >= 1;
@@ -21,7 +57,8 @@ int ScreenshotMosaicBlockSizeLocal(int strength) {
 
 int ScreenshotMosaicBlurKernelLocal(int strength) {
     if (!ScreenshotMosaicStrengthEnabledLocal(strength)) return 0;
-    return ((std::max)(1, ScreenshotMosaicBlockSizeLocal(strength) * 2)) | 1;
+    const int clamped = (std::max)(1, (std::min)(strength, 50));
+    return (clamped * 2) | 1;
 }
 
 void ScreenshotBlurPixelsLocal(
@@ -42,97 +79,152 @@ void ScreenshotBlurPixelsLocal(
     const size_t count = (size_t)regionW * (size_t)regionH;
     if (mask && mask->size() < count) return;
 
-    const int radius = (std::max)(1, kernel / 2);
-    std::vector<DWORD> source(count);
-    std::vector<DWORD> tmp(count);
-    std::vector<DWORD> blurred(count);
-    for (int y = 0; y < regionH; ++y) {
-        const DWORD* row = pixels + (size_t)(rc.top + y) * width + rc.left;
-        for (int x = 0; x < regionW; ++x) {
-            source[(size_t)y * regionW + x] = row[x] | 0xFF000000;
-        }
-    }
+    const int oddKernel = (kernel >= 3) ? (kernel | 1) : 3;
+    const int pad = oddKernel / 2 + 1;
+    const RECT padded = ClampRectToBitmapLocal(
+        RECT{ rc.left - pad, rc.top - pad, rc.right + pad, rc.bottom + pad },
+        width,
+        height);
+    const int padW = padded.right - padded.left;
+    const int padH = padded.bottom - padded.top;
+    if (padW <= 0 || padH <= 0) return;
 
-    for (int y = 0; y < regionH; ++y) {
-        unsigned int sumR = 0, sumG = 0, sumB = 0;
-        int right = (std::min)(regionW - 1, radius);
-        for (int x = 0; x <= right; ++x) {
-            DWORD p = source[(size_t)y * regionW + x];
-            sumR += (p >> 16) & 0xFF;
-            sumG += (p >> 8) & 0xFF;
-            sumB += p & 0xFF;
-        }
-        int left = 0;
-        int samples = right - left + 1;
-        for (int x = 0; x < regionW; ++x) {
-            tmp[(size_t)y * regionW + x] =
-                0xFF000000 |
-                ((sumR / samples) << 16) |
-                ((sumG / samples) << 8) |
-                (sumB / samples);
-            int remove = x - radius;
-            if (remove >= 0) {
-                DWORD p = source[(size_t)y * regionW + remove];
-                sumR -= (p >> 16) & 0xFF;
-                sumG -= (p >> 8) & 0xFF;
-                sumB -= p & 0xFF;
-                ++left;
-            }
-            int add = x + radius + 1;
-            if (add < regionW) {
-                DWORD p = source[(size_t)y * regionW + add];
-                sumR += (p >> 16) & 0xFF;
-                sumG += (p >> 8) & 0xFF;
-                sumB += p & 0xFF;
-                ++right;
-            }
-            samples = right - left + 1;
-        }
-    }
+    const int roiOffX = rc.left - padded.left;
+    const int roiOffY = rc.top - padded.top;
 
-    for (int x = 0; x < regionW; ++x) {
-        unsigned int sumR = 0, sumG = 0, sumB = 0;
-        int bottom = (std::min)(regionH - 1, radius);
-        for (int y = 0; y <= bottom; ++y) {
-            DWORD p = tmp[(size_t)y * regionW + x];
-            sumR += (p >> 16) & 0xFF;
-            sumG += (p >> 8) & 0xFF;
-            sumB += p & 0xFF;
+    auto writeBlurredRow = [&](int y, const unsigned char* bgrRow) {
+        DWORD* dstRow = pixels + (size_t)(rc.top + y) * (size_t)width + rc.left;
+        const size_t maskRowOff = (size_t)y * (size_t)regionW;
+        for (int x = 0; x < regionW; ++x) {
+            const unsigned char cov = mask ? (*mask)[maskRowOff + (size_t)x] : 255u;
+            if (cov == 0) {
+                continue;
+            }
+            const DWORD blurred =
+                0xFF000000u |
+                (static_cast<DWORD>(bgrRow[x * 3 + 2]) << 16) |
+                (static_cast<DWORD>(bgrRow[x * 3 + 1]) << 8) |
+                static_cast<DWORD>(bgrRow[x * 3 + 0]);
+            dstRow[x] = (cov == 255u) ? blurred : BlendBgraOpaqueCoverageLocal(dstRow[x], blurred, cov);
         }
-        int top = 0;
-        int samples = bottom - top + 1;
+    };
+
+#ifdef ZENCROP_WITH_OPENCV_DBPOST
+    try {
+        cv::Mat srcBgr(padH, padW, CV_8UC3);
+        for (int y = 0; y < padH; ++y) {
+            const DWORD* srcRow = pixels + (size_t)(padded.top + y) * (size_t)width + padded.left;
+            unsigned char* dst = srcBgr.ptr<unsigned char>(y);
+            for (int x = 0; x < padW; ++x) {
+                const DWORD px = srcRow[x];
+                dst[x * 3 + 0] = static_cast<unsigned char>(px & 0xFFu);
+                dst[x * 3 + 1] = static_cast<unsigned char>((px >> 8) & 0xFFu);
+                dst[x * 3 + 2] = static_cast<unsigned char>((px >> 16) & 0xFFu);
+            }
+        }
+        cv::Mat dstBgr;
+        cv::GaussianBlur(srcBgr, dstBgr, cv::Size(oddKernel, oddKernel), 0.0, 0.0, cv::BORDER_REPLICATE);
         for (int y = 0; y < regionH; ++y) {
-            blurred[(size_t)y * regionW + x] =
-                0xFF000000 |
-                ((sumR / samples) << 16) |
-                ((sumG / samples) << 8) |
-                (sumB / samples);
-            int remove = y - radius;
-            if (remove >= 0) {
-                DWORD p = tmp[(size_t)remove * regionW + x];
-                sumR -= (p >> 16) & 0xFF;
-                sumG -= (p >> 8) & 0xFF;
-                sumB -= p & 0xFF;
-                ++top;
+            const unsigned char* bgrRow = dstBgr.ptr<unsigned char>(roiOffY + y) + roiOffX * 3;
+            writeBlurredRow(y, bgrRow);
+        }
+        return;
+    } catch (...) {
+        // Fallback below if OpenCV throws on malformed dimensions.
+    }
+#endif
+
+    // Multi-pass padded separable box blur fallback (3 passes approximate Gaussian roll-off).
+    const int boxR = (std::max)(1, static_cast<int>(std::floor(0.5 * std::sqrt(static_cast<double>(oddKernel) * oddKernel / 3.0))));
+    const size_t padCount = (size_t)padW * (size_t)padH;
+    std::vector<DWORD> bufA(padCount);
+    std::vector<DWORD> bufB(padCount);
+    for (int y = 0; y < padH; ++y) {
+        const DWORD* row = pixels + (size_t)(padded.top + y) * (size_t)width + padded.left;
+        for (int x = 0; x < padW; ++x) {
+            bufA[(size_t)y * (size_t)padW + (size_t)x] = row[x] | 0xFF000000u;
+        }
+    }
+
+    for (int pass = 0; pass < 3; ++pass) {
+        for (int y = 0; y < padH; ++y) {
+            unsigned int sumR = 0, sumG = 0, sumB = 0;
+            int right = (std::min)(padW - 1, boxR);
+            for (int x = 0; x <= right; ++x) {
+                const DWORD p = bufA[(size_t)y * padW + x];
+                sumR += (p >> 16) & 0xFFu;
+                sumG += (p >> 8) & 0xFFu;
+                sumB += p & 0xFFu;
             }
-            int add = y + radius + 1;
-            if (add < regionH) {
-                DWORD p = tmp[(size_t)add * regionW + x];
-                sumR += (p >> 16) & 0xFF;
-                sumG += (p >> 8) & 0xFF;
-                sumB += p & 0xFF;
-                ++bottom;
+            int left = 0;
+            int samples = right - left + 1;
+            for (int x = 0; x < padW; ++x) {
+                bufB[(size_t)y * padW + x] =
+                    0xFF000000u | ((sumR / samples) << 16) | ((sumG / samples) << 8) | (sumB / samples);
+                const int rem = x - boxR;
+                if (rem >= 0) {
+                    const DWORD p = bufA[(size_t)y * padW + rem];
+                    sumR -= (p >> 16) & 0xFFu;
+                    sumG -= (p >> 8) & 0xFFu;
+                    sumB -= p & 0xFFu;
+                    ++left;
+                }
+                const int add = x + boxR + 1;
+                if (add < padW) {
+                    const DWORD p = bufA[(size_t)y * padW + add];
+                    sumR += (p >> 16) & 0xFFu;
+                    sumG += (p >> 8) & 0xFFu;
+                    sumB += p & 0xFFu;
+                    ++right;
+                }
+                samples = right - left + 1;
             }
-            samples = bottom - top + 1;
+        }
+        for (int x = 0; x < padW; ++x) {
+            unsigned int sumR = 0, sumG = 0, sumB = 0;
+            int bottom = (std::min)(padH - 1, boxR);
+            for (int y = 0; y <= bottom; ++y) {
+                const DWORD p = bufB[(size_t)y * padW + x];
+                sumR += (p >> 16) & 0xFFu;
+                sumG += (p >> 8) & 0xFFu;
+                sumB += p & 0xFFu;
+            }
+            int top = 0;
+            int samples = bottom - top + 1;
+            for (int y = 0; y < padH; ++y) {
+                bufA[(size_t)y * padW + x] =
+                    0xFF000000u | ((sumR / samples) << 16) | ((sumG / samples) << 8) | (sumB / samples);
+                const int rem = y - boxR;
+                if (rem >= 0) {
+                    const DWORD p = bufB[(size_t)rem * padW + x];
+                    sumR -= (p >> 16) & 0xFFu;
+                    sumG -= (p >> 8) & 0xFFu;
+                    sumB -= p & 0xFFu;
+                    ++top;
+                }
+                const int add = y + boxR + 1;
+                if (add < padH) {
+                    const DWORD p = bufB[(size_t)add * padW + x];
+                    sumR += (p >> 16) & 0xFFu;
+                    sumG += (p >> 8) & 0xFFu;
+                    sumB += p & 0xFFu;
+                    ++bottom;
+                }
+                samples = bottom - top + 1;
+            }
         }
     }
 
     for (int y = 0; y < regionH; ++y) {
-        DWORD* row = pixels + (size_t)(rc.top + y) * width + rc.left;
+        DWORD* dstRow = pixels + (size_t)(rc.top + y) * (size_t)width + rc.left;
+        const DWORD* blurredRow = bufA.data() + (size_t)(roiOffY + y) * (size_t)padW + roiOffX;
+        const size_t maskRowOff = (size_t)y * (size_t)regionW;
         for (int x = 0; x < regionW; ++x) {
-            const size_t idx = (size_t)y * regionW + x;
-            if (!mask || (*mask)[idx]) {
-                row[x] = blurred[idx];
+            const unsigned char cov = mask ? (*mask)[maskRowOff + (size_t)x] : 255u;
+            if (cov == 255u) {
+                dstRow[x] = blurredRow[x];
+            } else if (cov != 0) {
+                dstRow[x] = BlendBgraOpaqueCoverageLocal(dstRow[x], blurredRow[x], cov);
             }
         }
     }
@@ -426,6 +518,183 @@ void ScreenshotDrawMarkerAnnotationLocal(
     });
 }
 
+namespace {
+
+// Shared-grid-aligned area-averaged pixelation over rc:
+// each cell anchors to (-gridOrigin.x, -gridOrigin.y) at exact `block x block` intervals
+// in world/screen coordinates and averages only pixels inside (cell ∩ rc), ensuring
+// preview, cropped export, and rotated filters align identically without drag shimmer.
+void PixelateRegionAreaLocal(
+    DWORD* pixels,
+    int width,
+    int height,
+    RECT rc,
+    int block,
+    const std::vector<unsigned char>* mask,
+    POINT gridOrigin) {
+    rc = ClampRectToBitmapLocal(rc, width, height);
+    const int regionW = rc.right - rc.left;
+    const int regionH = rc.bottom - rc.top;
+    if (regionW <= 0 || regionH <= 0 || block <= 1) return;
+    if (mask && mask->size() < static_cast<size_t>(regionW) * static_cast<size_t>(regionH)) return;
+
+    const int startX = FloorDivLocal(static_cast<int>(rc.left) + gridOrigin.x, block) * block - gridOrigin.x;
+    const int startY = FloorDivLocal(static_cast<int>(rc.top) + gridOrigin.y, block) * block - gridOrigin.y;
+    for (int cellY = startY; cellY < rc.bottom; cellY += block) {
+        const int y0 = (std::max)(static_cast<int>(rc.top), cellY);
+        const int y1 = (std::min)(static_cast<int>(rc.bottom), cellY + block);
+        if (y1 <= y0) continue;
+        for (int cellX = startX; cellX < rc.right; cellX += block) {
+            const int x0 = (std::max)(static_cast<int>(rc.left), cellX);
+            const int x1 = (std::min)(static_cast<int>(rc.right), cellX + block);
+            if (x1 <= x0) continue;
+
+            unsigned long long sumR = 0, sumG = 0, sumB = 0;
+            const unsigned long long area =
+                static_cast<unsigned long long>(x1 - x0) * static_cast<unsigned long long>(y1 - y0);
+            for (int y = y0; y < y1; ++y) {
+                const DWORD* srcRow = pixels + static_cast<size_t>(y) * static_cast<size_t>(width);
+                for (int x = x0; x < x1; ++x) {
+                    const DWORD p = srcRow[x];
+                    sumR += (p >> 16) & 0xFFu;
+                    sumG += (p >> 8) & 0xFFu;
+                    sumB += p & 0xFFu;
+                }
+            }
+            const DWORD mosaicArgb =
+                0xFF000000u |
+                (static_cast<DWORD>(sumR / area) << 16) |
+                (static_cast<DWORD>(sumG / area) << 8) |
+                static_cast<DWORD>(sumB / area);
+
+            for (int y = y0; y < y1; ++y) {
+                DWORD* dstRow = pixels + static_cast<size_t>(y) * static_cast<size_t>(width);
+                if (!mask) {
+                    std::fill(dstRow + x0, dstRow + x1, mosaicArgb);
+                } else {
+                    const size_t maskRowOff = static_cast<size_t>(y - rc.top) * static_cast<size_t>(regionW);
+                    for (int x = x0; x < x1; ++x) {
+                        const unsigned char cov = (*mask)[maskRowOff + static_cast<size_t>(x - rc.left)];
+                        if (cov == 255u) {
+                            dstRow[x] = mosaicArgb;
+                        } else if (cov != 0) {
+                            dstRow[x] = BlendBgraOpaqueCoverageLocal(dstRow[x], mosaicArgb, cov);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+void DrawRotatedFilteredRectLocal(
+    DWORD* pixels,
+    int width,
+    int height,
+    HDC hdc,
+    RECT rc,
+    RECT clip,
+    double angleDegrees,
+    int mosaicMode,
+    int mosaicStrength,
+    POINT gridOrigin) {
+    if (!hdc) return;
+    // Compute an expanded axis-aligned bounding box of the rotated rectangle so rotated edges
+    // filter underlying pixels directly in place rather than rotating the filtered texture itself.
+    const double cx = 0.5 * static_cast<double>(rc.left + rc.right);
+    const double cy = 0.5 * static_cast<double>(rc.top + rc.bottom);
+    const double halfW = 0.5 * static_cast<double>(rc.right - rc.left);
+    const double halfH = 0.5 * static_cast<double>(rc.bottom - rc.top);
+    const double rad = angleDegrees * 3.14159265358979323846 / 180.0;
+    const double absCos = std::abs(std::cos(rad));
+    const double absSin = std::abs(std::sin(rad));
+    const int rotHalfW = static_cast<int>(std::ceil(halfW * absCos + halfH * absSin)) + 4;
+    const int rotHalfH = static_cast<int>(std::ceil(halfW * absSin + halfH * absCos)) + 4;
+    RECT aabb = ClampRectToBitmapLocal(
+        RECT{
+            static_cast<LONG>(std::floor(cx)) - rotHalfW,
+            static_cast<LONG>(std::floor(cy)) - rotHalfH,
+            static_cast<LONG>(std::ceil(cx)) + rotHalfW,
+            static_cast<LONG>(std::ceil(cy)) + rotHalfH
+        },
+        width,
+        height);
+    aabb.left = (std::max)(aabb.left, clip.left);
+    aabb.top = (std::max)(aabb.top, clip.top);
+    aabb.right = (std::min)(aabb.right, clip.right);
+    aabb.bottom = (std::min)(aabb.bottom, clip.bottom);
+    const int aw = aabb.right - aabb.left;
+    const int ah = aabb.bottom - aabb.top;
+    if (aw <= 0 || ah <= 0) return;
+
+    const int kernel = (mosaicMode == 1) ? ScreenshotMosaicBlurKernelLocal(mosaicStrength) : 0;
+    const int pad = (mosaicMode == 1) ? (kernel / 2 + 1) : 0;
+    const RECT srcBox = ClampRectToBitmapLocal(
+        RECT{ aabb.left - pad, aabb.top - pad, aabb.right + pad, aabb.bottom + pad },
+        width,
+        height);
+    const int sw = srcBox.right - srcBox.left;
+    const int sh = srcBox.bottom - srcBox.top;
+    if (sw <= 0 || sh <= 0) return;
+
+    std::vector<DWORD> patch(static_cast<size_t>(sw) * static_cast<size_t>(sh));
+    for (int y = 0; y < sh; ++y) {
+        const DWORD* srcRow = pixels + static_cast<size_t>(srcBox.top + y) * static_cast<size_t>(width) + srcBox.left;
+        DWORD* dstRow = patch.data() + static_cast<size_t>(y) * static_cast<size_t>(sw);
+        for (int x = 0; x < sw; ++x) {
+            dstRow[x] = srcRow[x] | 0xFF000000u;
+        }
+    }
+
+    const RECT innerInPatch = {
+        aabb.left - srcBox.left,
+        aabb.top - srcBox.top,
+        aabb.right - srcBox.left,
+        aabb.bottom - srcBox.top
+    };
+    const POINT patchGridOrigin = {
+        gridOrigin.x + srcBox.left,
+        gridOrigin.y + srcBox.top
+    };
+    if (mosaicMode == 1) {
+        ScreenshotBlurPixelsLocal(patch.data(), sw, sh, innerInPatch, kernel, nullptr);
+    } else {
+        PixelateRegionAreaLocal(
+            patch.data(), sw, sh, innerInPatch, ScreenshotMosaicBlockSizeLocal(mosaicStrength), nullptr, patchGridOrigin);
+    }
+
+    Gdiplus::Bitmap bmp(sw, sh, sw * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(patch.data()));
+    Gdiplus::Graphics graphics(hdc);
+    Gdiplus::GraphicsState state = graphics.Save();
+    Gdiplus::GraphicsPath clipPath;
+    clipPath.AddRectangle(Gdiplus::RectF(
+        static_cast<Gdiplus::REAL>(rc.left),
+        static_cast<Gdiplus::REAL>(rc.top),
+        static_cast<Gdiplus::REAL>(rc.right - rc.left),
+        static_cast<Gdiplus::REAL>(rc.bottom - rc.top)));
+    Gdiplus::Matrix rotMatrix;
+    rotMatrix.RotateAt(
+        static_cast<Gdiplus::REAL>(angleDegrees),
+        Gdiplus::PointF(static_cast<Gdiplus::REAL>(cx), static_cast<Gdiplus::REAL>(cy)));
+    clipPath.Transform(&rotMatrix);
+    graphics.SetClip(&clipPath);
+    graphics.SetClip(
+        Gdiplus::Rect(clip.left, clip.top, clip.right - clip.left, clip.bottom - clip.top),
+        Gdiplus::CombineModeIntersect);
+    graphics.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+    graphics.DrawImage(
+        &bmp,
+        Gdiplus::Rect(aabb.left, aabb.top, aw, ah),
+        innerInPatch.left,
+        innerInPatch.top,
+        aw,
+        ah,
+        Gdiplus::UnitPixel);
+    graphics.Restore(state);
+}
+
+} // namespace
+
 // S-F-9: sole Mosaic draw (preview + export dual bodies deleted).
 // GDI+ rotation inlined to avoid ArrowGeometry link dep.
 void ScreenshotDrawMosaicAnnotationLocal(
@@ -442,12 +711,14 @@ void ScreenshotDrawMosaicAnnotationLocal(
     const POINT* localPoints,
     int localPointCount,
     double angleDegrees,
-    RECT clipLocal)
+    RECT clipLocal,
+    COLORREF solidColor,
+    POINT gridOrigin)
 {
     if (!pixels || width <= 0 || height <= 0) {
         return;
     }
-    if (!ScreenshotMosaicStrengthEnabledLocal(mosaicStrength)) {
+    if (mosaicMode != 2 && !ScreenshotMosaicStrengthEnabledLocal(mosaicStrength)) {
         return;
     }
 
@@ -497,10 +768,33 @@ void ScreenshotDrawMosaicAnnotationLocal(
             return;
         }
 
+        std::vector<unsigned char> mask(
+            (size_t)(blurRc.right - blurRc.left) * (size_t)(blurRc.bottom - blurRc.top), 0);
+        ScreenshotBuildStrokeMaskLocal(mask, blurRc, pts, radius);
+
+        if (mosaicMode == 2) {
+            const DWORD solidArgb =
+                0xFF000000u |
+                (static_cast<DWORD>(GetRValue(solidColor)) << 16) |
+                (static_cast<DWORD>(GetGValue(solidColor)) << 8) |
+                static_cast<DWORD>(GetBValue(solidColor));
+            const int bw = blurRc.right - blurRc.left;
+            const int bh = blurRc.bottom - blurRc.top;
+            for (int y = 0; y < bh; ++y) {
+                DWORD* dstRow = pixels + (size_t)(blurRc.top + y) * (size_t)width + blurRc.left;
+                for (int x = 0; x < bw; ++x) {
+                    const unsigned char cov = mask[(size_t)y * (size_t)bw + (size_t)x];
+                    if (cov == 255u) {
+                        dstRow[x] = solidArgb;
+                    } else if (cov != 0) {
+                        dstRow[x] = BlendBgraOpaqueCoverageLocal(dstRow[x], solidArgb, cov);
+                    }
+                }
+            }
+            return;
+        }
+
         if (mosaicMode == 1) {
-            std::vector<unsigned char> mask(
-                (size_t)(blurRc.right - blurRc.left) * (size_t)(blurRc.bottom - blurRc.top), 0);
-            ScreenshotBuildStrokeMaskLocal(mask, blurRc, pts, radius);
             ScreenshotBlurPixelsLocal(
                 pixels, width, height, blurRc,
                 ScreenshotMosaicBlurKernelLocal(mosaicStrength),
@@ -509,55 +803,7 @@ void ScreenshotDrawMosaicAnnotationLocal(
         }
 
         const int block = ScreenshotMosaicBlockSizeLocal(mosaicStrength);
-        auto pixelateBrush = [&](POINT a, POINT b) {
-            const int ax = (int)a.x;
-            const int ay = (int)a.y;
-            const int bx = (int)b.x;
-            const int by = (int)b.y;
-            const int brushLeft = (std::max)((int)clip.left, (std::min)(ax, bx) - radius);
-            const int brushTop = (std::max)((int)clip.top, (std::min)(ay, by) - radius);
-            const int brushRight = (std::min)((int)clip.right, (std::max)(ax, bx) + radius + 1);
-            const int brushBottom = (std::min)((int)clip.bottom, (std::max)(ay, by) + radius + 1);
-            const double vx = (double)b.x - a.x;
-            const double vy = (double)b.y - a.y;
-            const double len2 = vx * vx + vy * vy;
-            const double r2 = (double)radius * radius;
-            for (int y = brushTop; y < brushBottom; y += block) {
-                for (int x = brushLeft; x < brushRight; x += block) {
-                    const int cx = (std::min)(x + block / 2, brushRight - 1);
-                    const int cy = (std::min)(y + block / 2, brushBottom - 1);
-                    double t = len2 > 0.0
-                        ? (((double)cx - a.x) * vx + ((double)cy - a.y) * vy) / len2
-                        : 0.0;
-                    if (t < 0.0) t = 0.0;
-                    if (t > 1.0) t = 1.0;
-                    const double px = a.x + vx * t;
-                    const double py = a.y + vy * t;
-                    const double dx = (double)cx - px;
-                    const double dy = (double)cy - py;
-                    if (dx * dx + dy * dy > r2 ||
-                        cx < 0 || cx >= width || cy < 0 || cy >= height) {
-                        continue;
-                    }
-                    DWORD pixel = pixels[(size_t)cy * width + cx] | 0xFF000000;
-                    RECT blockRc = {
-                        x,
-                        y,
-                        (std::min)(x + block, brushRight),
-                        (std::min)(y + block, brushBottom)
-                    };
-                    FillRectPixelsLocal(pixels, width, height, blockRc, pixel);
-                }
-            }
-        };
-
-        if (pts.size() == 1) {
-            pixelateBrush(pts[0], pts[0]);
-        } else {
-            for (size_t i = 1; i < pts.size(); ++i) {
-                pixelateBrush(pts[i - 1], pts[i]);
-            }
-        }
+        PixelateRegionAreaLocal(pixels, width, height, blurRc, block, &mask, gridOrigin);
         return;
     }
 
@@ -573,6 +819,39 @@ void ScreenshotDrawMosaicAnnotationLocal(
         return;
     }
 
+    if (mosaicMode == 2) {
+        const DWORD solidArgb =
+            0xFF000000u |
+            (static_cast<DWORD>(GetRValue(solidColor)) << 16) |
+            (static_cast<DWORD>(GetGValue(solidColor)) << 8) |
+            static_cast<DWORD>(GetBValue(solidColor));
+        if (std::abs(angleDegrees) < 0.01) {
+            FillRectPixelsLocal(pixels, width, height, rc, solidArgb);
+            return;
+        }
+        if (!hdc) return;
+        Gdiplus::Graphics graphics(hdc);
+        Gdiplus::GraphicsState state = graphics.Save();
+        applyGdiplusRotation(graphics, rc, angleDegrees);
+        Gdiplus::SolidBrush solidBrush(Gdiplus::Color(
+            255, GetRValue(solidColor), GetGValue(solidColor), GetBValue(solidColor)));
+        graphics.FillRectangle(
+            &solidBrush,
+            (Gdiplus::REAL)rc.left,
+            (Gdiplus::REAL)rc.top,
+            (Gdiplus::REAL)(rc.right - rc.left),
+            (Gdiplus::REAL)(rc.bottom - rc.top));
+        graphics.Restore(state);
+        return;
+    }
+
+    if (std::abs(angleDegrees) >= 0.01) {
+        DrawRotatedFilteredRectLocal(
+            pixels, width, height, hdc, rc, clip, angleDegrees,
+            mosaicMode, mosaicStrength, gridOrigin);
+        return;
+    }
+
     if (mosaicMode == 1) {
         ScreenshotBlurPixelsLocal(
             pixels, width, height, rc,
@@ -581,54 +860,7 @@ void ScreenshotDrawMosaicAnnotationLocal(
     }
 
     const int block = ScreenshotMosaicBlockSizeLocal(mosaicStrength);
-    const bool rotated = std::abs(angleDegrees) >= 0.01;
-
-    if (!rotated) {
-        for (int by = rc.top; by < rc.bottom; by += block) {
-            for (int bx = rc.left; bx < rc.right; bx += block) {
-                int blockRight = (std::min)(bx + block, (int)rc.right);
-                int blockBottom = (std::min)(by + block, (int)rc.bottom);
-                if (bx < 0 || by < 0 || bx >= width || by >= height) {
-                    continue;
-                }
-                DWORD sample = pixels[(size_t)by * width + bx] | 0xFF000000;
-                RECT blockRc = { bx, by, blockRight, blockBottom };
-                FillRectPixelsLocal(pixels, width, height, blockRc, sample);
-            }
-        }
-        return;
-    }
-
-    // Rotated rect mosaic needs HDC for GDI+ clip/fill.
-    if (!hdc) {
-        return;
-    }
-    Gdiplus::Graphics graphics(hdc);
-    Gdiplus::GraphicsState state = graphics.Save();
-    applyGdiplusRotation(graphics, rc, angleDegrees);
-    graphics.SetClip(Gdiplus::Rect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top));
-    for (int by = rc.top; by < rc.bottom; by += block) {
-        for (int bx = rc.left; bx < rc.right; bx += block) {
-            int cx = (std::min)(bx + block / 2, (int)rc.right - 1);
-            int cy = (std::min)(by + block / 2, (int)rc.bottom - 1);
-            if (cx < 0 || cx >= width || cy < 0 || cy >= height) {
-                continue;
-            }
-            DWORD pixel = pixels[(size_t)cy * width + cx] | 0xFF000000;
-            Gdiplus::SolidBrush brush(Gdiplus::Color(
-                255,
-                (BYTE)((pixel >> 16) & 0xFF),
-                (BYTE)((pixel >> 8) & 0xFF),
-                (BYTE)(pixel & 0xFF)));
-            graphics.FillRectangle(
-                &brush,
-                (Gdiplus::REAL)bx,
-                (Gdiplus::REAL)by,
-                (Gdiplus::REAL)(std::min)(block, (int)(rc.right - bx)),
-                (Gdiplus::REAL)(std::min)(block, (int)(rc.bottom - by)));
-        }
-    }
-    graphics.Restore(state);
+    PixelateRegionAreaLocal(pixels, width, height, rc, block, nullptr, gridOrigin);
 }
 
 bool ScreenshotBuildRoundedAlphaMaskLocal(
@@ -903,12 +1135,15 @@ void ScreenshotBuildStrokeMaskLocal(
     const int regionH = region.bottom - region.top;
     if (regionW <= 0 || regionH <= 0 || points.empty()) return;
     radius = (std::max)(1, radius);
-    const double r2 = (double)radius * radius;
+    const double r = static_cast<double>(radius);
+    const double outer = r + 0.5;
+    const double outer2 = outer * outer;
+    const int padRadius = radius + 1;
     auto markSegment = [&](POINT a, POINT b) {
-        const int left = (std::max)(region.left, (std::min)(a.x, b.x) - radius);
-        const int top = (std::max)(region.top, (std::min)(a.y, b.y) - radius);
-        const int right = (std::min)(region.right, (std::max)(a.x, b.x) + radius + 1);
-        const int bottom = (std::min)(region.bottom, (std::max)(a.y, b.y) + radius + 1);
+        const int left = (std::max)(region.left, (std::min)(a.x, b.x) - padRadius);
+        const int top = (std::max)(region.top, (std::min)(a.y, b.y) - padRadius);
+        const int right = (std::min)(region.right, (std::max)(a.x, b.x) + padRadius + 1);
+        const int bottom = (std::min)(region.bottom, (std::max)(a.y, b.y) + padRadius + 1);
         const double vx = (double)b.x - a.x;
         const double vy = (double)b.y - a.y;
         const double len2 = vx * vx + vy * vy;
@@ -923,8 +1158,13 @@ void ScreenshotBuildStrokeMaskLocal(
                 const double py = a.y + vy * t;
                 const double dx = (double)x - px;
                 const double dy = (double)y - py;
-                if (dx * dx + dy * dy <= r2) {
-                    mask[(size_t)(y - region.top) * regionW + (x - region.left)] = 1;
+                const double d2 = dx * dx + dy * dy;
+                if (d2 >= outer2) continue;
+                const double cov = (std::clamp)(outer - std::sqrt(d2), 0.0, 1.0);
+                const unsigned char alpha = static_cast<unsigned char>(std::lround(cov * 255.0));
+                if (alpha > 0) {
+                    const size_t idx = (size_t)(y - region.top) * regionW + (x - region.left);
+                    mask[idx] = (std::max)(mask[idx], alpha);
                 }
             }
         }

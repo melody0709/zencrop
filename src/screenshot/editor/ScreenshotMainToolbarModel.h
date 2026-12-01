@@ -53,6 +53,7 @@ inline ScreenshotToolbarCommand ScreenshotToolbarStickyCurrent(
     if (openCommand == ScreenshotToolbarCommand::OpenMarkerGroup) return mem.markerTool;
     if (openCommand == ScreenshotToolbarCommand::OpenArrowGroup) return mem.arrowTool;
     if (openCommand == ScreenshotToolbarCommand::OpenTextGroup) return mem.textTool;
+    if (openCommand == ScreenshotToolbarCommand::OpenMosaicGroup) return mem.mosaicTool;
     return catalogDefault;
 }
 

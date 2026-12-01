@@ -24,6 +24,11 @@
 // S-H-CLOSE-3: real translation unit (was OverlayWindowScreenshot.Export.inl).
 // Class-method residual → Host method TU. No product semantic change.
 
+POINT OverlayWindow::MosaicGridOriginForCrop(const RECT& rect) const {
+    return { rect.left - ScreenshotEditorScreenRectLeft(m_editorState),
+             rect.top - ScreenshotEditorScreenRectTop(m_editorState) };
+}
+
 HBITMAP OverlayWindow::CreateScreenshotResultBitmap(
     const RECT& rect,
     bool* alphaPremultiplied) const {
@@ -33,7 +38,8 @@ HBITMAP OverlayWindow::CreateScreenshotResultBitmap(
 
     BITMAP bm = {};
     if (!GetObjectW(result, sizeof(bm), &bm) || bm.bmWidth <= 0 || bm.bmHeight <= 0 || !bm.bmBits) {
-        return result;
+        DeleteObject(result);
+        return nullptr;
     }
 
     DWORD* pixels = static_cast<DWORD*>(bm.bmBits);
@@ -131,6 +137,7 @@ HBITMAP OverlayWindow::CreateScreenshotResultBitmap(
     ScreenshotAnnotationContentRenderContext content = {};
     content.pixels = pixels; content.width = width; content.height = height;
     content.screenOrigin = { rect.left, rect.top }; content.cropBounds = rect;
+    content.mosaicGridOrigin = MosaicGridOriginForCrop(rect);
     content.frozenPixels = magnifierErasePixels.data();
     content.frozenWidth = width; content.frozenHeight = height;
     content.document = &m_annotationDocument; content.annotations = &projectedAnns;
@@ -143,6 +150,8 @@ HBITMAP OverlayWindow::CreateScreenshotResultBitmap(
     content.eraserPenWidth = ScreenshotEditorToolStyleOf(m_editorState).eraserPenWidth;
     content.magnifierPenWidth = ScreenshotEditorToolStyleOf(m_editorState).magnifierPenWidth;
     content.mosaicStrength = pureMosaicStrength;
+    content.mosaicBlurStrength = ScreenshotEditorBlurStrength(m_editorState);
+    content.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(m_editorState));
     content.magnifierRoundedRadius = ScreenshotEditorMagnifierStyleOf(m_editorState).roundedRadius;
     content.magnifierMagnification = ScreenshotEditorMagnifierStyleOf(m_editorState).magnification;
     content.watermarkFontSize = ScreenshotEditorWatermarkStyleOf(m_editorState).fontSize;
@@ -150,22 +159,14 @@ HBITMAP OverlayWindow::CreateScreenshotResultBitmap(
     content.watermarkFontFamily = ScreenshotEditorWatermarkStyleOf(m_editorState).fontFamily;
     content.clampArrowPoints = true;
     content.clampRectsToCrop = true;
-    content.phase = ScreenshotAnnotationContentPhase::ExportAxisMosaic;
-    ScreenshotAnnotationRenderContentLocal(content);
-
-    HDC screenDc = GetDC(nullptr);
-    HDC dc = CreateCompatibleDC(screenDc);
-    ReleaseDC(nullptr, screenDc);
-    if (!dc) return result;
-
-    HBITMAP oldBitmap = (HBITMAP)SelectObject(dc, result);
+    HDC dc = CreateCompatibleDC(nullptr);
+    HGDIOBJ oldBitmap = dc ? SelectObject(dc, result) : nullptr;
+    if (!oldBitmap || oldBitmap == HGDI_ERROR) {
+        if (dc) DeleteDC(dc);
+        DeleteObject(result);
+        return nullptr;
+    }
     content.hdc = dc;
-    content.phase = ScreenshotAnnotationContentPhase::ExportRotatedMosaic;
-    ScreenshotAnnotationRenderContentLocal(content);
-    GdiFlush();
-
-    content.mosaicPathOnly = true;
-    content.phase = ScreenshotAnnotationContentPhase::All;
     ScreenshotAnnotationRenderContentLocal(content);
     GdiFlush();
     ScreenshotAnnotationRenderContentHighLightsLocal(content);
@@ -196,6 +197,7 @@ HBITMAP OverlayWindow::CreateScreenshotResultBitmap(
         graphics.DrawPath(&pen, &path);
     }
 
+    HBITMAP output = result;
     if (screenshotPostProcessShadow) {
         const int shadowSize = (std::max)(1, purePostProcess.shadowSize);
         const int pad = shadowSize;
@@ -224,15 +226,15 @@ HBITMAP OverlayWindow::CreateScreenshotResultBitmap(
                 }
             }
 
-            SelectObject(dc, oldBitmap);
-            DeleteDC(dc);
-            DeleteObject(result);
+            output = shadowBitmap;
             if (alphaPremultiplied) *alphaPremultiplied = true;
-            return shadowBitmap;
+        } else if (shadowBitmap) {
+            DeleteObject(shadowBitmap);
         }
     }
 
     SelectObject(dc, oldBitmap);
     DeleteDC(dc);
-    return result;
+    if (output != result) DeleteObject(result);
+    return output;
 }

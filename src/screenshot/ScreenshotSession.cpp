@@ -11,6 +11,7 @@
 #include <utility>
 #include "ocr/LocalRaster.h"
 #include "ocr/AutoRedactDetector.h"
+#include "ocr/QrCodeDetector.h"
 #include "AppMessages.h"
 #include "screenshot/longshot/LongShotSession.h"
 #include "translation/TranslationCoordinator.h"
@@ -18,9 +19,12 @@
 #include <algorithm>
 #include <commdlg.h>
 #include <condition_variable>
+#include <cstdint>
+#include <deque>
 #include <mutex>
 #include <optional>
 #include <shlwapi.h>
+#include <unordered_map>
 
 namespace {
 class ScopedWaitCursor {
@@ -332,6 +336,10 @@ void ScreenshotSession::StartInteractive() {
             [this](HWND overlayHwnd, UINT msg, uint64_t gen, RECT sourceRect, HBITMAP croppedBitmap, bool wholeLine, int mosaicMode) {
                 return StartAutoRedactScan(overlayHwnd, msg, gen, sourceRect, croppedBitmap, wholeLine, mosaicMode);
             });
+        m_overlay->SetAutoRedactCancelCallback(
+            [this](HWND overlayHwnd) {
+                CancelAutoRedactScan(overlayHwnd);
+            });
         if (MakePinOptions().keepEditableAnnotations) {
             m_overlay->SetPinPayloadCallback(
                 [this](HWND owner, RECT sourceRect, HBITMAP cleanBaseBitmap, bool alphaPremultiplied,
@@ -430,16 +438,20 @@ struct InPlaceOcrResultPayload {
 
 struct AutoRedactMainPayload {
     std::weak_ptr<OverlayWindow> overlay;
+    std::weak_ptr<PinnedImageWindow> pin;
     AutoRedactOverlayResult result;
 };
 
 struct AutoRedactJob {
     std::weak_ptr<OverlayWindow> targetOverlay;
+    std::weak_ptr<PinnedImageWindow> targetPin;
+    uintptr_t targetKey = 0;
     UINT completionMessage = WM_APP_OVERLAY_AUTOMOSAIC_READY;
     uint64_t seq = 0;
     uint64_t generation = 0;
     RECT sourceRect = {};
     bool wholeLine = false;
+    bool autoProcessPrivacyMosaic = true;
     int mosaicMode = 0;
     int width = 0;
     int height = 0;
@@ -450,24 +462,33 @@ struct AutoRedactJob {
 };
 
 struct ScreenshotSession::AutoRedactWorkerState {
+    struct TargetEntry {
+        uint64_t latestSeq = 0;
+        std::stop_source activeStop;
+    };
+
     ~AutoRedactWorkerState() {
-        std::stop_source toStop;
+        std::vector<std::stop_source> toStop;
         {
             std::lock_guard<std::mutex> lock(mtx);
             stopping = true;
-            ++latestSeq;
-            pending.reset();
-            toStop = activeStop;
+            for (auto& kv : targets) {
+                ++kv.second.latestSeq;
+                toStop.push_back(kv.second.activeStop);
+            }
+            queue.clear();
         }
-        toStop.request_stop();
+        for (auto& src : toStop) {
+            src.request_stop();
+        }
         cv.notify_all();
     }
 
     std::mutex mtx;
     std::condition_variable_any cv;
-    std::stop_source activeStop;
-    std::optional<AutoRedactJob> pending;
-    uint64_t latestSeq = 0;
+    std::unordered_map<uintptr_t, TargetEntry> targets;
+    std::deque<AutoRedactJob> queue;
+    uint64_t nextSeq = 0;
     bool stopping = false;
     std::jthread worker;
 };
@@ -530,15 +551,19 @@ void ScreenshotSession::Shutdown() {
         }
     }
     if (m_autoRedactState) {
-        std::stop_source toStop;
+        std::vector<std::stop_source> toStop;
         {
             std::lock_guard<std::mutex> lock(m_autoRedactState->mtx);
             m_autoRedactState->stopping = true;
-            ++m_autoRedactState->latestSeq;
-            m_autoRedactState->pending.reset();
-            toStop = m_autoRedactState->activeStop;
+            for (auto& kv : m_autoRedactState->targets) {
+                ++kv.second.latestSeq;
+                toStop.push_back(kv.second.activeStop);
+            }
+            m_autoRedactState->queue.clear();
         }
-        toStop.request_stop();
+        for (auto& src : toStop) {
+            src.request_stop();
+        }
         m_autoRedactState->cv.notify_all();
         m_autoRedactState->worker.request_stop();
         if (m_autoRedactState->worker.joinable()) {
@@ -1005,6 +1030,13 @@ PinnedImageCallbacks ScreenshotSession::MakePinCallbacks() {
     cb.onSaveImageAs = [this](HWND owner, HBITMAP bitmap, bool alphaPremultiplied) {
         return SaveImageAs(owner, bitmap, alphaPremultiplied);
     };
+    cb.onRequestAutoMosaicScan = [this](HWND targetWindow, UINT completionMsg, uint64_t generation,
+                                        RECT sourceRect, HBITMAP bitmap, bool wholeLine, int mosaicMode) {
+        return StartAutoRedactScan(targetWindow, completionMsg, generation, sourceRect, bitmap, wholeLine, mosaicMode);
+    };
+    cb.onCancelAutoMosaicScan = [this](HWND targetWindow) {
+        CancelAutoRedactScan(targetWindow);
+    };
     return cb;
 }
 
@@ -1238,11 +1270,27 @@ bool ScreenshotSession::StartAutoRedactScan(
     HBITMAP croppedBitmap,
     bool wholeLine,
     int mosaicMode) {
-    if (!targetWindow || !IsWindow(targetWindow) || !croppedBitmap ||
-        !m_overlay || !m_overlay->IsValid() || m_overlay->GetHwnd() != targetWindow) {
+    if (!targetWindow || !IsWindow(targetWindow) || !croppedBitmap) {
         return false;
     }
-    std::weak_ptr<OverlayWindow> weakOverlay = m_overlay;
+    const UINT resolvedMsg = (completionMessage != 0) ? completionMessage : WM_APP_OVERLAY_AUTOMOSAIC_READY;
+    std::weak_ptr<OverlayWindow> weakOverlay;
+    std::weak_ptr<PinnedImageWindow> weakPin;
+    if (resolvedMsg == WM_APP_PIN_AUTOMOSAIC_READY) {
+        CleanupInvalid();
+        for (const auto& pin : m_pins) {
+            if (pin && pin->IsValid() && pin->GetHwnd() == targetWindow) {
+                weakPin = pin;
+                break;
+            }
+        }
+        if (weakPin.expired()) return false;
+    } else {
+        if (!m_overlay || !m_overlay->IsValid() || m_overlay->GetHwnd() != targetWindow) {
+            return false;
+        }
+        weakOverlay = m_overlay;
+    }
 
     BITMAP bm = {};
     if (GetObject(croppedBitmap, sizeof(bm), &bm) != sizeof(bm) ||
@@ -1270,6 +1318,7 @@ bool ScreenshotSession::StartAutoRedactScan(
         }
     }
 
+    const ScreenshotSettings shotSettings = LoadScreenshotSettings();
     const OcrSettings ocrSettings = LoadOcrSettings();
     // Auto Redact receives the raw image. Only in-process OCR engines may see it.
     const bool usePpOcr = ocrSettings.mode == L"ppocrv6_onnx";
@@ -1286,10 +1335,13 @@ bool ScreenshotSession::StartAutoRedactScan(
 
     AutoRedactJob job;
     job.targetOverlay = weakOverlay;
-    job.completionMessage = (completionMessage != 0) ? completionMessage : WM_APP_OVERLAY_AUTOMOSAIC_READY;
+    job.targetPin = weakPin;
+    job.targetKey = reinterpret_cast<uintptr_t>(targetWindow);
+    job.completionMessage = resolvedMsg;
     job.generation = generation;
     job.sourceRect = sourceRect;
     job.wholeLine = wholeLine;
+    job.autoProcessPrivacyMosaic = shotSettings.annotationAutoProcessPrivacyMosaic;
     job.mosaicMode = mosaicMode;
     job.width = width;
     job.height = height;
@@ -1300,49 +1352,124 @@ bool ScreenshotSession::StartAutoRedactScan(
         job.limits = limits;
     }
 
+    auto postCancelledJob = [](const AutoRedactJob& cancelledJob) {
+        const bool targetGone = (cancelledJob.completionMessage == WM_APP_PIN_AUTOMOSAIC_READY)
+            ? cancelledJob.targetPin.expired()
+            : cancelledJob.targetOverlay.expired();
+        if (targetGone) return;
+        HWND mainHwnd = GetAppMainHwnd();
+        if (!mainHwnd) return;
+        auto* payload = new AutoRedactMainPayload{
+            cancelledJob.targetOverlay,
+            cancelledJob.targetPin,
+            AutoRedactOverlayResult{
+                cancelledJob.generation,
+                cancelledJob.sourceRect,
+                cancelledJob.mosaicMode,
+                false,
+                cancelledJob.autoProcessPrivacyMosaic,
+                {},
+                true
+            }
+        };
+        if (!PostMessage(mainHwnd, cancelledJob.completionMessage,
+                static_cast<WPARAM>(cancelledJob.generation), reinterpret_cast<LPARAM>(payload))) {
+            delete payload;
+        }
+    };
+
     std::stop_source toStop;
+    std::vector<AutoRedactJob> evictedJobs;
     {
         std::lock_guard<std::mutex> lock(state->mtx);
         state->stopping = false;
-        toStop = state->activeStop;
-        state->activeStop = std::stop_source{};
-        job.seq = ++state->latestSeq;
-        state->pending = std::move(job);
+
+        // Prune dead window entries to keep per-target tracking bounded.
+        for (auto it = state->targets.begin(); it != state->targets.end(); ) {
+            const HWND trackedHwnd = reinterpret_cast<HWND>(it->first);
+            const bool hasQueued = std::any_of(state->queue.begin(), state->queue.end(),
+                [key = it->first](const AutoRedactJob& qj) { return qj.targetKey == key; });
+            if (it->first != job.targetKey && !hasQueued && (!trackedHwnd || !IsWindow(trackedHwnd))) {
+                it = state->targets.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
+        auto& entry = state->targets[job.targetKey];
+        toStop = entry.activeStop;
+        entry.activeStop = std::stop_source{};
+        job.seq = ++state->nextSeq;
+        entry.latestSeq = job.seq;
+
+        // Only replace unstarted queued jobs belonging to this same window.
+        for (auto it = state->queue.begin(); it != state->queue.end(); ) {
+            if (it->targetKey == job.targetKey) {
+                evictedJobs.push_back(std::move(*it));
+                it = state->queue.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        state->queue.push_back(std::move(job));
+
         if (!state->worker.joinable()) {
-            state->worker = std::jthread([state](std::stop_token workerSt) {
+            state->worker = std::jthread([state, postCancelledJob](std::stop_token workerSt) {
                 while (!workerSt.stop_requested()) {
                     AutoRedactJob current;
                     std::stop_token jobStop;
                     {
                         std::unique_lock<std::mutex> waitLock(state->mtx);
                         state->cv.wait(waitLock, workerSt, [&state]() {
-                            return state->stopping || state->pending.has_value();
+                            return state->stopping || !state->queue.empty();
                         });
                         if (workerSt.stop_requested() || state->stopping) return;
-                        if (!state->pending.has_value()) continue;
-                        current = std::move(*state->pending);
-                        state->pending.reset();
-                        jobStop = state->activeStop.get_token();
+                        if (state->queue.empty()) continue;
+                        current = std::move(state->queue.front());
+                        state->queue.pop_front();
+                        auto entryIt = state->targets.find(current.targetKey);
+                        if (entryIt == state->targets.end() || entryIt->second.latestSeq != current.seq) {
+                            waitLock.unlock();
+                            postCancelledJob(current);
+                            continue;
+                        }
+                        jobStop = entryIt->second.activeStop.get_token();
                     }
 
                     auto isSuperseded = [&]() -> bool {
-                        if (workerSt.stop_requested() || jobStop.stop_requested() || current.targetOverlay.expired()) {
+                        const bool targetGone = (current.completionMessage == WM_APP_PIN_AUTOMOSAIC_READY)
+                            ? current.targetPin.expired()
+                            : current.targetOverlay.expired();
+                        if (workerSt.stop_requested() || jobStop.stop_requested() || targetGone) {
                             return true;
                         }
                         std::lock_guard<std::mutex> g(state->mtx);
-                        return state->stopping || state->latestSeq != current.seq;
+                        if (state->stopping) return true;
+                        auto entryIt = state->targets.find(current.targetKey);
+                        return entryIt == state->targets.end() || entryIt->second.latestSeq != current.seq;
                     };
 
-                    if (isSuperseded()) continue;
+                    if (isSuperseded()) {
+                        if (!workerSt.stop_requested()) {
+                            bool shutdown = false;
+                            {
+                                std::lock_guard<std::mutex> g(state->mtx);
+                                shutdown = state->stopping;
+                            }
+                            if (!shutdown) postCancelledJob(current);
+                        }
+                        continue;
+                    }
 
-                    std::vector<AutoRedactCandidate> candidates = DetectVisualRedactRegions(
+                    std::vector<RECT> qrBounds = DetectQrCodeBoundsFromBgraPixels(
                         current.pixelsTopDown.data(), current.width, current.height, jobStop);
-                    current.pixelsTopDown.clear();
-                    current.pixelsTopDown.shrink_to_fit();
-
-                    if (isSuperseded()) continue;
+                    if (isSuperseded()) {
+                        if (!workerSt.stop_requested()) postCancelledJob(current);
+                        continue;
+                    }
 
                     bool textScanCompleted = false;
+                    std::vector<OcrTextLineBox> ocrLines;
                     if (current.ocrEngine && current.ocrBitmap) {
                         LocalRasterInfo rasterInfo;
                         HBITMAP rawBitmap = current.ocrBitmap.release();
@@ -1377,20 +1504,51 @@ bool ScreenshotSession::StartAutoRedactScan(
                                     rasterInfo.sourceHeight,
                                     rasterInfo.canonicalWidth,
                                     rasterInfo.canonicalHeight);
-                                auto pii = DetectPiiInOcrLines(
-                                    out.textLines, current.width, current.height, 6, current.wholeLine);
-                                for (auto& item : pii) {
-                                    candidates.push_back(std::move(item));
-                                }
+                                ocrLines = std::move(out.textLines);
                             }
                         }
                     }
 
-                    if (isSuperseded()) continue;
+                    if (isSuperseded()) {
+                        if (!workerSt.stop_requested()) postCancelledJob(current);
+                        continue;
+                    }
 
-                    std::vector<AutoRedactCandidate> deduped;
-                    deduped.reserve(candidates.size());
-                    for (auto& c : candidates) {
+                    std::vector<RECT> shieldedRects;
+                    shieldedRects.reserve(ocrLines.size() + qrBounds.size());
+                    for (const auto& line : ocrLines) {
+                        if (line.bounds.right > line.bounds.left && line.bounds.bottom > line.bounds.top) {
+                            shieldedRects.push_back(line.bounds);
+                        }
+                    }
+                    for (const RECT& qr : qrBounds) {
+                        if (qr.right > qr.left && qr.bottom > qr.top) {
+                            shieldedRects.push_back(qr);
+                        }
+                    }
+
+                    std::vector<AutoRedactCandidate> visualObjects = DetectVisualRedactRegions(
+                        current.pixelsTopDown.data(), current.width, current.height, jobStop, shieldedRects);
+                    current.pixelsTopDown.clear();
+                    current.pixelsTopDown.shrink_to_fit();
+
+                    if (isSuperseded()) {
+                        if (!workerSt.stop_requested()) postCancelledJob(current);
+                        continue;
+                    }
+
+                    std::vector<AutoRedactCandidate> built = BuildAutoRedactObjects(
+                        ocrLines,
+                        visualObjects,
+                        qrBounds,
+                        current.width,
+                        current.height,
+                        6,
+                        current.wholeLine);
+
+                    std::vector<AutoRedactCandidate> positioned;
+                    positioned.reserve(built.size());
+                    for (auto& c : built) {
                         RECT rc = c.bounds;
                         OffsetRect(&rc, current.sourceRect.left, current.sourceRect.top);
                         rc.left = (std::max)(current.sourceRect.left, (std::min)(rc.left, current.sourceRect.right));
@@ -1399,35 +1557,29 @@ bool ScreenshotSession::StartAutoRedactScan(
                         rc.bottom = (std::max)(current.sourceRect.top, (std::min)(rc.bottom, current.sourceRect.bottom));
                         if (rc.right - rc.left < 4 || rc.bottom - rc.top < 4) continue;
                         c.bounds = rc;
-                        OffsetRect(&c.fullLineBounds, current.sourceRect.left, current.sourceRect.top);
-
-                        bool duplicate = false;
-                        const long long area = static_cast<long long>(rc.right - rc.left) * (rc.bottom - rc.top);
-                        for (const auto& existing : deduped) {
-                            RECT inter = {};
-                            if (IntersectRect(&inter, &rc, &existing.bounds)) {
-                                const long long interArea =
-                                    static_cast<long long>(inter.right - inter.left) * (inter.bottom - inter.top);
-                                const long long exArea =
-                                    static_cast<long long>(existing.bounds.right - existing.bounds.left) *
-                                    (existing.bounds.bottom - existing.bounds.top);
-                                const long long minArea = (std::min)(area, exArea);
-                                if (minArea > 0 && interArea * 100 >= minArea * 80) {
-                                    duplicate = true;
-                                    break;
-                                }
-                            }
+                        if (!IsRectEmpty(&c.fullLineBounds)) {
+                            OffsetRect(&c.fullLineBounds, current.sourceRect.left, current.sourceRect.top);
                         }
-                        if (!duplicate) {
-                            deduped.push_back(std::move(c));
-                        }
+                        positioned.push_back(std::move(c));
                     }
 
-                    if (isSuperseded()) continue;
+                    if (isSuperseded()) {
+                        if (!workerSt.stop_requested()) postCancelledJob(current);
+                        continue;
+                    }
 
                     auto* payload = new AutoRedactMainPayload{
                         current.targetOverlay,
-                        AutoRedactOverlayResult{ current.generation, current.sourceRect, current.mosaicMode, textScanCompleted, std::move(deduped) }
+                        current.targetPin,
+                        AutoRedactOverlayResult{
+                            current.generation,
+                            current.sourceRect,
+                            current.mosaicMode,
+                            textScanCompleted,
+                            current.autoProcessPrivacyMosaic,
+                            std::move(positioned),
+                            false
+                        }
                     };
                     HWND mainHwnd = GetAppMainHwnd();
                     if (!mainHwnd || !PostMessage(mainHwnd, current.completionMessage,
@@ -1439,14 +1591,74 @@ bool ScreenshotSession::StartAutoRedactScan(
         }
     }
     toStop.request_stop();
+    for (const auto& evicted : evictedJobs) {
+        postCancelledJob(evicted);
+    }
     state->cv.notify_one();
     return true;
+}
+
+void ScreenshotSession::CancelAutoRedactScan(HWND targetWindow) {
+    if (!targetWindow || !m_autoRedactState) return;
+    auto state = m_autoRedactState;
+    const uintptr_t key = reinterpret_cast<uintptr_t>(targetWindow);
+    std::stop_source toStop;
+    std::vector<AutoRedactJob> evictedJobs;
+    {
+        std::lock_guard<std::mutex> lock(state->mtx);
+        auto it = state->targets.find(key);
+        if (it != state->targets.end()) {
+            ++it->second.latestSeq;
+            toStop = it->second.activeStop;
+            it->second.activeStop = std::stop_source{};
+        }
+        for (auto qit = state->queue.begin(); qit != state->queue.end(); ) {
+            if (qit->targetKey == key) {
+                evictedJobs.push_back(std::move(*qit));
+                qit = state->queue.erase(qit);
+            } else {
+                ++qit;
+            }
+        }
+    }
+    toStop.request_stop();
+    for (const auto& job : evictedJobs) {
+        const bool targetGone = (job.completionMessage == WM_APP_PIN_AUTOMOSAIC_READY)
+            ? job.targetPin.expired()
+            : job.targetOverlay.expired();
+        if (targetGone) continue;
+        HWND mainHwnd = GetAppMainHwnd();
+        if (!mainHwnd) continue;
+        auto* payload = new AutoRedactMainPayload{
+            job.targetOverlay,
+            job.targetPin,
+            AutoRedactOverlayResult{
+                job.generation,
+                job.sourceRect,
+                job.mosaicMode,
+                false,
+                job.autoProcessPrivacyMosaic,
+                {},
+                true
+            }
+        };
+        if (!PostMessage(mainHwnd, job.completionMessage,
+                static_cast<WPARAM>(job.generation), reinterpret_cast<LPARAM>(payload))) {
+            delete payload;
+        }
+    }
 }
 
 void ScreenshotSession::HandleOverlayAutoRedactReady(uint64_t generation, LPARAM lParam) {
     std::unique_ptr<AutoRedactMainPayload> payload(
         reinterpret_cast<AutoRedactMainPayload*>(lParam));
     if (!payload) return;
+    if (auto pin = payload->pin.lock()) {
+        if (pin->IsValid()) {
+            pin->DeliverAutoMosaicResult(generation, std::move(payload->result));
+        }
+        return;
+    }
     auto overlay = payload->overlay.lock();
     if (overlay && overlay->IsValid() && m_overlay == overlay) {
         overlay->DeliverAutoRedactResult(generation, std::move(payload->result));

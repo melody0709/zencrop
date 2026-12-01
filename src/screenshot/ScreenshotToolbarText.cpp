@@ -26,6 +26,9 @@ const wchar_t* ScreenshotToolbarLiteralTextLocal(const wchar_t* fallback) {
     if (WideEquals(fallback, L"Watermark")) return L"\x6c34\x5370";
     if (WideEquals(fallback, L"Serial")) return L"\x5e8f\x53f7";
     if (WideEquals(fallback, L"Mosaic")) return L"\x9a6c\x8d5b\x514b";
+    if (WideEquals(fallback, L"Auto Mosaic")) return L"\x81ea\x52a8\x9a6c\x8d5b\x514b";
+    if (WideEquals(fallback, L"Solid fill")) return L"\x7eaf\x8272\x586b\x5145";
+    if (WideEquals(fallback, L"Sync")) return L"\x540c\x6b65\x64cd\x4f5c";
     if (WideEquals(fallback, L"Eraser")) return L"\x6a61\x76ae\x64e6";
     if (WideEquals(fallback, L"Undo")) return L"\x64a4\x9500";
     if (WideEquals(fallback, L"Redo")) return L"\x91cd\x505a";
@@ -176,8 +179,9 @@ const wchar_t* ScreenshotToolbarDisplayTextLocal(
     case ScreenshotToolbarCommand::ToolSerial:
         return L"\x5e8f\x53f7";
     case ScreenshotToolbarCommand::ToolMosaic:
-    case ScreenshotToolbarCommand::ToolAutoMosaic:
         return L"\x9a6c\x8d5b\x514b";
+    case ScreenshotToolbarCommand::ToolAutoMosaic:
+        return L"\x81ea\x52a8\x9a6c\x8d5b\x514b";
     case ScreenshotToolbarCommand::ToolEraser:
         return L"\x6a61\x76ae\x64e6";
     case ScreenshotToolbarCommand::Undo:

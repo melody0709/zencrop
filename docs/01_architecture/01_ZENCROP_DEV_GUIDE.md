@@ -111,6 +111,13 @@ The migrator backs up both metadata sets, merges history, relocates OCR image re
 - **指针更新条件**: `if (hwnd && hwnd != old)` 这种写法会在移出到无效区域 (nullptr) 时不触发更新，应改为 `if (hwnd != old)`，让其自然处理 nullptr。
 - **图标加载**: 不要使用 `IDI_APPLICATION` 或 `LR_LOADFROMFILE`，由于我们要分发单个 EXE，统一使用 `LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCE(1))` 直接从内嵌的 RC 资源加载。
 
+### 马赛克与自动脱敏
+
+- `ScreenshotSession` 按窗口调度脱敏任务，同一窗口可替换自己的请求。检测依次执行二维码定位、本地 OCR、屏蔽文字和二维码后的视觉分析。窗口按代次和选区接收结果。刷新、切换工具或调整选区时取消原请求与等待中的输出。
+- `AutoMosaicSessionController` 持有候选和交互状态，`Document` 持有已启用遮罩。重扫应保留匹配遮罩的 ID 和用户开关，最新检测范围的变更进入撤销栈。文字扫描未完成时保留部分结果，并清除排队输出。手动重试输出要经过默认取消的确认框。
+- 导出按文档顺序合成标注。检验橡皮擦在先／遮罩在后的组合，确保导出仍覆盖与预览相同的像素。`mosaicGridOrigin` 表示目标位图相对截图画布的坐标偏移。裁剪导出、旋转临时位图、贴图和录制快照须传递该偏移。旧配置的 0／1 强度在绘制时使用 2 px 网格，设置读取范围保持兼容。
+- `test_automosaic_detector_contract` 覆盖带分隔符的手机号、失败时取消输出、重扫移动后的遮挡与撤销、笔刷覆盖度、裁剪及旋转对齐、贴图和录制快照网格，以及旧强度和橡皮擦叠放。实机仍待验证暗色页面识别、截图 `O` 与刷新和失败确认、多窗口排队、多 DPI／负坐标、手绘与旋转视觉效果，以及 4K 贴图扫光帧耗时。
+
 ### 屏幕录制
 
 - 截图入口保留功能区设置键 `GifShot`。录制会话接管已提交标注文档、撤销栈和贴图恢复责任，画布向 worker 发布只读快照。编码画面只合成录制内容和鼠标特效，编辑手柄、工具栏和选区提示由桌面窗口显示。

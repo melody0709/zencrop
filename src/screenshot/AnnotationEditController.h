@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ocr/AutoRedactDetector.h"
+#include "screenshot/AutoMosaicSessionController.h"
 #include "screenshot/annotation/AnnotationEditSession.h"
 #include "screenshot/annotation/AnnotationHistory.h"
 #include "screenshot/annotation/AnnotationModel.h"
@@ -8,6 +10,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 #include <windows.h>
@@ -16,6 +19,11 @@ struct PinnedAnnotationSessionPayload {
     AnnotationDocument document;
     AnnotationHistory history;
     ScreenshotEditorState editorState;
+    std::vector<AutoRedactCandidate> autoMosaicCandidates;
+    RECT autoMosaicScannedRect = {};
+    bool autoMosaicScanCompleted = false;
+    bool autoMosaicTextScanCompleted = false;
+    POINT mosaicGridOrigin = {};
 };
 
 struct AnnotationEditHostCallbacks {
@@ -25,7 +33,11 @@ struct AnnotationEditHostCallbacks {
     std::function<void()> onStateChanged;
     std::function<void()> onRequestCopy;
     std::function<void()> onRequestSave;
+    std::function<void()> onRequestInPlaceOcr;
     std::function<void()> onRequestExitEdit;
+    std::function<void(const std::wstring&)> onShowToast;
+    std::function<void()> onCancelAutoMosaicScan;
+    std::function<bool(uint64_t generation, RECT sourceRect, bool wholeLine, int mosaicMode)> onRequestAutoMosaicScan;
 };
 
 struct AnnotationRenderSnapshot {
@@ -34,6 +46,7 @@ struct AnnotationRenderSnapshot {
     AnnotationEditSession edit;
     std::vector<POINT> freehand;
     std::vector<POINT> brokenLine;
+    POINT mosaicGridOrigin = {};
 
     bool HasContent() const;
     bool NeedsDesktop() const;
@@ -50,7 +63,7 @@ public:
 
     void InitializeBlank(RECT canvasBounds, int dpi = 96);
     void LoadFromPayload(PinnedAnnotationSessionPayload&& payload, RECT canvasBounds, int dpi = 96);
-    void SetCanvasBounds(RECT canvasBounds, int dpi = 96);
+    void SetCanvasBounds(RECT canvasBounds, int dpi = 96, POINT mosaicGridDelta = {});
 
     ScreenshotEditorState& State() { return m_editorState; }
     const ScreenshotEditorState& State() const { return m_editorState; }
@@ -93,6 +106,22 @@ public:
     RECT TextCaretCanvasRect() const;
     LPCWSTR ResolveCursorForPoint(POINT canvasPt) const;
 
+    void DeliverAutoMosaicResult(uint64_t generation, const AutoRedactOverlayResult& result);
+    bool RequestAutoMosaicScan(bool forceRescan);
+    bool TickAutoMosaicScanAnimation();
+    void FlushPendingAutoMosaicResult();
+    void CancelAutoMosaicScan();
+    bool HasPendingAutoMosaicExport() const { return m_pendingExportCommand.has_value(); }
+    bool IsAutoMosaicScanning() const { return m_autoMosaicCtrl.IsScanInProgress(); }
+    bool IsAutoMosaicTracking() const;
+    void RenderAutoMosaicScanOverlay(
+        DWORD* pixels,
+        int bitmapWidth,
+        int bitmapHeight,
+        const RECT& targetRect,
+        int dpi,
+        bool zh) const;
+
     bool ApplyToolbarCommand(ScreenshotToolbarCommand command, HWND dialogOwner, POINT screenAnchor);
     bool ApplySliderDrag(ScreenshotToolbarCommand command, POINT point, const RECT& trackRect);
     bool ApplyColorPickerDrag(ScreenshotToolbarCommand command, POINT point, const RECT& pickerRect);
@@ -105,7 +134,8 @@ public:
         const DWORD* cleanBasePixels,
         bool includeSelectionOverlay,
         int renderDpi,
-        POINT pointerCanvas) const;
+        POINT pointerCanvas,
+        bool includeAutoMosaicScanOverlay = true) const;
 
 private:
     ScreenshotEditorState m_editorState;
@@ -114,7 +144,11 @@ private:
     AnnotationEditSession m_editSession;
     std::vector<POINT> m_freehandPoints;
     std::vector<POINT> m_brokenLinePoints;
+    POINT m_mosaicGridOrigin = {};
+    AutoMosaicSessionController m_autoMosaicCtrl;
     AnnotationEditHostCallbacks m_callbacks;
+    std::optional<ScreenshotToolbarCommand> m_pendingExportCommand;
+    uint64_t m_pendingExportGen = 0;
     int m_canvasDpi = 96;
     bool m_draggingTextSelection = false;
 
@@ -122,6 +156,8 @@ private:
     static constexpr int kMinDragBox = 12;
 
     void NotifyCanvas();
+    bool PrepareAutoMosaicExport(ScreenshotToolbarCommand command, HWND owner);
+    void RunOutputCommand(ScreenshotToolbarCommand command);
     void NotifyState();
     void NotifyIme();
     void BeginTextEditOnAnnotation(ScreenshotAnnotation& ann, int caretIndex, bool isPendingCreate);

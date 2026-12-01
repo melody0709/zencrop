@@ -95,6 +95,7 @@ struct PinPersistentSurface {
 namespace {
 
 constexpr UINT_PTR kPinEdgeCollapseTimerId = 0x5B01;
+constexpr UINT_PTR kPinAutoMosaicScanTimerId = 0x5B02;
 constexpr UINT kPinEdgeCollapseDelayMs = 340;
 std::once_flag s_pinnedImageClassReg;
 std::atomic<bool> s_shownClickThroughToast{false};
@@ -256,6 +257,9 @@ PinnedImageWindow::PinnedImageWindow(
 PinnedImageWindow::~PinnedImageWindow() {
     m_annotationEditActive = false;
     m_annotationToolbar.reset();
+    if (m_annotationCtrl) {
+        m_annotationCtrl->CancelAutoMosaicScan();
+    }
     m_annotationCtrl.reset();
     ClearInPlaceOcr();
     if (m_window && IsWindow(m_window)) {
@@ -402,7 +406,36 @@ void PinnedImageWindow::InitAnnotationController(
     };
     cb.onRequestCopy = [this]() { CopyTransformedImage(); };
     cb.onRequestSave = [this]() { SaveImageAs(); };
+    cb.onRequestInPlaceOcr = [this]() { StartInPlaceOcr(); };
     cb.onRequestExitEdit = [this]() { SetAnnotationEditMode(false); };
+    cb.onShowToast = m_callbacks.onShowToast;
+    cb.onCancelAutoMosaicScan = [this]() {
+        if (m_window && IsWindow(m_window)) {
+            KillTimer(m_window, kPinAutoMosaicScanTimerId);
+        }
+        if (m_callbacks.onCancelAutoMosaicScan) {
+            m_callbacks.onCancelAutoMosaicScan(m_window);
+        }
+    };
+    cb.onRequestAutoMosaicScan = [this](uint64_t generation, RECT sourceRect, bool wholeLine, int mosaicMode) {
+        if (!IsValid() || !m_callbacks.onRequestAutoMosaicScan ||
+            m_rawBasePixels.empty() || m_rawBaseWidth <= 0 || m_rawBaseHeight <= 0) {
+            return false;
+        }
+        zencrop::ScopedHBITMAP hBmp(BuildHBitmapFromPixels(m_rawBasePixels, m_rawBaseWidth, m_rawBaseHeight));
+        if (!hBmp) return false;
+        if (m_callbacks.onRequestAutoMosaicScan(
+                m_window, WM_APP_PIN_AUTOMOSAIC_READY, generation, sourceRect, hBmp.get(), wholeLine, mosaicMode)) {
+            if (m_window && IsWindow(m_window)) {
+                SetTimer(m_window, kPinAutoMosaicScanTimerId, 16, nullptr);
+            }
+            return true;
+        }
+        if (m_callbacks.onShowToast) {
+            m_callbacks.onShowToast(S::IsChinese() ? L"\u81EA\u52A8\u8131\u654F\u4E0D\u53EF\u7528" : L"Auto redact unavailable");
+        }
+        return false;
+    };
     m_annotationCtrl->SetCallbacks(std::move(cb));
 
     const RECT canvas = { 0, 0, m_imageWidth, m_imageHeight };
@@ -427,7 +460,8 @@ void PinnedImageWindow::RebuildCompositeFromAnnotations(bool includeSelectionOve
         m_rawBasePixels.data(),
         includeSelectionOverlay,
         m_window ? static_cast<int>(GetDpiForWindow(m_window)) : 96,
-        m_lastPointerCanvas);
+        m_lastPointerCanvas,
+        /*includeAutoMosaicScanOverlay=*/false);
     RebuildTransformedPixels();
     if (m_window && IsWindow(m_window)) {
         UpdateLayeredSurface();
@@ -460,6 +494,7 @@ HBITMAP PinnedImageWindow::BuildCleanExportHBitmap() const {
                 outH);
             return BuildHBitmapFromPixels(cleanTransformed, outW, outH);
         }
+        return nullptr;
     }
     return BuildHBitmapFromPixels(m_transformedPixels, m_transformedWidth, m_transformedHeight);
 }
@@ -797,6 +832,18 @@ bool PinnedImageWindow::UpdateLayeredSurface() {
             const InPlaceOcrDisplayTransform tx = CurrentOcrDisplayTransform();
             m_inPlaceOcr.PaintOnBuffer(static_cast<DWORD*>(bits), surfaceW, surfaceH, tx);
         }
+        if (rendered && m_annotationCtrl && m_annotationCtrl->IsAutoMosaicScanning()) {
+            const int scanDrawW = (std::max)(1, surfaceW - margin * 2);
+            const int scanDrawH = (std::max)(1, surfaceH - margin * 2);
+            const RECT contentRc = { margin, margin, margin + scanDrawW, margin + scanDrawH };
+            m_annotationCtrl->RenderAutoMosaicScanOverlay(
+                static_cast<DWORD*>(bits),
+                surfaceW,
+                surfaceH,
+                contentRc,
+                static_cast<int>(dpi),
+                S::IsChinese());
+        }
     }
 
     if (rendered) {
@@ -966,6 +1013,14 @@ void PinnedImageWindow::DeliverFileReplacement(uint64_t generation, PinnedRaster
     const SIZE sz = PinComputeWindowSizeForZoom(m_state, m_state.zoom, PinFrameMarginPx(m_state, dpi));
     SetWindowPos(m_window, nullptr, 0, 0, sz.cx, sz.cy, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
     UpdateLayeredSurface();
+}
+
+void PinnedImageWindow::DeliverAutoMosaicResult(uint64_t generation, AutoRedactOverlayResult result) {
+    if (!IsValid() || !m_annotationCtrl) return;
+    m_annotationCtrl->DeliverAutoMosaicResult(generation, result);
+    if (IsValid() && m_annotationCtrl && !m_annotationCtrl->IsAutoMosaicScanning()) {
+        KillTimer(m_window, kPinAutoMosaicScanTimerId);
+    }
 }
 
 void PinnedImageWindow::DeliverInPlaceOcrResult(uint64_t requestId, OcrOutput out) {
@@ -1304,16 +1359,19 @@ void PinnedImageWindow::HandleContextMenu(POINT screenPt) {
 void PinnedImageWindow::ExecuteMenuCommand(UINT cmdId) {
     switch (cmdId) {
     case IDM_PIN_COPY:
-        CopyTransformedImage();
+        if (m_annotationCtrl) m_annotationCtrl->ApplyToolbarCommand(ScreenshotToolbarCommand::Copy, m_window, {});
+        else CopyTransformedImage();
         break;
     case IDM_PIN_COPY_RAW:
         CopyRawBaseImage();
         break;
     case IDM_PIN_SAVE_AS:
-        SaveImageAs();
+        if (m_annotationCtrl) m_annotationCtrl->ApplyToolbarCommand(ScreenshotToolbarCommand::Save, m_window, {});
+        else SaveImageAs();
         break;
     case IDM_PIN_INPLACE_OCR:
-        StartInPlaceOcr();
+        if (m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending() || !m_annotationCtrl) StartInPlaceOcr();
+        else m_annotationCtrl->ApplyToolbarCommand(ScreenshotToolbarCommand::InPlaceOcr, m_window, {});
         break;
     case IDM_PIN_ANNOTATE:
         ToggleAnnotationEditMode();
@@ -1590,6 +1648,13 @@ LRESULT PinnedImageWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LP
             m_annotationCtrl->HandleMouseMove(canvasPt);
             return 0;
         }
+        if (m_annotationEditActive && m_annotationCtrl && m_annotationCtrl->IsAutoMosaicTracking() && !m_leftButtonDown) {
+            const POINT canvasPt = ClientPointToCanvas(clientPt);
+            m_lastPointerCanvas = canvasPt;
+            bool redraw = false;
+            m_annotationCtrl->HandleMouseMove(canvasPt, &redraw);
+            return 0;
+        }
         if (m_leftButtonDown && PinAllowMove(m_state)) {
             POINT screenPt = clientPt;
             ClientToScreen(hwnd, &screenPt);
@@ -1713,6 +1778,14 @@ LRESULT PinnedImageWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LP
         return 0;
 
     case WM_TIMER:
+        if (wParam == kPinAutoMosaicScanTimerId) {
+            if (m_annotationCtrl && m_annotationCtrl->TickAutoMosaicScanAnimation()) {
+                UpdateLayeredSurface();
+                return 0;
+            }
+            KillTimer(hwnd, kPinAutoMosaicScanTimerId);
+            return 0;
+        }
         if (wParam == kPinEdgeCollapseTimerId) {
             CancelEdgeCollapseTimer();
             if (m_state.collapsedToEdge && m_state.edgeExpanded && !m_menuOpen && !m_dragging && !m_inPlaceOcr.IsActive() && !m_annotationEditActive) {
@@ -1797,7 +1870,7 @@ LRESULT PinnedImageWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LP
             }
         }
         if (ctrl && (wParam == 'C' || wParam == 'c')) {
-            CopyTransformedImage();
+            ExecuteMenuCommand(IDM_PIN_COPY);
             return 0;
         }
         if (ctrl && (wParam == '0' || wParam == VK_NUMPAD0)) {

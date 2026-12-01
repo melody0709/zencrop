@@ -150,7 +150,10 @@ inline void ScreenshotAnnotationRenderMosaicLocal(
     int localPointCount,
     RECT clipLocal,
     int fallbackPenWidth,
-    int mosaicStrength)
+    int mosaicStrength,
+    int fallbackBlurStrength = 0,
+    COLORREF fallbackSolidColor = RGB(0, 0, 0),
+    POINT gridOrigin = {})
 {
     if (ann.type != ScreenshotToolbarCommand::ToolMosaic &&
         ann.type != ScreenshotToolbarCommand::ToolAutoMosaic) {
@@ -163,12 +166,16 @@ inline void ScreenshotAnnotationRenderMosaicLocal(
     const int penWidth = style.penWidth > 0 ? style.penWidth : fallbackPenWidth;
     const double angle =
         IsRotatableGeometryScreenshotAnnotationLocal(ann) ? ann.angle : 0.0;
+    const int effectiveStrength = (style.mosaicMode == 1)
+        ? (style.blurStrength > 0 ? style.blurStrength : (fallbackBlurStrength > 0 ? fallbackBlurStrength : mosaicStrength))
+        : (std::max)(2, mosaicStrength);
+    const COLORREF solidColor = style.hasSolidColor ? style.solidColor : fallbackSolidColor;
     ScreenshotDrawMosaicAnnotationLocal(
         pixels,
         bitmapWidth,
         bitmapHeight,
         hdc,
-        mosaicStrength,
+        effectiveStrength,
         style.mosaicMode,
         style.pathMode,
         penWidth,
@@ -177,7 +184,9 @@ inline void ScreenshotAnnotationRenderMosaicLocal(
         localPoints,
         localPointCount,
         angle,
-        clipLocal);
+        clipLocal,
+        solidColor,
+        gridOrigin);
 }
 
 // S-D/S-F-CLOSE-10: sole Eraser product-draw free helper (research §11.6).

@@ -141,6 +141,7 @@ enum class ScreenshotToolbarCommand {
     ConfigMarkerBlendTranslucent,
     ConfigMosaicModeMosaic,
     ConfigMosaicModeBlur,
+    ConfigMosaicModeSolidFill,
     ConfigMosaicModeSmartErase,
     ConfigSerialType123,
     ConfigSerialTypeRoman,
@@ -226,7 +227,8 @@ enum class ScreenshotToolbarCommand {
     RecordingRippleDefault,
     RecordingRippleLong,
     RecordingApng,
-    RecordingWebP
+    RecordingWebP,
+    InPlaceOcr
 };
 
 // Annotation handle identifiers. Moved here from OverlayWindow.h so that

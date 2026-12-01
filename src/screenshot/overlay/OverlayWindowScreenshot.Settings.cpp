@@ -166,13 +166,16 @@ void OverlayWindow::LoadScreenshotToolSettings() {
         m_editorState.effectStyle.mosaicStrength = MulDiv(m_editorState.effectStyle.mosaicStrength, kScreenshotMosaicStrengthMaxLocal, 100);
     }
     m_editorState.effectStyle.mosaicStrength = (std::min)((std::max)(m_editorState.effectStyle.mosaicStrength, 0), kScreenshotMosaicStrengthMaxLocal);
+    m_editorState.effectStyle.blurStrength = (std::min)((std::max)(settings.annotationBlurStrength, 3), 50);
     m_editorState.effectStyle.markerBlendMode = settings.annotationMarkerBlendMode;
-    m_editorState.effectStyle.mosaicMode = (std::min)((std::max)(settings.annotationMosaicMode, 0), 1);
+    m_editorState.effectStyle.mosaicMode = (std::min)((std::max)(settings.annotationMosaicMode, 0), 2);
+    m_editorState.effectStyle.mosaicSolidColor = static_cast<unsigned int>(settings.annotationMosaicSolidColor);
     m_editorState.effectStyle.serialType = settings.annotationSerialType;
     m_editorState.highLightStyle.stroke = settings.annotationHighLightStroke;
     m_editorState.highLightStyle.opacity = settings.annotationHighLightOpacity;
     m_editorState.highLightStyle.strokeColor = static_cast<unsigned int>(settings.annotationHighLightStrokeColor);
     m_editorState.effectStyle.autoMosaicSync = settings.annotationAutoMosaicSync;
+    m_editorState.effectStyle.autoProcessPrivacyMosaic = settings.annotationAutoProcessPrivacyMosaic;
     m_editorState.textStyle.outline = settings.annotationTextOutline;
     m_editorState.textStyle.outlineSize = settings.annotationTextOutlineSize;
     m_editorState.textStyle.outlineColor = static_cast<unsigned int>(settings.annotationTextOutlineColor);
@@ -275,13 +278,16 @@ void OverlayWindow::SaveScreenshotToolSettings() {
     settings.annotationEraserPenWidth = m_editorState.toolStyle.eraserPenWidth;
     settings.annotationSerialPenWidth = m_editorState.toolStyle.serialPenWidth;
     settings.annotationMosaicStrength = m_editorState.effectStyle.mosaicStrength;
+    settings.annotationBlurStrength = m_editorState.effectStyle.blurStrength;
     settings.annotationMarkerBlendMode = m_editorState.effectStyle.markerBlendMode;
     settings.annotationMosaicMode = m_editorState.effectStyle.mosaicMode;
+    settings.annotationMosaicSolidColor = static_cast<COLORREF>(m_editorState.effectStyle.mosaicSolidColor);
     settings.annotationSerialType = m_editorState.effectStyle.serialType;
     settings.annotationHighLightStroke = m_editorState.highLightStyle.stroke;
     settings.annotationHighLightOpacity = m_editorState.highLightStyle.opacity;
     settings.annotationHighLightStrokeColor = static_cast<COLORREF>(m_editorState.highLightStyle.strokeColor);
     settings.annotationAutoMosaicSync = m_editorState.effectStyle.autoMosaicSync;
+    settings.annotationAutoProcessPrivacyMosaic = m_editorState.effectStyle.autoProcessPrivacyMosaic;
     settings.annotationTextOutline = m_editorState.textStyle.outline;
     settings.annotationTextOutlineSize = m_editorState.textStyle.outlineSize;
     settings.annotationTextOutlineColor = static_cast<COLORREF>(m_editorState.textStyle.outlineColor);
@@ -446,7 +452,11 @@ bool OverlayWindow::HandleScreenshotMouseWheel(POINT pt, int delta) {
             break;
         case ScreenshotToolbarCommand::ConfigMosaicStrength:
         case ScreenshotToolbarCommand::ConfigMosaicStrengthSet:
-            changed = clampStep(m_editorState.effectStyle.mosaicStrength, 0, kScreenshotMosaicStrengthMaxLocal, 1);
+            if (m_editorState.effectStyle.mosaicMode == 1) {
+                changed = clampStep(m_editorState.effectStyle.blurStrength, 3, 50, 1);
+            } else {
+                changed = clampStep(m_editorState.effectStyle.mosaicStrength, 2, kScreenshotMosaicStrengthMaxLocal, 1);
+            }
             break;
         case ScreenshotToolbarCommand::ConfigMagnifierMagnification:
         case ScreenshotToolbarCommand::ConfigMagnifierMagnificationSet:
@@ -639,6 +649,11 @@ void OverlayWindow::ApplyActiveScreenshotStyleToSelection() {
         }
     }
     if (selectedId.empty()) {
+        if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+            m_autoMosaicCtrl.ApplyStyleToEnabledRegions(m_annotationDocument, m_annotationHistory, m_editorState)) {
+            ScreenshotEditorSetHistoryAvailability(
+                m_editorState, m_annotationHistory.canUndo(), m_annotationHistory.canRedo());
+        }
         return;
     }
 
@@ -728,7 +743,9 @@ void OverlayWindow::ApplyActiveScreenshotStyleToSelection() {
     } else if (ann.type == ScreenshotToolbarCommand::ToolMosaic ||
         ann.type == ScreenshotToolbarCommand::ToolAutoMosaic) {
         ann.penWidth = solePenWidth;
-        ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 1);
+        ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 2);
+        ann.mosaicBlurStrength = ScreenshotEditorBlurStrength(m_editorState);
+        ann.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(m_editorState));
         if (ann.type == ScreenshotToolbarCommand::ToolMosaic) {
             ann.pathMode = ScreenshotEditorIsMosaicPencilMode(m_editorState) ? 1 : 2;
             if (ann.pathMode != 1) {

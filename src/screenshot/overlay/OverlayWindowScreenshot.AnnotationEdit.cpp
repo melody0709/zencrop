@@ -773,7 +773,7 @@ bool OverlayWindow::HandleScreenshotLButtonDown(HWND hwnd, POINT pt) {
             ScreenshotAnnotationSelectById(m_editorState, m_annotationDocument, L"");
         }
         POINT clamped = ClampPointToRectLocal(pt, ScreenshotEditorCropRect(m_editorState));
-    ScreenshotEditorSetDrawingAnnotation(m_editorState, true);
+        ScreenshotEditorSetDrawingAnnotation(m_editorState, true);
         // S-B-19: annotation geometry scratch sole on m_editorState.
         ScreenshotEditorSetAnnotationStartCurrent(m_editorState, (clamped).x, (clamped).y, (clamped).x, (clamped).y);
         m_screenshotFreehandPoints.clear();
@@ -995,6 +995,29 @@ ScreenshotEditorSetAnnotationOriginalTextFontSize(m_editorState, (ann.type == Sc
         } // else ResolveLiveAnn
         } // if (!selectedIsText)
     } // if (hasSelectedAnn)
+
+    if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic)) {
+        CommitScreenshotTextEdit(true);
+        if (m_autoMosaicCtrl.NeedsScanForRect(ScreenshotEditorCropRect(m_editorState))) {
+            StartAutoRedactScan();
+            return true;
+        }
+        bool docChanged = false;
+        if (m_autoMosaicCtrl.OnLeftButtonDown(
+                pt,
+                ScreenshotEditorIsAutoMosaicSync(m_editorState),
+                m_annotationDocument,
+                m_annotationHistory,
+                m_editorState,
+                docChanged)) {
+            if (m_autoMosaicCtrl.IsMarqueeDragging()) {
+                SetCapture(hwnd);
+            }
+            UpdateOverlay();
+            return true;
+        }
+        return true;
+    }
 
     // S-E-EXIT E3: Document-order hit-test ephemeral (no Host projection index).
     const auto orderedHitAnns =
@@ -1715,6 +1738,13 @@ bool OverlayWindow::HandleScreenshotMouseMove(POINT pt) {
         return true;
     }
 
+    if (m_autoMosaicCtrl.IsMarqueeDragging()) {
+        if (m_autoMosaicCtrl.OnPointerMove(pt, ScreenshotEditorIsAutoMosaicSync(m_editorState))) {
+            UpdateOverlay();
+        }
+        return true;
+    }
+
     if (ScreenshotEditorIsDrawingAnnotation(m_editorState)) {
         POINT clamped = ClampPointToRectLocal(pt, ScreenshotEditorCropRect(m_editorState));
         // S-B-19: annotation geometry scratch sole on m_editorState.
@@ -1745,6 +1775,16 @@ bool OverlayWindow::HandleScreenshotMouseMove(POINT pt) {
         }
         UpdateOverlay();
         return true;
+    }
+
+    if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+        m_autoMosaicCtrl.IsScanCompleted()) {
+        if (m_autoMosaicCtrl.OnPointerMove(pt, ScreenshotEditorIsAutoMosaicSync(m_editorState))) {
+            UpdateOverlay();
+        }
+        if (m_autoMosaicCtrl.IsMarqueeDragging()) {
+            return true;
+        }
     }
 
     return false;
@@ -1793,6 +1833,24 @@ bool OverlayWindow::HandleScreenshotLButtonUp(HWND hwnd) {
     if (ScreenshotEditorIsDrawingBrokenLinePath(m_editorState)) {
         ReleaseCapture();
         SetCapture(hwnd);
+        return true;
+    }
+
+    if (m_autoMosaicCtrl.IsMarqueeDragging()) {
+        bool docChanged = false;
+        POINT lastPt{};
+        GetCursorPos(&lastPt);
+        ScreenToClient(hwnd, &lastPt);
+        m_autoMosaicCtrl.OnLeftButtonUp(
+            lastPt,
+            ScreenshotEditorIsAutoMosaicSync(m_editorState),
+            m_annotationDocument,
+            m_annotationHistory,
+            m_editorState,
+            docChanged);
+        ReleaseCapture();
+        SetCapture(hwnd);
+        UpdateOverlay();
         return true;
     }
 
@@ -1881,7 +1939,9 @@ bool OverlayWindow::HandleScreenshotLButtonUp(HWND hwnd) {
             } else if (activeTool == ScreenshotToolbarCommand::ToolMosaic ||
                 activeTool == ScreenshotToolbarCommand::ToolAutoMosaic) {
                 ann.pathMode = activeTool == ScreenshotToolbarCommand::ToolMosaic && toolModes.mosaicPencilMode ? 1 : 2;
-                ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 1);
+                ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 2);
+                ann.mosaicBlurStrength = ScreenshotEditorBlurStrength(m_editorState);
+                ann.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(m_editorState));
                 ann.points = ann.pathMode == 1 ? m_screenshotFreehandPoints : std::vector<POINT>{};
             } else if (activeTool == ScreenshotToolbarCommand::ToolEraser) {
                 ann.pathMode = toolModes.eraserPencilMode ? 1 : 2;

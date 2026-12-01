@@ -1,6 +1,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "screenshot/AnnotationEditController.h"
 
+#include "core/Language.h"
 #include "core/WideColorUtils.h"
 #include "screenshot/CropAdjustMath.h"
 #include "screenshot/ScreenshotAnnotationGeometry.h"
@@ -37,6 +38,7 @@ bool ScreenshotRenderAnnotationCompositeSurface(
     bool includeSelectionOverlay,
     int renderDpi,
     POINT pointerCanvas,
+    POINT mosaicGridOrigin,
     bool recordDrafts = false);
 
 namespace {
@@ -72,6 +74,8 @@ void AnnotationEditController::InitializeBlank(RECT canvasBounds, int dpi) {
     AnnotationEditSessionClear(m_editSession);
     m_freehandPoints.clear();
     m_brokenLinePoints.clear();
+    m_autoMosaicCtrl.Clear();
+    m_mosaicGridOrigin = {};
     m_editorState = ScreenshotEditorState{};
     ScreenshotEditorSelectToolWithHistory(m_editorState, ScreenshotToolbarCommand::Confirm, false, false);
     SetCanvasBounds(canvasBounds, dpi);
@@ -88,6 +92,7 @@ void AnnotationEditController::LoadFromPayload(
     m_brokenLinePoints.clear();
     m_draggingTextSelection = false;
     m_editorState = std::move(payload.editorState);
+    m_mosaicGridOrigin = payload.mosaicGridOrigin;
     ScreenshotEditorCloseAllToolbarPanels(m_editorState);
     ScreenshotEditorSetDrawingAnnotation(m_editorState, false);
     m_editorState.isCropDragging = false;
@@ -101,10 +106,19 @@ void AnnotationEditController::LoadFromPayload(
         m_history.canRedo());
     ScreenshotAnnotationSelectById(m_editorState, m_document, L"");
     SetCanvasBounds(canvasBounds, dpi);
+    m_autoMosaicCtrl.ImportTransferredState(
+        payload.autoMosaicCandidates,
+        payload.autoMosaicScannedRect,
+        payload.autoMosaicScanCompleted,
+        m_document,
+        POINT{ 0, 0 },
+        payload.autoMosaicTextScanCompleted);
 }
 
-void AnnotationEditController::SetCanvasBounds(RECT canvasBounds, int dpi) {
+void AnnotationEditController::SetCanvasBounds(RECT canvasBounds, int dpi, POINT mosaicGridDelta) {
     m_canvasDpi = dpi > 0 ? dpi : 96;
+    m_mosaicGridOrigin.x += mosaicGridDelta.x;
+    m_mosaicGridOrigin.y += mosaicGridDelta.y;
     ScreenshotEditorSyncScreenHoverGeometry(
         m_editorState,
         canvasBounds.left, canvasBounds.top, canvasBounds.right, canvasBounds.bottom,
@@ -261,12 +275,16 @@ void AnnotationEditController::CommitBrokenLinePath() {
 }
 
 void AnnotationEditController::CommitAllActiveEdits() {
+    FlushPendingAutoMosaicResult();
     CommitBrokenLinePath();
     CommitTextEdit(true);
 }
 
 void AnnotationEditController::ExitToolbarEditSession() {
     CommitAllActiveEdits();
+    if (m_autoMosaicCtrl.IsScanInProgress()) {
+        CancelAutoMosaicScan();
+    }
     ScreenshotEditorSelectToolWithHistory(
         m_editorState, ScreenshotToolbarCommand::Confirm, m_history.canUndo(), m_history.canRedo());
     ScreenshotEditorCloseAllToolbarPanels(m_editorState);
@@ -332,7 +350,15 @@ void AnnotationEditController::ApplyActiveStyleToSelection() {
         if (!hadWatermark) return;
         selectedId = ScreenshotEditorSelectedAnnotationId(m_editorState);
     }
-    if (selectedId.empty()) return;
+    if (selectedId.empty()) {
+        if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+            m_autoMosaicCtrl.ApplyStyleToEnabledRegions(m_document, m_history, m_editorState)) {
+            SyncHistoryFlags();
+            NotifyCanvas();
+            NotifyState();
+        }
+        return;
+    }
 
     bool reusedMidEdit = false;
     ScreenshotAnnotation seedAnn;
@@ -404,7 +430,9 @@ void AnnotationEditController::ApplyActiveStyleToSelection() {
     } else if (ann.type == ScreenshotToolbarCommand::ToolMosaic ||
                ann.type == ScreenshotToolbarCommand::ToolAutoMosaic) {
         ann.penWidth = solePen;
-        ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 1);
+        ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 2);
+        ann.mosaicBlurStrength = ScreenshotEditorBlurStrength(m_editorState);
+        ann.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(m_editorState));
         if (ann.type == ScreenshotToolbarCommand::ToolMosaic) {
             ann.pathMode = ScreenshotEditorIsMosaicPencilMode(m_editorState) ? 1 : 2;
             if (ann.pathMode != 1) ann.points.clear();
@@ -506,6 +534,7 @@ bool AnnotationEditController::Undo() {
     CommitAllActiveEdits();
     ScreenshotEditorCloseTertiaryPanel(m_editorState);
     if (m_history.applyUndoRedo(false, m_document, m_editorState)) {
+        m_autoMosaicCtrl.ReconcileWithDocument(m_document);
         NotifyCanvas();
         NotifyState();
         return true;
@@ -517,6 +546,7 @@ bool AnnotationEditController::Redo() {
     CommitAllActiveEdits();
     ScreenshotEditorCloseTertiaryPanel(m_editorState);
     if (m_history.applyUndoRedo(true, m_document, m_editorState)) {
+        m_autoMosaicCtrl.ReconcileWithDocument(m_document);
         NotifyCanvas();
         NotifyState();
         return true;
@@ -782,6 +812,33 @@ bool AnnotationEditController::HandleLButtonDown(POINT canvasPt, bool shiftDown,
         }
     }
 
+    if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic)) {
+        CommitTextEdit(true);
+        if (m_autoMosaicCtrl.NeedsScanForRect(crop)) {
+            RequestAutoMosaicScan(false);
+            if (outConsumed) *outConsumed = true;
+            return true;
+        }
+        bool docChanged = false;
+        if (m_autoMosaicCtrl.OnLeftButtonDown(
+                canvasPt,
+                ScreenshotEditorIsAutoMosaicSync(m_editorState),
+                m_document,
+                m_history,
+                m_editorState,
+                docChanged)) {
+            if (docChanged) {
+                SyncHistoryFlags();
+            }
+            if (outConsumed) *outConsumed = true;
+            NotifyCanvas();
+            NotifyState();
+            return true;
+        }
+        if (outConsumed) *outConsumed = true;
+        return true;
+    }
+
     // Body hit-test across all annotations (top-most first).
     const auto ordered = ScreenshotAnnotationDocumentProjectOrdered(m_document);
     const int hitIndex = ScreenshotAnnotationHitTestLocal(ordered, canvasPt, crop);
@@ -926,6 +983,14 @@ bool AnnotationEditController::HandleMouseMove(POINT canvasPt, bool* outNeedsRed
         ScreenshotEditorSetAnnotationCurrent(m_editorState, clamped.x, clamped.y);
         if (outNeedsRedraw) *outNeedsRedraw = true;
         NotifyCanvas();
+        return true;
+    }
+
+    if (m_autoMosaicCtrl.IsMarqueeDragging()) {
+        if (m_autoMosaicCtrl.OnPointerMove(canvasPt, ScreenshotEditorIsAutoMosaicSync(m_editorState))) {
+            if (outNeedsRedraw) *outNeedsRedraw = true;
+            NotifyCanvas();
+        }
         return true;
     }
 
@@ -1130,6 +1195,15 @@ bool AnnotationEditController::HandleMouseMove(POINT canvasPt, bool* outNeedsRed
         return true;
     }
 
+    if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+        m_autoMosaicCtrl.IsScanCompleted()) {
+        if (m_autoMosaicCtrl.OnPointerMove(canvasPt, ScreenshotEditorIsAutoMosaicSync(m_editorState))) {
+            if (outNeedsRedraw) *outNeedsRedraw = true;
+            NotifyCanvas();
+        }
+        return true;
+    }
+
     return false;
 }
 
@@ -1140,6 +1214,23 @@ bool AnnotationEditController::HandleLButtonUp(POINT canvasPt) {
         return true;
     }
     if (ScreenshotEditorIsDrawingBrokenLinePath(m_editorState)) {
+        return true;
+    }
+
+    if (m_autoMosaicCtrl.IsMarqueeDragging()) {
+        bool docChanged = false;
+        m_autoMosaicCtrl.OnLeftButtonUp(
+            canvasPt,
+            ScreenshotEditorIsAutoMosaicSync(m_editorState),
+            m_document,
+            m_history,
+            m_editorState,
+            docChanged);
+        if (docChanged) {
+            SyncHistoryFlags();
+        }
+        NotifyCanvas();
+        NotifyState();
         return true;
     }
 
@@ -1210,7 +1301,9 @@ bool AnnotationEditController::HandleLButtonUp(POINT canvasPt) {
             } else if (activeTool == ScreenshotToolbarCommand::ToolMosaic ||
                        activeTool == ScreenshotToolbarCommand::ToolAutoMosaic) {
                 ann.pathMode = (activeTool == ScreenshotToolbarCommand::ToolMosaic && modes.mosaicPencilMode) ? 1 : 2;
-                ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 1);
+                ann.mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 2);
+                ann.mosaicBlurStrength = ScreenshotEditorBlurStrength(m_editorState);
+                ann.mosaicSolidColor = static_cast<COLORREF>(ScreenshotEditorMosaicSolidColor(m_editorState));
                 if (ann.pathMode == 1) ann.points = m_freehandPoints;
             } else if (activeTool == ScreenshotToolbarCommand::ToolEraser) {
                 ann.pathMode = modes.eraserPencilMode ? 1 : 2;
@@ -1570,6 +1663,11 @@ LPCWSTR AnnotationEditController::ResolveCursorForPoint(POINT canvasPt) const {
         }
     }
 
+    if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+        !m_autoMosaicCtrl.HoveredIndices().empty()) {
+        return IDC_HAND;
+    }
+
     const auto ordered = ScreenshotAnnotationDocumentProjectOrdered(m_document);
     if (ScreenshotAnnotationHitTestLocal(ordered, canvasPt, ScreenshotEditorCropRect(m_editorState)) >= 0) {
         return IDC_SIZEALL;
@@ -1580,22 +1678,175 @@ LPCWSTR AnnotationEditController::ResolveCursorForPoint(POINT canvasPt) const {
     return IDC_ARROW;
 }
 
+void AnnotationEditController::DeliverAutoMosaicResult(
+    uint64_t generation,
+    const AutoRedactOverlayResult& result) {
+    if (result.cancelled) {
+        if (m_autoMosaicCtrl.CancelInFlightIfGeneration(generation, result.sourceRect)) {
+            const bool hadPending = m_pendingExportCommand.has_value() && m_pendingExportGen == generation;
+            m_pendingExportCommand.reset();
+            m_pendingExportGen = 0;
+            NotifyCanvas();
+            NotifyState();
+            if (hadPending && m_callbacks.onShowToast) {
+                m_callbacks.onShowToast(S::IsChinese()
+                    ? L"\u81EA\u52A8\u8131\u654F\u5DF2\u53D6\u6D88"
+                    : L"Auto redact cancelled");
+            }
+        }
+        return;
+    }
+
+    const RECT scannedRect = m_autoMosaicCtrl.ScannedSourceRect();
+    if (m_pendingExportCommand.has_value() &&
+        m_pendingExportGen == generation &&
+        m_autoMosaicCtrl.Generation() == generation &&
+        m_autoMosaicCtrl.IsScanInProgress() &&
+        EqualRect(&scannedRect, &result.sourceRect)) {
+        const ScreenshotToolbarCommand pendingCmd = *m_pendingExportCommand;
+        m_pendingExportCommand.reset();
+        m_pendingExportGen = 0;
+        m_autoMosaicCtrl.DeliverResult(generation, result, m_document, m_history, m_editorState);
+        SyncHistoryFlags();
+        NotifyCanvas();
+        NotifyState();
+        if (!result.textScanCompleted) {
+            if (m_callbacks.onShowToast) {
+                m_callbacks.onShowToast(AutoMosaicSessionController::IncompleteTextScanMessage());
+            }
+            return;
+        }
+        RunOutputCommand(pendingCmd);
+        return;
+    }
+
+    size_t enabledCount = 0;
+    if (m_autoMosaicCtrl.QueueOrDeliverResult(
+            generation, result, m_document, m_history, m_editorState, enabledCount)) {
+        SyncHistoryFlags();
+        NotifyCanvas();
+        NotifyState();
+    }
+    (void)enabledCount;
+}
+
+void AnnotationEditController::FlushPendingAutoMosaicResult() {
+    size_t enabledCount = 0;
+    if (m_autoMosaicCtrl.FlushPendingResult(m_document, m_history, m_editorState, enabledCount)) {
+        SyncHistoryFlags();
+        NotifyCanvas();
+        NotifyState();
+    }
+    (void)enabledCount;
+}
+
+void AnnotationEditController::CancelAutoMosaicScan() {
+    m_pendingExportCommand.reset();
+    m_pendingExportGen = 0;
+    const bool wasScanning = m_autoMosaicCtrl.IsScanInProgress();
+    m_autoMosaicCtrl.CancelInFlight();
+    if (wasScanning && m_callbacks.onCancelAutoMosaicScan) {
+        m_callbacks.onCancelAutoMosaicScan();
+    }
+}
+
+bool AnnotationEditController::PrepareAutoMosaicExport(ScreenshotToolbarCommand command, HWND owner) {
+    FlushPendingAutoMosaicResult();
+    if (!m_autoMosaicCtrl.IsScanInProgress()) {
+        return m_autoMosaicCtrl.ConfirmOutput(owner);
+    }
+    m_pendingExportCommand = command;
+    m_pendingExportGen = m_autoMosaicCtrl.Generation();
+    if (m_callbacks.onShowToast) {
+        m_callbacks.onShowToast(S::IsChinese()
+            ? L"\u6B63\u5728\u7B49\u5F85\u81EA\u52A8\u8131\u654F\u626B\u63CF\u5B8C\u6210..."
+            : L"Waiting for auto-redact scan to finish...");
+    }
+    return false;
+}
+
+void AnnotationEditController::RunOutputCommand(ScreenshotToolbarCommand command) {
+    if (command == ScreenshotToolbarCommand::Copy && m_callbacks.onRequestCopy) {
+        m_callbacks.onRequestCopy();
+    } else if (command == ScreenshotToolbarCommand::Save && m_callbacks.onRequestSave) {
+        m_callbacks.onRequestSave();
+    } else if (command == ScreenshotToolbarCommand::InPlaceOcr && m_callbacks.onRequestInPlaceOcr) {
+        m_callbacks.onRequestInPlaceOcr();
+    }
+}
+
+bool AnnotationEditController::RequestAutoMosaicScan(bool forceRescan) {
+    const RECT crop = ScreenshotEditorCropRect(m_editorState);
+    if (crop.right - crop.left <= 0 || crop.bottom - crop.top <= 0) return false;
+    if (!forceRescan && !m_autoMosaicCtrl.NeedsScanForRect(crop)) {
+        return true;
+    }
+    if (!m_callbacks.onRequestAutoMosaicScan) {
+        return false;
+    }
+    m_pendingExportCommand.reset();
+    m_pendingExportGen = 0;
+    const int scanDpi = m_callbacks.getHostHwnd && m_callbacks.getHostHwnd()
+        ? static_cast<int>(GetDpiForWindow(m_callbacks.getHostHwnd()))
+        : 96;
+    const uint64_t gen = m_autoMosaicCtrl.BeginScan(crop, scanDpi);
+    const int mosaicMode = (std::min)((std::max)(ScreenshotEditorMosaicMode(m_editorState), 0), 2);
+    if (!m_callbacks.onRequestAutoMosaicScan(gen, crop, false, mosaicMode)) {
+        m_autoMosaicCtrl.CancelInFlight();
+        NotifyState();
+        return false;
+    }
+    NotifyCanvas();
+    NotifyState();
+    return true;
+}
+
+bool AnnotationEditController::TickAutoMosaicScanAnimation() {
+    bool committed = false;
+    size_t created = 0;
+    const bool stillScanning = m_autoMosaicCtrl.TickScanAnimationAndCommit(
+        m_document, m_history, m_editorState, committed, created);
+    if (committed) {
+        m_pendingExportCommand.reset();
+        m_pendingExportGen = 0;
+        SyncHistoryFlags();
+        NotifyCanvas();
+        NotifyState();
+        return false;
+    }
+    return stillScanning;
+}
+
+bool AnnotationEditController::IsAutoMosaicTracking() const {
+    return m_autoMosaicCtrl.IsMarqueeDragging() ||
+        (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+         m_autoMosaicCtrl.IsScanCompleted());
+}
+
+void AnnotationEditController::RenderAutoMosaicScanOverlay(
+    DWORD* pixels,
+    int bitmapWidth,
+    int bitmapHeight,
+    const RECT& targetRect,
+    int dpi,
+    bool zh) const {
+    m_autoMosaicCtrl.RenderScanOverlayToSurface(
+        pixels, bitmapWidth, bitmapHeight, targetRect, dpi, zh);
+}
+
 bool AnnotationEditController::ApplyToolbarCommand(
     ScreenshotToolbarCommand command,
     HWND dialogOwner,
     POINT screenAnchor) {
-    if (command == ScreenshotToolbarCommand::Copy) {
+    if (command == ScreenshotToolbarCommand::Copy || command == ScreenshotToolbarCommand::Save ||
+        command == ScreenshotToolbarCommand::InPlaceOcr) {
         CommitAllActiveEdits();
-        if (m_callbacks.onRequestCopy) m_callbacks.onRequestCopy();
-        return true;
-    }
-    if (command == ScreenshotToolbarCommand::Save) {
-        CommitAllActiveEdits();
-        if (m_callbacks.onRequestSave) m_callbacks.onRequestSave();
+        if (PrepareAutoMosaicExport(command, dialogOwner)) RunOutputCommand(command);
         return true;
     }
     if (command == ScreenshotToolbarCommand::Cancel) {
         CommitAllActiveEdits();
+        CancelAutoMosaicScan();
         if (m_callbacks.onRequestExitEdit) m_callbacks.onRequestExitEdit();
         return true;
     }
@@ -1606,11 +1857,22 @@ bool AnnotationEditController::ApplyToolbarCommand(
         const auto clearRes = ScreenshotApplyToolbarClearAllMarksMutation(
             m_editorState, m_document, m_history, command);
         if (clearRes.handled) {
+            m_autoMosaicCtrl.ReconcileWithDocument(m_document);
             SyncHistoryFlags();
             NotifyCanvas();
             NotifyState();
             return true;
         }
+    }
+
+    if (command == ScreenshotToolbarCommand::ConfigAutoMosaicRun) {
+        CommitAllActiveEdits();
+        if (!ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic)) {
+            ScreenshotApplyToolbarToolSession(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic,
+                m_history.canUndo(), m_history.canRedo());
+        }
+        RequestAutoMosaicScan(true);
+        return true;
     }
 
     const auto wmPlan = ScreenshotPlanToolbarWatermarkContentMutation(m_editorState, m_document, command);
@@ -1710,6 +1972,14 @@ bool AnnotationEditController::ApplyToolbarCommand(
         } else if (action == ScreenshotToolbarToolSessionAction::WatermarkActivated) {
             EnsureWatermarkAnnotationSelected(true);
         }
+        if (ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+            m_autoMosaicCtrl.NeedsScanForRect(ScreenshotEditorCropRect(m_editorState))) {
+            RequestAutoMosaicScan(false);
+        } else if (m_autoMosaicCtrl.IsScanInProgress() &&
+                   (!ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) ||
+                    action == ScreenshotToolbarToolSessionAction::ToolDeactivated)) {
+            CancelAutoMosaicScan();
+        }
         NotifyCanvas();
         NotifyState();
         return true;
@@ -1758,24 +2028,44 @@ bool AnnotationEditController::RenderComposite(
     const DWORD* cleanBasePixels,
     bool includeSelectionOverlay,
     int renderDpi,
-    POINT pointerCanvas) const {
-    return ScreenshotRenderAnnotationCompositeSurface(
-        destPixels,
-        width,
-        height,
-        cleanBasePixels,
-        m_editorState,
-        m_document,
-        m_editSession,
-        m_freehandPoints,
-        m_brokenLinePoints,
-        includeSelectionOverlay,
-        renderDpi,
-        pointerCanvas);
+    POINT pointerCanvas,
+    bool includeAutoMosaicScanOverlay) const {
+    if (!ScreenshotRenderAnnotationCompositeSurface(
+            destPixels,
+            width,
+            height,
+            cleanBasePixels,
+            m_editorState,
+            m_document,
+            m_editSession,
+            m_freehandPoints,
+            m_brokenLinePoints,
+            includeSelectionOverlay,
+            renderDpi,
+            pointerCanvas,
+            m_mosaicGridOrigin)) {
+        return false;
+    }
+
+    if (includeSelectionOverlay &&
+        destPixels && width > 0 && height > 0 &&
+        ScreenshotEditorIsActiveTool(m_editorState, ScreenshotToolbarCommand::ToolAutoMosaic) &&
+        (m_autoMosaicCtrl.IsScanCompleted() || (includeAutoMosaicScanOverlay && m_autoMosaicCtrl.IsScanInProgress()))) {
+        m_autoMosaicCtrl.RenderOverlayToPixels(
+            destPixels,
+            width,
+            height,
+            POINT{ 0, 0 },
+            renderDpi,
+            S::IsChinese(),
+            true,
+            true);
+    }
+    return true;
 }
 
 AnnotationRenderSnapshot AnnotationEditController::CaptureRenderSnapshot() const {
-    return {m_editorState, m_document.clone(), m_editSession, m_freehandPoints, m_brokenLinePoints};
+    return {m_editorState, m_document.clone(), m_editSession, m_freehandPoints, m_brokenLinePoints, m_mosaicGridOrigin};
 }
 
 bool AnnotationRenderSnapshot::HasContent() const {
@@ -1799,5 +2089,5 @@ bool AnnotationRenderSnapshot::NeedsDesktop() const {
 
 bool AnnotationRenderSnapshot::Render(DWORD* output, int width, int height, const DWORD* base) const {
     return ScreenshotRenderAnnotationCompositeSurface(output, width, height, base, state, document, edit,
-        freehand, brokenLine, false, 96, {}, true);
+        freehand, brokenLine, false, 96, {}, mosaicGridOrigin, true);
 }

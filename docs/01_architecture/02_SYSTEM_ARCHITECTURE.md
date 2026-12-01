@@ -121,7 +121,13 @@ When a region is selected in OCR mode:
 
 Quick OCR sessions share `TranslationResultWindow` for presentation. The app routes asynchronous OCR and translation results to the active session and generation. See the [quick OCR result window](../04_ocr_ui/01_OCR_RESULT_WINDOW.md).
 
-### 2.4 Screen recording
+### 2.4 Screenshot and pin redaction
+
+`ScreenshotSession` queues redaction jobs by window. A new request supersedes any earlier request for the same window. The result carries its scan generation and source rectangle. The worker uses in-process OCR for text and masks OCR and QR regions before visual analysis. `AutoMosaicSessionController` presents the candidates and commits enabled covers to the annotation document. A matched cover keeps its ID when rescanning moves it. That geometry change is undoable.
+
+The screenshot overlay and the pin's annotation controller defer output until the active scan is committed. An incomplete text scan cancels deferred output and retains detected covers. A new output request requires explicit confirmation. Preview and output composite in document order. Cropped export, pin transfer, rotated rendering and recording snapshots use the same mosaic grid offset.
+
+### 2.5 Screen recording
 
 The screenshot overlay hands the selected rectangle, annotations and undo history to the L3 recording session. L3 owns the outline, toolbar and canvas, and passes immutable annotation snapshots to the L1 worker through its composite callback. L5 routes the folder and parameter dialogs to L4, which persists the changed fields through L0.
 
