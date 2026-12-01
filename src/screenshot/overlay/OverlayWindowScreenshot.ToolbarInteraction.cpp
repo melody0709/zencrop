@@ -580,23 +580,7 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
         return;
     }
 
-    if (command == ScreenshotToolbarCommand::ConfigLineStyle ||
-        command == ScreenshotToolbarCommand::ConfigArrowShape ||
-        command == ScreenshotToolbarCommand::ConfigBrokenLineMode ||
-        command == ScreenshotToolbarCommand::ConfigBrokenLineStartArrowType ||
-        command == ScreenshotToolbarCommand::ConfigBrokenLineEndArrowType ||
-        command == ScreenshotToolbarCommand::ConfigMarkerBlendMode ||
-        command == ScreenshotToolbarCommand::ConfigMagnifierLinkType ||
-        command == ScreenshotToolbarCommand::ConfigMagnifierMagnification ||
-        command == ScreenshotToolbarCommand::ConfigTextFontFamilyCombo ||
-        command == ScreenshotToolbarCommand::ConfigTextFontSizeCombo ||
-        command == ScreenshotToolbarCommand::ConfigWatermarkPositionCombo ||
-        command == ScreenshotToolbarCommand::ConfigWatermarkStyle ||
-        command == ScreenshotToolbarCommand::ConfigWatermarkFontFamilyCombo ||
-        command == ScreenshotToolbarCommand::ConfigMosaicMode ||
-        command == ScreenshotToolbarCommand::ConfigSerialType ||
-        command == ScreenshotToolbarCommand::ConfigPenWidth ||
-        command == ScreenshotToolbarCommand::ConfigRoundedRadius) {
+    if (ScreenshotToolbarOpensConfigDropdown(command)) {
         openTertiary(command);
         return;
     }
@@ -874,8 +858,42 @@ void OverlayWindow::HandleScreenshotToolbarCommand(ScreenshotToolbarCommand comm
         return;
     }
 
-    if (command == ScreenshotToolbarCommand::GifShot ||
-        command == ScreenshotToolbarCommand::WinRoi ||
+    if (command == ScreenshotToolbarCommand::GifShot) {
+        CommitScreenshotBrokenLinePath();
+        CommitScreenshotTextEdit(true);
+        ScreenshotEditorCloseTertiaryPanel(m_editorState);
+        ResetHoverMagnifierRefreshCache();
+        m_hoverMagnifier.DestroyLayeredWindow();
+        ReleaseCapture();
+        const auto capture = static_cast<RECT>(ScreenshotEditorCropRect(m_editorState));
+        const HWND overlay = m_window;
+        if (!overlay || !IsWindow(overlay)) return;
+        PinnedAnnotationSessionPayload payload{std::move(m_annotationDocument), std::move(m_annotationHistory), m_editorState};
+        const POINT origin{-capture.left, -capture.top};
+        payload.document.forEach([origin](ScreenshotAnnotationItem& item) { TranslateAnnotationItem(item, origin); });
+        payload.history.translateAll(origin);
+        ShowWindow(overlay, SW_HIDE);
+        const auto* failure = ScreenshotSession::Instance().PrepareRecording(capture, payload);
+        if (failure) {
+            const POINT restore{capture.left, capture.top};
+            payload.document.forEach([restore](ScreenshotAnnotationItem& item) { TranslateAnnotationItem(item, restore); });
+            payload.history.translateAll(restore);
+            m_annotationDocument = std::move(payload.document);
+            m_annotationHistory = std::move(payload.history);
+        }
+        if (IsWindow(overlay)) {
+            if (failure) {
+                ShowWindow(overlay, SW_SHOWNORMAL);
+                InvalidateRect(overlay, nullptr, FALSE);
+                MessageBoxW(overlay, failure, L"ZenCrop", MB_OK | MB_ICONWARNING);
+            } else {
+                DestroyWindow(overlay);
+            }
+        }
+        return;
+    }
+
+    if (command == ScreenshotToolbarCommand::WinRoi ||
         command == ScreenshotToolbarCommand::Print) {
         CommitScreenshotBrokenLinePath();
         CommitScreenshotTextEdit(true);

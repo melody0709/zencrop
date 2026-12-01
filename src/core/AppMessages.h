@@ -41,6 +41,9 @@ inline constexpr UINT WM_APP_PIN_RECOVER_LAYERED             = WM_APP + 20;
 // translation/TranslationOcrReviewSession.h.
 inline constexpr UINT WM_APP_OCR_REVIEW_OCR_DONE            = WM_APP + 21;
 inline constexpr UINT WM_APP_OCR_REVIEW_TRANSLATION_DONE    = WM_APP + 22;
+inline constexpr UINT WM_APP_RECORDING_CHANGED              = WM_APP + 23;
+inline constexpr UINT WM_APP_RECORDING_SETTINGS             = WM_APP + 24;
+inline constexpr UINT WM_APP_RECORDING_FOLDER               = WM_APP + 25;
 inline constexpr UINT WM_APP_SETTINGS_SHEET_SHOW_WINDOW      = WM_APP + 101;
 inline constexpr UINT WM_APP_SETTINGS_SHEET_INIT_LAYOUT      = WM_APP + 102;
 

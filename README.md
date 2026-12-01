@@ -1,4 +1,4 @@
-# ZenCrop v3.6.0
+# ZenCrop v3.6.5
 
 Browser webpage selection uses the optional [Chrome/Edge companion](extensions/browser-companion/README.md) (accessible via Settings ➔ General ➔ "Open Extension Folder..."); without it, standard full-window and manual box selection remain available with zero standby overhead.
 
@@ -51,6 +51,7 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 - **Screenshot & Annotation**: Full screenshot editor with configurable toolbar (Always Show / More Tools / Always Hide, drag-to-sort), rich annotation tools (rectangle, ellipse, line, arrow, pencil, highlighter, mosaic/blur, smart **Auto Redact** PII/avatar detection, **measurement ruler**, **speech bubble**, text with outline/background, numbering, magnifier, eraser, watermark, optional synced tool colors & crop guides), color palette with custom picker, post-processing (rounded corners, shadow, border), and quick actions (copy, save, pin, **in-place OCR text selection**). Includes a bilingual 4-corner auto-yielding **shortcut hint panel** (`BottomLeft → TopLeft → BottomRight → TopRight`), `Ctrl+Z/Y` undo/redo, `R` repeat last selection, double-click size badge to edit `X/Y/W/H`, background **QR code detection**, double-click/delayed/focused/fullscreen capture options, optional pin hiding during capture (`excludePinsDuringCapture`), and automatic **Active HDR (WGC + Tonemap)** capture support on HDR monitors. Supports PNG/JPEG/BMP output, auto-copy, quick-save directory, and filename templates.
 - **Pinned Image Workbench**: Full Win32 workbench windows (`HTCLIENT` drag, mouse-anchored `10%–500%` wheel / `Ctrl+Wheel` zoom, `Shift+Wheel` `10%–100%` opacity, 90° rotation & flip, `56×56 DIP` thumbnail mode, 5px auto-hide to top monitor work area across multi-monitor/negative-coordinate layouts, window lock, click-through with tray/hotkey recovery, clipboard image/text & drag-and-drop pinning including async WebP/AVIF decoding, plus self-healing `UpdateLayeredWindow` / GDI fallback recovery against external window managers such as AltSnap), plus **in-place OCR text selection** and editable vector annotations continued from screenshots via an external floating toolbar.
 - **Long Screenshot**: Auto-scroll scrolling capture for web pages, documents, and chat history. Supports vertical and horizontal stitching, manual scroll mode, real-time cumulative preview, and export/copy.
+- **Screen Recording**: Record a region of one SDR display to MP4, GIF, APNG, or animated WebP. Reuse screenshot annotations, switch between drawing and desktop interaction, and preview mouse effects before recording. [Recording controls and limits](#screen-recording)
 - **OCR & Document Parsing**: Four OCR engines — Windows OCR (built-in WinRT), **PP-OCRv6 Local** (ONNX Runtime CPU, small/medium models), **PaddleOCR-VL 1.6 Local** (llama.cpp VLM for complex layouts, formulas, tables, charts), and PaddleOCR Cloud (official API). Dual OCR hotkeys let you assign two engines to separate shortcuts. Includes PP-DocLayout layout detection, table/formula/chart/seal recognition, header/footer/footnote control, built-in model download manager (HuggingFace/ModelScope, resume, SHA-256 verification), idle auto-exit for local VLM, optional Recursive XY-Cut physical sorting for multi-column documents, and result-on-top floating window.
 - **OCR Dashboard**: Full-featured OCR workbench opened from the tray menu — persistent history with search/filter, image preview with zoom/pan and block highlighting, drag-and-drop image/folder import, PDF batch OCR with page range selection, batch queue monitoring with retry/recovery, Markdown/TXT/JSON output artifacts, WebView2 Markdown preview with KaTeX math, Mermaid diagrams, Chart.js, and HTML tables, Source/Preview toggle, and detected text/layout block overlay on source images.
 - **Quick OCR Results**: Open multiple editable result windows, change the OCR engine, and recognize the same capture again. Use **Translate** to open the translation card when needed. Plain text opens in the native editor. Rich results can use the WebView2 preview, with copy buttons for block formulas, code, and tables.
@@ -109,6 +110,18 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 9. Press `Shift+X` or `Alt+Shift+X` to select a screen region for OCR. Press **Enter** to copy the result, save it to history, and show it in the open dashboard or a quick OCR window. Press **Shift+C** for silent copy.
 
 > **Note**: The desktop background cannot be selected as a crop target. Clicking on the desktop will automatically exit crop mode.
+
+### Screen recording
+
+1. Press `Alt+Shift+S`, select a region on one SDR display, and choose **Recording Screen** in the screenshot toolbar. Drag the recording outline to resize. Hold **Shift** while dragging it to move the region.
+2. Choose **MP4**, **GIF**, **APNG**, or **WebP**. The folder button sets and remembers the output directory. The gear opens the MP4 and animation settings, including resolution, frame rate, playback looping, and the save notification. The MP4 section also has a quality slider and codec selector.
+3. Click **Start** to record immediately. **Stop** saves a timestamped file in the chosen directory, which defaults to `ZenCrop` inside the Windows **Videos** folder. With the recording toolbar focused, `Ctrl+S` starts, pauses, or resumes and `Esc` closes an open menu, cancels preparation, or stops and saves.
+
+MP4 defaults to 1080p, 30 fps, and 80% quality. System audio captures the Windows default playback device and is on by default. The microphone is off by default. Enable either source before starting. When both are enabled, they share one stereo AAC track. Recording continues while an enabled source reconnects to the Windows default device. All three animation formats default to 540p, 10 fps, and looping, with a 60-second limit and no audio. Identical frames share their combined duration. APNG and WebP retain full RGB color losslessly and are encoded locally. Resolution limits follow the orientation of the selection. For example, 1080p allows up to 1080 × 1920 in portrait. Output preserves aspect ratio and does not upscale the selection.
+
+The MP4 video codec defaults to H.264 and uses hardware encoding when the startup check passes. H.265 and AV1 are checked at the selected resolution and frame rate before recording. When Windows cannot encode AV1, ZenCrop can export it after recording using an installed FFmpeg with SVT-AV1 or libaom on PATH. The toolbar shows export progress when available. Cancelling or failing that export keeps the playable source MP4 and shows its location.
+
+Requires Windows 10 version 2004 or newer. If startup fails before any frames are captured, the selection and annotations stay open. Correct the folder or audio choice, or enlarge the selection, then start again. [Recording validation status](.plan/feat/screen-recording-integration-plan.md#39-v365-验证与待验)
 
 ## Settings
 
@@ -183,6 +196,8 @@ zencrop/
 │   ├── screenshot/           # Screenshot overlay, pin workbench & annotation
 │   │   ├── OverlayWindow.h/cpp            # Capture & screenshot selection overlay
 │   │   ├── ScreenshotSession.h/cpp        # Screenshot session & delayed/direct capture lifecycle
+│   │   ├── ScreenshotSession.Recording.cpp # Screen-recording session, controls & output handoff
+│   │   ├── RecordingCanvas.h/cpp          # Live annotations and mouse-effect preview
 │   │   ├── ScreenshotShortcutHints.h/cpp  # 4-corner auto-yielding shortcut hint panel model
 │   │   ├── PinnedImageWindow.h/cpp        # Pinned image workbench window
 │   │   ├── PinnedImageState.h/cpp         # Pin zoom/opacity/transform/edge-collapse state math

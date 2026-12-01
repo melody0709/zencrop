@@ -2,6 +2,8 @@
 
 #include <windows.h>
 #include <functional>
+#include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -242,3 +244,15 @@ bool ScreenshotPresentTopDownArgbLayeredWindow(
     SIZE szWnd,
     BYTE opacityAlpha,
     const std::function<bool(HDC memDc, DWORD* bits)>& fn);
+
+class ScreenshotLayeredPreviewSurface {
+public:
+    ScreenshotLayeredPreviewSurface();
+    ~ScreenshotLayeredPreviewSurface();
+    bool Present(HWND window, POINT origin, SIZE size, std::span<const DWORD> pixels);
+    void Reset();
+
+private:
+    struct Backing;
+    std::unique_ptr<Backing> backing_;
+};

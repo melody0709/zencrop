@@ -23,7 +23,7 @@
 - **推荐实施里程碑排期**：`Plan 1 (提示面板)` / `Phase 1 (热键/直截/会话隔离)` → `Phase 3.1 (Overlay 原位 OCR)` → `Phase 2A (贴图交互工作台 + 原位 OCR)` → `Phase 3.2/3.3 + Phase 4 (表格/公式/QR/智能打码/拓展工具)` → `Phase 2B (贴图可编辑标注)` → `Phase 5 (独立 HDR 专项)`。
 - **贴图窗口定位（Q2 / Q5）**：采用 **工作台级两步演进**（Step 2A 补全缩放/透明度/穿透/锁定/旋转/贴边/右键菜单/剪贴板贴图并默认保留左键双击关闭与 `Esc` 关闭；Step 2B 复用 `ScreenshotAnnotationModel` 保留二次标注与原位 OCR）。
 - **明确非目标（Out of Scope）**：
-  - 屏幕录像 / GIF 动图导出（`ScreenshotToolbarCommand::GifShot`）、音频采集、摄像头画中画；
+  - 屏幕录像 / GIF 动图导出（`ScreenshotToolbarCommand::GifShot`）、音频采集、摄像头画中画。后续录制和音频工作见 [屏幕录像集成方案](screen-recording-integration-plan.md)。
   - 独立的多图拼图、九宫格切图、批量压缩工具与资源管理器右键扩展；
   - 贴图多分组切换器（Group Switcher）与贴图/截图历史磁盘仓储恢复；
   - 桌面边缘悬浮拖放工具条、全局屏幕白板、云配置同步、MCP Server。

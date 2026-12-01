@@ -32,17 +32,20 @@ int main() {
     // hit-test path, not merely in the catalog row.
     const auto toolbar = ScreenshotBuildMainToolbarModel(
         ScreenshotEditorToolGroupMemory{}, false, false,
-        L"Pin,Save,Close,Copy,Translate,LongShot",
-        L"QuickSave,CopyOcr,GifShot,OcrTable,LatexRecognition,WinRoi",
+        L"Pin,Save,Close,Copy,Translate,LongShot,GifShot",
+        L"QuickSave,CopyOcr,OcrTable,LatexRecognition,WinRoi",
         L"Print");
     bool modelLongShotEnabled = false;
+    bool modelRecordingEnabled = false;
     for (const auto& item : toolbar) {
         if (item.command == ScreenshotToolbarCommand::LongShot) {
             modelLongShotEnabled = item.enabled;
-            break;
+        } else if (item.command == ScreenshotToolbarCommand::GifShot) {
+            modelRecordingEnabled = item.enabled;
         }
     }
     Expect(modelLongShotEnabled, "toolbar model longshot enabled");
+    Expect(modelRecordingEnabled, "toolbar model recording enabled with saved GifShot ID");
     std::vector<ScreenshotToolbarButton> buttons;
     ScreenshotToolbarPushHitButton(buttons, { 0, 0, 20, 20 }, 10, 10,
         ScreenshotToolbarCommand::LongShot, L"Long screenshot", modelLongShotEnabled);
@@ -50,6 +53,10 @@ int main() {
     Expect(ScreenshotToolbarHitTestCommand(buttons, { 15, 15 }, hit) &&
             hit == ScreenshotToolbarCommand::LongShot,
         "toolbar hit longshot enabled");
+    ScreenshotToolbarPushHitButton(buttons, { 20, 0, 40, 20 }, 10, 10,
+        ScreenshotToolbarCommand::GifShot, L"Recording Screen", modelRecordingEnabled);
+    Expect(ScreenshotToolbarHitTestCommand(buttons, { 35, 15 }, hit) && hit == ScreenshotToolbarCommand::GifShot,
+        "toolbar hit recording enabled");
     Expect(ScreenshotFunctionMetaForCommand(ScreenshotToolbarCommand::Print) != nullptr, "meta print");
 
     auto parts = ScreenshotSplitFunctionConfig(L"Pin, Save ,Close");

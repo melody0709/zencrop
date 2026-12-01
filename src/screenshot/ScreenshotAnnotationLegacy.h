@@ -16,7 +16,7 @@ enum class ScreenshotToolbarCommand;
 struct ScreenshotToolbarButton {
     RECT rect = {};
     ScreenshotToolbarCommand command{};
-    const wchar_t* label = L"";
+    std::wstring label;
     bool enabled = true;
 };
 

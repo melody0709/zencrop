@@ -8,6 +8,8 @@
 #include "screenshot/PinnedImageMenu.h"
 #include "screenshot/PinnedImageState.h"
 #include "screenshot/PinnedImageWindow.h"
+#include "screenshot/PinnedAnnotationToolbarWindow.h"
+#include "screenshot/ScreenshotAnnotationHelpers.h"
 #include "screenshot/ScreenshotShortcutHints.h"
 #include "screenshot/annotation/AnnotationLegacyDocument.h"
 #include "screenshot/annotation/AnnotationMigration.h"
@@ -43,9 +45,36 @@ static void Expect(bool c, const char* n) {
     else std::cout << "PASS " << n << "\n";
 }
 
+static void CheckWrappedRecordingToolbar() {
+    using Tool = ScreenshotToolbarCommand;
+    constexpr RECT work{0, 0, 350, 540};
+    constexpr RECT selection{12, 320, 338, 365};
+    AnnotationEditController editor;
+    editor.InitializeBlank({0, 0, 326, 45}, 96);
+    ScreenshotEditorSelectTool(editor.State(), Tool::ToolText);
+    RecordingToolbarControls recording;
+    recording.selection = selection;
+    recording.drawing = true;
+    PinnedToolbarSurfaceOutput rendered;
+    ScreenshotFontCache fonts;
+    ScreenshotColorPickerSvCache swatches;
+    const bool built = ScreenshotWithTopDownArgbDibSurface(350, 540, [&](HDC dc, DWORD* pixels) {
+        return ScreenshotRenderPinnedToolbarSurface(pixels, 350, 540, dc, fonts, 96, work, selection, work,
+            editor.State(), editor.Document(), editor.EditSession(), swatches, rendered, &recording);
+    });
+    const auto config = std::ranges::find_if(rendered.buttons, [](const auto& hit) {
+        return hit.command == Tool::ConfigConsume && hit.rect.bottom - hit.rect.top > 48;
+    });
+    const auto start = std::ranges::find(rendered.buttons, Tool::RecordingPrimary, &ScreenshotToolbarButton::command);
+    Expect(built && config != rendered.buttons.end() && config->rect.bottom <= selection.top &&
+        start != rendered.buttons.end() && start->rect.bottom <= selection.top,
+        "wrapped recording styles reserve their measured height when the toolbar flips");
+}
+
 int main() {
     const int hostResult = RunBrowserCompanionHostIfRequested();
     if (hostResult >= 0) return hostResult;
+    CheckWrappedRecordingToolbar();
 
     ScreenshotEditorState state;
     ScreenshotEditorSelectTool(state, ScreenshotToolbarCommand::ToolGeometry);

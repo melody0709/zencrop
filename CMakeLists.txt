@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.6.0)
+project(ZenCrop VERSION 3.6.5)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -176,6 +176,7 @@ target_link_libraries(zencrop_core PUBLIC
     user32
     gdi32
     shlwapi
+    shcore
     shell32
     crypt32
     advapi32
@@ -198,6 +199,12 @@ add_library(zencrop_platform STATIC
     src/window/AlwaysOnTop.h src/window/AlwaysOnTop.cpp
     src/window/WindowCapturePrivacy.h src/window/WindowCapturePrivacy.cpp
     src/window/DisplayHdrCaptureBackend.h src/window/DisplayHdrCaptureBackend.cpp
+    src/window/MonitorGraphicsCapture.h
+    src/window/ScreenRecording.h src/window/ScreenRecording.cpp src/window/ScreenRecordingFormat.h
+    src/window/ScreenRecordingAv1.h src/window/ScreenRecordingAv1.cpp
+    src/window/ScreenRecordingAudio.h src/window/ScreenRecordingAudio.cpp
+    src/window/ScreenRecordingScaler.h src/window/ScreenRecordingScaler.cpp
+    src/window/ScreenAnimationWriter.h src/window/ScreenAnimationWriter.cpp src/window/ScreenAnimationWriter.Container.cpp
     src/net/Network.cpp
     src/net/WinHttpFileDownloader.h src/net/WinHttpFileDownloader.cpp
     src/net/TcpHelper.h src/net/TcpHelper.cpp
@@ -230,6 +237,7 @@ target_link_libraries(zencrop_platform PUBLIC
     d3d11
     dxgi
     windowsapp
+    mfuuid
 )
 
 # ── L2 OCR Domain static library ───────────────────────────────────────────
@@ -324,6 +332,9 @@ add_library(zencrop_shot STATIC
     src/screenshot/PinnedImageWindow.h src/screenshot/PinnedImageWindow.cpp
     src/screenshot/InPlaceOcrOverlay.h src/screenshot/InPlaceOcrOverlay.cpp
     src/screenshot/ScreenshotSession.h src/screenshot/ScreenshotSession.cpp
+    src/screenshot/ScreenshotSession.Recording.cpp
+    src/screenshot/RecordingCanvas.h src/screenshot/RecordingCanvas.cpp
+    src/screenshot/RecordingMouseEffects.h src/screenshot/RecordingMouseEffects.cpp
     src/screenshot/longshot/LongShotTypes.h
     src/screenshot/longshot/LongShotScrollInjector.h src/screenshot/longshot/LongShotScrollInjector.cpp
     src/screenshot/longshot/LongShotImage.h src/screenshot/longshot/LongShotImage.cpp

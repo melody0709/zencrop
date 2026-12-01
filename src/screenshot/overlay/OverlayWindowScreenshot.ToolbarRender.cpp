@@ -30,6 +30,9 @@
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <format>
+
+constexpr unsigned kSystemToolbarGlyph = 0x10000;
 #include <gdiplus.h>
 #include <span>
 #include <string>
@@ -95,6 +98,7 @@ struct ScreenshotToolbarDrawContext {
     HDC memDc;
     ScreenshotFontCache& fontCache;
     int dpi;
+    RECT configAvoid{};
 
     int Scale(int value) const { return value <= 0 ? 0 : (std::max)(1, MulDiv(value, dpi, 96)); }
     HFONT GetFont(int logicalPx, int weight) { return fontCache.Get(-Scale(logicalPx), weight); }
@@ -127,6 +131,17 @@ struct ScreenshotToolbarDrawContext {
         DrawLabel(rc, text, px, weight, color, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
     }
     void DrawIcon(unsigned int icon, RECT rc, DWORD color) {
+        if (icon & kSystemToolbarGlyph) {
+            const wchar_t glyph[]{static_cast<wchar_t>(icon), L'\0'};
+            const HFONT font = fontCache.Get(-Scale(19), FW_NORMAL, true);
+            const HFONT previous = font ? static_cast<HFONT>(SelectObject(memDc, font)) : nullptr;
+            SetBkMode(memDc, TRANSPARENT);
+            SetTextColor(memDc, PixelToColorRefLocal(color));
+            DrawTextW(memDc, glyph, 1, &rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            if (previous) SelectObject(memDc, previous);
+            ForceOpaquePixelsLocal(pixels, bitmapWidth, bitmapHeight, rc);
+            return;
+        }
         if (icon != 0 && Screenshot::DrawToolbarIcon(memDc, icon, rc, PixelToColorRefLocal(color))) {
             ForceOpaquePixelsLocal(pixels, bitmapWidth, bitmapHeight, rc);
             return;
@@ -137,6 +152,16 @@ struct ScreenshotToolbarDrawContext {
         DrawCirclePixelsLocal(pixels, bitmapWidth, bitmapHeight, cx + Scale(7), cy, Scale(2), color, true);
     }
     void DrawCommandIcon(ScreenshotToolbarCommand command, unsigned int icon, RECT rc, DWORD color) {
+        using Cmd = ScreenshotToolbarCommand;
+        if (command == Cmd::RecordingPrimary || command == Cmd::RecordingRipple || command == Cmd::RecordingHighlight) {
+            const int x = (rc.left + rc.right) / 2, y = (rc.top + rc.bottom) / 2;
+            DrawCirclePixelsLocal(pixels, bitmapWidth, bitmapHeight, x, y, Scale(8), color, false, Scale(2));
+            if (command != Cmd::RecordingHighlight) {
+                DrawCirclePixelsLocal(pixels, bitmapWidth, bitmapHeight, x, y, Scale(4), color,
+                    command == Cmd::RecordingPrimary, Scale(1));
+            }
+            return;
+        }
         COLORREF colorRef = PixelToColorRefLocal(color);
         if (command == ScreenshotToolbarCommand::ToolArrow) {
             ScreenshotDrawArrowToolGlyphLocal(memDc, rc, colorRef);
@@ -278,7 +303,7 @@ static void ScreenshotDrawMainToolbarSurface(
                 draw.Scale(2), muted, true);
     };
     auto drawButton = [&](RECT outerLocal, ScreenshotToolbarCommand command, const wchar_t* label,
-        unsigned int icon, bool enabled, bool actionStyle) {
+        unsigned int icon, bool enabled, bool actionStyle, int textWidth, bool checked, DWORD iconTint) {
         bool active = ScreenshotToolbarCommandIsActive(state, command);
         int content = actionStyle ? actionButton : normalButton, padding = actionStyle ? actionPadding : iconPadding;
         RECT buttonLocal = {
@@ -287,10 +312,25 @@ static void ScreenshotDrawMainToolbarSurface(
             outerLocal.left + (outerLocal.right - outerLocal.left + content) / 2,
             outerLocal.top + (outerLocal.bottom - outerLocal.top + content) / 2
         };
-        DWORD iconColor = enabled ? foreground : disabled;
+        DWORD iconColor = iconTint ? iconTint : enabled ? foreground : disabled;
+        if (textWidth) {
+            RECT textRect = outerLocal;
+            InflateRect(&textRect, -draw.Scale(4), -draw.Scale(8));
+            const bool hovered = enabled && ScreenshotEditorHoveredToolbarButton(state) == command;
+            if (checked || hovered) {
+                FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight,
+                    textRect, draw.Scale(5), checked ? colorMain : defaultHover);
+            }
+            draw.DrawLabel(textRect, label, 13, FW_NORMAL, checked ? 0xFFFFFFFF : iconColor,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            pushHit(outerLocal, command, label, enabled);
+            return;
+        }
         if (active) {
             FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, buttonLocal, draw.Scale(4), colorMain);
             iconColor = 0xFFFFFFFF;
+        } else if ((icon & kSystemToolbarGlyph) && enabled && ScreenshotEditorHoveredToolbarButton(state) == command) {
+            FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, buttonLocal, draw.Scale(4), defaultHover);
         }
         RECT iconRc = { buttonLocal.left + padding, buttonLocal.top + padding,
             buttonLocal.left + padding + iconSize, buttonLocal.top + padding + iconSize };
@@ -299,21 +339,12 @@ static void ScreenshotDrawMainToolbarSurface(
         pushHit(outerLocal, command, ScreenshotToolbarDisplayTextLocal(command, label), enabled);
     };
     auto drawPopupGroup = [&](RECT outerLocal, const ScreenshotToolbarModelItem& item) {
-        bool active = ScreenshotToolbarCommandIsActive(state, item.command);
         bool dropdownActive = ScreenshotEditorIsOpenToolGroup(state, item.dropdownCommand);
-        DWORD iconColor = item.enabled ? foreground : disabled;
         RECT mainOuter = { outerLocal.left, outerLocal.top + popupMarginY,
-            outerLocal.left + normalButton, outerLocal.bottom - popupMarginY };
-        RECT mainButton = { mainOuter.left, toolbarLocal.top + (toolbarH - normalButton) / 2,
-            mainOuter.right, toolbarLocal.top + (toolbarH + normalButton) / 2 };
+            outerLocal.left + normalButton + item.textWidth, outerLocal.bottom - popupMarginY };
         RECT dropOuter = { mainOuter.right, outerLocal.top + popupMarginY, outerLocal.right, outerLocal.bottom - popupMarginY };
-        if (active) {
-            FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, mainButton, draw.Scale(4), colorMain);
-            iconColor = 0xFFFFFFFF;
-        }
-        RECT iconRc = { mainButton.left + iconPadding, mainButton.top + iconPadding,
-            mainButton.left + iconPadding + iconSize, mainButton.top + iconPadding + iconSize };
-        draw.DrawCommandIcon(item.command, item.icon, iconRc, iconColor);
+        drawButton(mainOuter, item.command, item.label, item.icon, item.enabled, false,
+            item.textWidth, item.checked, item.iconTint);
         if (dropdownActive)
             FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, dropOuter, draw.Scale(4), defaultHover);
         RECT arrowRc = {
@@ -324,15 +355,16 @@ static void ScreenshotDrawMainToolbarSurface(
         };
         Screenshot::DrawDropdownArrow(draw.memDc, arrowRc, PixelToColorRefLocal(item.enabled ? muted : disabled));
         ForceOpaquePixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, dropOuter);
-        pushHit(mainOuter, item.command, ScreenshotToolbarDisplayTextLocal(item.command, item.label), item.enabled);
-        pushHit(dropOuter, item.dropdownCommand, ScreenshotToolbarLiteralTextLocal(L"More tools"), item.enabled);
+        pushHit(dropOuter, item.dropdownCommand,
+            item.textWidth || (item.icon & kSystemToolbarGlyph) ? item.label : ScreenshotToolbarLiteralTextLocal(L"More tools"),
+            item.enabled);
     };
 
     draw.DrawSoftPanelShadow(toolbarLocal, radius);
     FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, toolbarLocal, radius, surface);
     int bx = toolbarLocal.left;
     for (const auto& item : items) {
-        int width = ScreenshotMainToolbarItemWidth(ScreenshotToolbarModelSlotKind(item.kind), item.actionButton,
+        int width = item.textWidth + ScreenshotMainToolbarItemWidth(ScreenshotToolbarModelSlotKind(item.kind), item.actionButton,
             normalButton, actionButton, actionMarginX, dropdownW, gapW);
         if (item.kind == ScreenshotToolbarModelItemKind::GapLine) {
             int sx = bx + width / 2, sy1 = toolbarLocal.top + (toolbarH - gapH) / 2;
@@ -340,7 +372,8 @@ static void ScreenshotDrawMainToolbarSurface(
         } else {
             RECT itemLocal = { bx, toolbarLocal.top, bx + width, toolbarLocal.bottom };
             if (item.kind == ScreenshotToolbarModelItemKind::PopupGroup) drawPopupGroup(itemLocal, item);
-            else drawButton(itemLocal, item.command, item.label, item.icon, item.enabled, item.actionButton);
+            else drawButton(itemLocal, item.command, item.label, item.icon, item.enabled, item.actionButton,
+                item.textWidth, item.checked, item.iconTint);
         }
         bx += width;
     }
@@ -352,7 +385,8 @@ static void ScreenshotDrawMainToolbarMenuSurfaces(
     const std::vector<ScreenshotToolbarModelItem>& items, ScreenshotToolbarDrawContext& draw,
     RECT toolbarLocal, RECT limitLocal, bool hideBottomToolbar, int screenOriginX, int screenOriginY,
     DWORD surface, DWORD foreground, DWORD disabled, DWORD colorMain, DWORD muted, DWORD divider,
-    std::vector<ScreenshotToolbarButton>& buttons, RECT* outMoreSurfaceRect = nullptr)
+    std::vector<ScreenshotToolbarButton>& buttons, RECT* outMoreSurfaceRect = nullptr,
+    const RECT* popupAvoid = nullptr)
 {
     if (hideBottomToolbar) return;
     auto pushHit = [&](RECT local, ScreenshotToolbarCommand command, const wchar_t* label, bool enabled) {
@@ -373,11 +407,19 @@ static void ScreenshotDrawMainToolbarMenuSurfaces(
         }
 
         const int contentW = itemPadding * 2 + itemIcon + titleMarginLeft + maxTextW + titleMarginRight;
-        const int panelW = menuPaddingX * 2 + contentW;
-        const int panelH = menuPaddingY * 2 + (itemH + itemMarginY * 2) * (int)options.size();
+        const int rowH = itemH + itemMarginY * 2;
+        const int available = popupAvoid ? (std::max)(popupAvoid->top - static_cast<int>(limitLocal.top),
+            static_cast<int>(limitLocal.bottom) - popupAvoid->bottom) - draw.Scale(6) : draw.bitmapHeight;
+        const int rows = popupAvoid ? std::clamp((available - 2 * menuPaddingY) / rowH, 2, (std::max)(2, (int)options.size()))
+            : (int)options.size();
+        if (rows == 0) return;
+        const int columns = ((int)options.size() + rows - 1) / rows;
+        const int columnW = (std::min)(contentW, (std::max)(1, (draw.bitmapWidth - menuPaddingX * 2) / (std::max)(1, columns)));
+        const int panelW = menuPaddingX * 2 + columnW * columns;
+        const int panelH = menuPaddingY * 2 + rowH * (std::min)(rows, (int)options.size());
         int panelX = anchor.left;
-        int panelY = toolbarLocal.top - panelH - draw.Scale(6);
-        if (panelY < 0) panelY = toolbarLocal.bottom + draw.Scale(6);
+        int panelY = (popupAvoid ? popupAvoid->top : toolbarLocal.top) - panelH - draw.Scale(6);
+        if (panelY < 0) panelY = (popupAvoid ? popupAvoid->bottom : toolbarLocal.bottom) + draw.Scale(6);
         if (panelX + panelW > draw.bitmapWidth) panelX = draw.bitmapWidth - panelW;
         if (panelX < 0) panelX = 0;
         if (panelY + panelH > draw.bitmapHeight) panelY = (std::max)(0, draw.bitmapHeight - panelH);
@@ -385,20 +427,31 @@ static void ScreenshotDrawMainToolbarMenuSurfaces(
         RECT panel = { panelX, panelY, panelX + panelW, panelY + panelH };
         draw.DrawSoftPanelShadow(panel, draw.Scale(10));
         FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, panel, draw.Scale(10), surface);
-        int yItem = panel.top + menuPaddingY;
-        for (const auto& option : options) {
-            RECT itemRc = { panel.left + menuPaddingX, yItem + itemMarginY,
-                panel.right - menuPaddingX, yItem + itemMarginY + itemH };
-            bool selected = ScreenshotIsDrawingToolCommand(option.command) && ScreenshotEditorIsActiveTool(state, option.command);
+        if (popupAvoid) pushHit(panel, ScreenshotToolbarCommand::ConfigConsume, L"", true);
+        for (int i = 0; i < (int)options.size(); ++i) {
+            const auto& option = options[i];
+            const int yItem = panel.top + menuPaddingY + i % rows * rowH;
+            const int itemX = panel.left + menuPaddingX + i / rows * columnW;
+            RECT itemRc = { itemX, yItem + itemMarginY, itemX + columnW, yItem + itemMarginY + itemH };
+            bool selected = option.checked ||
+                (ScreenshotIsDrawingToolCommand(option.command) && ScreenshotEditorIsActiveTool(state, option.command));
             if (selected) FillRoundedRectPixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, itemRc, draw.Scale(6), colorMain);
             RECT iconRc = { itemRc.left + itemPadding, itemRc.top + itemPadding,
                 itemRc.left + itemPadding + itemIcon, itemRc.top + itemPadding + itemIcon };
-            draw.DrawCommandIcon(option.command, option.icon, iconRc, selected ? 0xFFFFFFFF : foreground);
+            const DWORD color = selected ? 0xFFFFFFFF : (option.enabled ? foreground : disabled);
+            if (option.swatch) {
+                DrawCirclePixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight,
+                    (iconRc.left + iconRc.right) / 2, (iconRc.top + iconRc.bottom) / 2,
+                    draw.Scale(7), 0xff000000u | option.swatch, true);
+            } else if (option.icon || !popupAvoid) {
+                draw.DrawCommandIcon(option.command, option.icon, iconRc, color);
+            }
             RECT textRc = { iconRc.right + titleMarginLeft, itemRc.top, itemRc.right - titleMarginRight, itemRc.bottom };
             const wchar_t* title = ScreenshotToolbarDisplayTextLocal(option.command, option.title);
-            draw.DrawTextLeft(textRc, title, textFont, FW_NORMAL, selected ? 0xFFFFFFFF : foreground);
-            pushHit(itemRc, option.command, title, true);
-            yItem += itemH + itemMarginY * 2;
+            if (popupAvoid) draw.DrawLabel(textRc, title, textFont, FW_NORMAL, color,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            else draw.DrawTextLeft(textRc, title, textFont, FW_NORMAL, color);
+            pushHit(itemRc, option.command, title, option.enabled);
         }
         ForceOpaquePixelsLocal(draw.pixels, draw.bitmapWidth, draw.bitmapHeight, panel);
     };
@@ -1146,20 +1199,17 @@ static std::vector<ConfigControl> ScreenshotBuildToolbarConfigModel(
 }
 
 
-static RECT ScreenshotDrawToolbarConfigPrimarySurface(
-    const ScreenshotEditorState& state, const std::vector<ConfigControl>& controls, ScreenshotToolbarDrawContext& draw,
-    RECT toolbarLocal, int screenOriginX, int screenOriginY, DWORD surface, DWORD surfaceSecondary, DWORD background,
-    DWORD defaultHover, DWORD foreground, DWORD muted, DWORD colorMain, DWORD divider, DWORD dangerSoft,
-    DWORD dangerText, std::vector<ScreenshotToolbarButton>& buttons)
-{
-    if (controls.empty()) return { 0, 0, 0, 0 };
+struct ToolbarConfigSurfaceLayout {
+    std::vector<int> chipWidths;
+    int width = 0;
+    int height = 0;
+};
 
-    const int toolbarH = draw.Scale(48), radius = draw.Scale(8);
-    auto pushHit = [&](RECT local, ScreenshotToolbarCommand command, const wchar_t* label, bool enabled) {
-        ScreenshotToolbarPushHitButton(buttons, local, screenOriginX, screenOriginY, command, label, enabled);
-    };
-    int panelH = toolbarH, chipH = draw.Scale(28), chipGap = draw.Scale(6), panelPadX = draw.Scale(10);
-    int panelW = panelPadX * 2;
+static ToolbarConfigSurfaceLayout MeasureToolbarConfigSurface(
+    const std::vector<ConfigControl>& controls, ScreenshotToolbarDrawContext& draw, bool wrap) {
+    ToolbarConfigSurfaceLayout layout;
+    if (controls.empty()) return layout;
+    const int toolbarH = draw.Scale(48), chipGap = draw.Scale(6), panelPadX = draw.Scale(10);
     auto textWidth = [&draw](const wchar_t* text, int logicalPx = 12) {
         return draw.MeasureText(text, logicalPx, FW_NORMAL);
     };
@@ -1214,13 +1264,52 @@ static RECT ScreenshotDrawToolbarConfigPrimarySurface(
             return control.fixedWidth > 0 ? draw.Scale(control.fixedWidth) : (std::max)(draw.Scale(30), textWidth(text, 12) + draw.Scale(18));
         }
     };
+    int width = panelPadX * 2 - chipGap;
+    layout.chipWidths.reserve(controls.size());
     for (const auto& control : controls) {
-        panelW += controlWidth(control) + chipGap;
+        const int chipWidth = controlWidth(control);
+        layout.chipWidths.push_back(chipWidth);
+        width += chipWidth + chipGap;
     }
-    panelW -= chipGap;
-    panelW = (std::min)(panelW, draw.bitmapWidth);
+    layout.width = (std::min)(width, draw.bitmapWidth);
+    layout.height = toolbarH;
+    if (wrap) {
+        int used = panelPadX;
+        for (const int chipWidth : layout.chipWidths) {
+            if (used + chipWidth > layout.width - panelPadX && used > panelPadX) {
+                layout.height += toolbarH;
+                used = panelPadX;
+            }
+            used += chipWidth + chipGap;
+        }
+    }
+    return layout;
+}
+
+static RECT ScreenshotDrawToolbarConfigPrimarySurface(
+    const ScreenshotEditorState& state, const std::vector<ConfigControl>& controls, ScreenshotToolbarDrawContext& draw,
+    RECT toolbarLocal, int screenOriginX, int screenOriginY, DWORD surface, DWORD surfaceSecondary, DWORD background,
+    DWORD defaultHover, DWORD foreground, DWORD muted, DWORD colorMain, DWORD divider, DWORD dangerSoft,
+    DWORD dangerText, std::vector<ScreenshotToolbarButton>& buttons, const RECT* toolbarStack = nullptr, const ToolbarConfigSurfaceLayout* measured = nullptr)
+{
+    if (controls.empty()) return { 0, 0, 0, 0 };
+
+    const int toolbarH = draw.Scale(48), radius = draw.Scale(8);
+    auto pushHit = [&](RECT local, ScreenshotToolbarCommand command, const wchar_t* label, bool enabled) {
+        ScreenshotToolbarPushHitButton(buttons, local, screenOriginX, screenOriginY, command, label, enabled);
+    };
+    const int chipH = draw.Scale(28), chipGap = draw.Scale(6), panelPadX = draw.Scale(10);
+    const auto ownLayout = measured ? ToolbarConfigSurfaceLayout{} : MeasureToolbarConfigSurface(controls, draw, toolbarStack);
+    const auto& layout = measured ? *measured : ownLayout;
+    const int panelW = layout.width, panelH = layout.height;
+    const auto controlText = [](const ConfigControl& control) {
+        return ScreenshotToolbarLiteralTextLocal(control.text.c_str());
+    };
     int panelX = toolbarLocal.left;
     int panelY = toolbarLocal.bottom + draw.Scale(6);
+    if (toolbarStack && panelY + panelH > draw.bitmapHeight) {
+        panelY = (std::max)(0, static_cast<int>(toolbarStack->top) - draw.Scale(6) - panelH);
+    }
     if (panelX + panelW > draw.bitmapWidth) panelX = draw.bitmapWidth - panelW;
     if (panelX < 0) panelX = 0;
     RECT panel = { panelX, panelY, panelX + panelW, panelY + panelH };
@@ -1377,7 +1466,7 @@ static RECT ScreenshotDrawToolbarConfigPrimarySurface(
         if (text && text[0]) {
             RECT titleRc = { x0, rc.top, rc.right, rc.bottom };
             draw.DrawTextLeft(titleRc, text, 12, FW_NORMAL, foreground);
-            x0 += textWidth(text, 12) + draw.Scale(6);
+            x0 += draw.MeasureText(text, 12, FW_NORMAL) + draw.Scale(6);
         }
         if (!control.valueText.empty()) {
             RECT labelRc = { x0, rc.top + draw.Scale(2), rc.right, rc.bottom - draw.Scale(2) };
@@ -1527,14 +1616,22 @@ static RECT ScreenshotDrawToolbarConfigPrimarySurface(
     };
 
     int cx = panel.left + panelPadX;
-    for (const auto& control : controls) {
-        int chipW = controlWidth(control);
-        if (cx + chipW > panel.right - panelPadX) break;
+    int rowY = panel.top + (toolbarH - chipH) / 2;
+    for (size_t i = 0; i < controls.size(); ++i) {
+        const auto& control = controls[i];
+        int chipW = layout.chipWidths[i];
+        if (cx + chipW > panel.right - panelPadX) {
+            if (!toolbarStack) break;
+            if (cx != panel.left + panelPadX) {
+                cx = panel.left + panelPadX;
+                rowY += toolbarH;
+            }
+        }
         RECT chipRc = {
             cx,
-            panel.top + (panelH - chipH) / 2,
+            rowY,
             cx + chipW,
-            panel.top + (panelH + chipH) / 2
+            rowY + chipH
         };
         const wchar_t* hitText = controlText(control);
         switch (control.kind) {
@@ -1656,7 +1753,11 @@ static RECT ScreenshotToolbarPlaceConfigTertiaryPanel(
     int panelX = anchor.left, panelY = anchor.bottom + draw.Scale(6);
     if (panelX + width > draw.bitmapWidth) panelX = draw.bitmapWidth - width;
     if (panelX < 0) panelX = 0;
-    if (panelY + height > draw.bitmapHeight) panelY = anchor.top - height - draw.Scale(6);
+    RECT popup{panelX, panelY, panelX + width, panelY + height};
+    RECT intersection{};
+    if (panelY + height > draw.bitmapHeight || IntersectRect(&intersection, &popup, &draw.configAvoid)) {
+        panelY = anchor.top - height - draw.Scale(6);
+    }
     if (panelY + height > draw.bitmapHeight) panelY = (std::max)(0, draw.bitmapHeight - height);
     if (panelY < 0) panelY = 0;
     return { panelX, panelY, panelX + width, panelY + height };
@@ -3221,7 +3322,8 @@ bool ScreenshotRenderPinnedToolbarSurface(
     const AnnotationDocument& document,
     const AnnotationEditSession& editSession,
     ScreenshotColorPickerSvCache& colorPickerSvCache,
-    PinnedToolbarSurfaceOutput& out) {
+    PinnedToolbarSurfaceOutput& out,
+    const RecordingToolbarControls* recording) {
     out.windowScreenRect = surfaceScreenRect;
     out.buttons.clear();
     out.panelRectsScreen.clear();
@@ -3257,15 +3359,198 @@ bool ScreenshotRenderPinnedToolbarSurface(
     const int gapW = S(1) + S(6) * 2;
     const int configGap = S(6);
 
-    const std::vector<ScreenshotToolbarModelItem> items = ScreenshotBuildPinToolbarModel(
+    auto items = ScreenshotBuildPinToolbarModel(
         ScreenshotEditorToolGroupMemoryOf(editorState),
         ScreenshotEditorUndoAvailable(editorState),
         ScreenshotEditorRedoAvailable(editorState));
-    const int totalW = ScreenshotMainToolbarModelTotalWidth(
-        items, normalButton, actionButton, actionMarginX, dropdownW, gapW);
+    const auto rowWidth = [&](const auto& row) {
+        return ScreenshotMainToolbarModelTotalWidth(row, normalButton, actionButton, actionMarginX, dropdownW, gapW);
+    };
+    const auto action = [&](ScreenshotToolbarCommand cmd, const wchar_t* text, int width, bool enabled = true,
+                            bool checked = false) {
+        ScreenshotToolbarModelItem item;
+        item.command = cmd;
+        item.label = text;
+        item.enabled = enabled;
+        item.checked = checked;
+        item.textWidth = (std::max)(1, S(width) - normalButton);
+        return item;
+    };
+    const auto group = [&](ScreenshotToolbarModelItem item, ScreenshotToolbarCommand cmd,
+                           std::vector<ScreenshotToolbarModelOption> options) {
+        item.kind = ScreenshotToolbarModelItemKind::PopupGroup;
+        item.dropdownCommand = cmd;
+        item.options = std::move(options);
+        return item;
+    };
+    std::vector<ScreenshotToolbarModelItem> options;
+    std::wstring status;
+    if (recording) {
+        using Cmd = ScreenshotToolbarCommand;
+        const auto& rec = *recording;
+        const bool zh = S::IsChinese();
+        const bool canChange = !rec.saving;
+        const auto glyph = [](Cmd command, const wchar_t* label, unsigned codepoint, bool enabled,
+                              DWORD tint = 0) {
+            ScreenshotToolbarModelItem item;
+            item.command = command;
+            item.label = label;
+            item.icon = kSystemToolbarGlyph | codepoint;
+            item.enabled = enabled;
+            item.iconTint = tint;
+            return item;
+        };
+        const auto gapItem = ScreenshotToolbarModelItem{ScreenshotToolbarModelItemKind::GapLine};
+        std::erase_if(items, [](const auto& item) { return item.actionButton; });
+        if (rec.saving) for (auto& item : items) item.enabled = false;
+        if (rec.exportingAv1) {
+            status = rec.exportPercent >= 0 ? std::format(L"AV1 {}%", rec.exportPercent)
+                                            : zh ? L"\u8f6c\u7801 AV1\u2026" : L"AV1 export...";
+        } else {
+            status = rec.saving ? (zh ? L"\u6b63\u5728\u4fdd\u5b58\u2026" : L"Saving...") :
+                rec.starting ? (zh ? L"\u6b63\u5728\u542f\u52a8\u2026" : L"Starting...") :
+                std::format(L"{:02}:{:02}:{:02}", rec.elapsedSeconds / 3600, rec.elapsedSeconds / 60 % 60, rec.elapsedSeconds % 60);
+        }
+        constexpr DWORD green = 0xFF6CCB5F;
+        constexpr DWORD amber = 0xFFF1B75B;
+        const bool hasAudio = rec.format == zencrop::capture::ScreenRecordingFormat::Mp4;
+        const auto source = [&](Cmd cmd, const wchar_t* label, unsigned on, unsigned off, bool checked) {
+            return glyph(cmd, label, checked ? on : off, rec.ready && hasAudio, checked ? green : disabled);
+        };
+        const auto microphone = source(Cmd::RecordingMicrophone, zh ? L"\u5f55\u5236\u9ea6\u514b\u98ce" : L"Record microphone",
+            0xe720, 0xec54, hasAudio && rec.microphone);
+        const auto systemAudio = source(Cmd::RecordingSystemAudio, zh ? L"\u5f55\u5236\u7cfb\u7edf\u58f0\u97f3" : L"Record system audio",
+            0xe767, 0xe74f, hasAudio && rec.systemAudio);
+        const auto folder = glyph(Cmd::RecordingFolder, zh ? L"\u9009\u62e9\u5f55\u50cf\u6587\u4ef6\u5939" : L"Choose recording folder",
+            0xe8b7, rec.ready);
+        const auto gear = glyph(Cmd::RecordingSettings, zh ? L"\u5f55\u5236\u8bbe\u7f6e" : L"Recording settings",
+            0xe713, rec.ready);
+        std::vector controls{
+            gapItem,
+            glyph(Cmd::RecordingDrawing, rec.drawing ? (zh ? L"\u64cd\u4f5c\u684c\u9762" : L"Use desktop")
+                : (zh ? L"\u6807\u6ce8" : L"Annotate"), rec.drawing ? 0xe8b0 : 0xe70f, canChange, rec.drawing ? colorMain : 0),
+            glyph(Cmd::RecordingPrimary, zh ? L"\u5f00\u59cb\u5f55\u5236 (Ctrl+S)" : L"Start recording (Ctrl+S)",
+                0xe7c8, rec.ready, rec.ready ? colorMain : canChange ? dangerText : 0),
+            glyph(Cmd::RecordingPause, rec.paused ? (zh ? L"\u7ee7\u7eed (Ctrl+S)" : L"Resume (Ctrl+S)") :
+                (zh ? L"\u6682\u505c (Ctrl+S)" : L"Pause (Ctrl+S)"), rec.paused ? 0xe768 : 0xe769,
+                canChange && !rec.starting && !rec.ready, rec.paused ? colorMain : canChange && !rec.starting && !rec.ready ? amber : 0),
+            action(Cmd::ConfigConsume, status.c_str(), 84, false),
+        };
+        controls.back().iconTint = rec.starting || rec.saving ? foreground : muted;
+        const bool compact = rowWidth(controls) + 4 * normalButton + S(54) + dropdownW > surfaceWidth;
+        if (!compact) controls.insert(controls.end(), {microphone, systemAudio, folder});
+        controls.push_back(glyph(Cmd::RecordingStop, rec.exportingAv1 ? (zh ? L"\u53d6\u6d88 AV1 \u8f6c\u7801 (Esc)" : L"Cancel AV1 export (Esc)") :
+            rec.ready ? (zh ? L"\u53d6\u6d88 (Esc)" : L"Cancel (Esc)") :
+            (zh ? L"\u505c\u6b62\u5e76\u4fdd\u5b58 (Esc)" : L"Stop and save (Esc)"), rec.ready ? 0xe711 : 0xe71a,
+            canChange || rec.exportingAv1, canChange || rec.exportingAv1 ? dangerText : 0));
+        std::vector<ScreenshotToolbarModelOption> tools;
+        if (rowWidth(items) + rowWidth(controls) > surfaceWidth) {
+            for (const auto& item : items) {
+                if (item.kind == ScreenshotToolbarModelItemKind::GapLine) continue;
+                if (item.options.empty()) tools.push_back({item.command, item.label, item.icon, item.enabled});
+                else tools.insert(tools.end(), item.options.begin(), item.options.end());
+            }
+            items = {group(action(Cmd::RecordingTools, zh ? L"\u5de5\u5177" : L"Tools", 54, canChange),
+                Cmd::RecordingTools, tools)};
+        }
+        const bool narrow = rowWidth(items) + rowWidth(controls) > surfaceWidth;
+        if (narrow) {
+            items.clear();
+            controls.erase(controls.begin()); // divider between the tools and recording controls
+            if (rowWidth(controls) > surfaceWidth) {
+                const auto& drawing = controls.front();
+                tools.insert(tools.begin(), {drawing.command, drawing.label, drawing.icon, drawing.enabled});
+                controls.erase(controls.begin());
+            }
+            if (rowWidth(controls) > surfaceWidth) {
+                std::erase_if(controls, [](const auto& item) { return item.command == Cmd::ConfigConsume; });
+            }
+        }
+        items.insert(items.end(), controls.begin(), controls.end());
 
-    const bool hasConfigPanel = ScreenshotIsDrawingToolCommand(ScreenshotEditorActiveTool(editorState));
-    const int toolbarStackH = ScreenshotMainToolbarStackHeight(toolbarH, hasConfigPanel, configGap);
+        const wchar_t* formatLabel = kRecordingFormats[0].label;
+        std::vector<ScreenshotToolbarModelOption> formats;
+        for (const auto& choice : kRecordingFormats) {
+            const bool selected = rec.format == choice.format;
+            if (selected) formatLabel = choice.label;
+            formats.push_back({choice.command, choice.label, 0, true, selected});
+        }
+        const auto format = group(action(Cmd::RecordingFormat, formatLabel, 60, rec.ready),
+            Cmd::RecordingFormat, std::move(formats));
+        const wchar_t* cursorText = zh ? L"\u5f55\u5236\u9f20\u6807\u5149\u6807" : L"Record mouse cursor";
+        const wchar_t* trailText = zh ? L"\u9f20\u6807\u8f68\u8ff9" : L"Mouse trail";
+        const wchar_t* rippleText = zh ? L"\u70b9\u51fb\u6ce2\u7eb9" : L"Click ripple";
+        const wchar_t* highlightText = zh ? L"\u5149\u6807\u9ad8\u4eae" : L"Cursor highlight";
+        const auto effectOptions = [&](Cmd firstColor, Cmd firstDuration, DWORD color, unsigned duration) {
+            std::vector<ScreenshotToolbarModelOption> choices;
+            const wchar_t* colors[]{zh ? L"\u7eff\u8272" : L"Green", zh ? L"\u7ea2\u8272" : L"Red",
+                zh ? L"\u84dd\u8272" : L"Blue", zh ? L"\u9ec4\u8272" : L"Yellow"};
+            for (size_t i = 0; i < std::size(kRecordingEffectColors); ++i) {
+                const DWORD value = kRecordingEffectColors[i];
+                choices.push_back({static_cast<Cmd>(static_cast<int>(firstColor) + i), colors[i], 0, true, color == value, value});
+            }
+            const wchar_t* durations[]{L"250 ms", L"450 ms", L"500 ms", L"1000 ms"};
+            for (size_t i = 0; i < std::size(kRecordingEffectDurations); ++i) {
+                choices.push_back({static_cast<Cmd>(static_cast<int>(firstDuration) + i), durations[i],
+                    0, true, duration == kRecordingEffectDurations[i]});
+            }
+            return choices;
+        };
+        auto trail = effectOptions(Cmd::RecordingTrailGreen, Cmd::RecordingTrailShort, rec.trailColor, rec.trailDurationMs);
+        auto ripple = effectOptions(Cmd::RecordingRippleGreen, Cmd::RecordingRippleShort, rec.rippleColor, rec.rippleDurationMs);
+        const auto effect = [&](Cmd command, const wchar_t* label, unsigned codepoint, DWORD color) {
+            return glyph(command, label, codepoint, canChange, color ? (0xFF000000 | color) : muted);
+        };
+        const auto trailIcon = effect(Cmd::RecordingTrail, trailText, 0xe76d, rec.trailColor);
+        const auto rippleIcon = effect(Cmd::RecordingRipple, rippleText, 0xe8b0, rec.rippleColor);
+        const auto cursor = effect(Cmd::RecordingCursor, cursorText, 0xe8b0, rec.cursor ? colorMain : 0);
+        const auto highlight = effect(Cmd::RecordingHighlight, highlightText, 0xe7e6, rec.highlight ? amber : 0);
+        options = {format, gapItem, group(trailIcon, Cmd::RecordingTrailOptions, trail),
+            group(rippleIcon, Cmd::RecordingRippleOptions, ripple), gapItem, cursor, highlight, gapItem, gear};
+        if (compact || narrow || rowWidth(options) > surfaceWidth) {
+            std::vector<ScreenshotToolbarModelOption> condensed;
+            const auto add = [&](const ScreenshotToolbarModelItem& item, bool checked) {
+                condensed.push_back({item.command, item.label, item.icon, item.enabled, checked});
+            };
+            if (compact) {
+                add(microphone, hasAudio && rec.microphone);
+                add(systemAudio, hasAudio && rec.systemAudio);
+                add(folder, false);
+            }
+            add(cursor, rec.cursor);
+            add(highlight, rec.highlight);
+            add(trailIcon, rec.trailColor != 0);
+            condensed.insert(condensed.end(), trail.begin(), trail.end());
+            add(rippleIcon, rec.rippleColor != 0);
+            condensed.insert(condensed.end(), ripple.begin(), ripple.end());
+            if (narrow) condensed.insert(condensed.end(), tools.begin(), tools.end());
+            auto optionsGroup = group(glyph(Cmd::RecordingOptions, zh ? L"\u5f55\u5236\u9009\u9879" : L"Recording options",
+                0xe712, canChange), Cmd::RecordingOptions, std::move(condensed));
+            options = {format, optionsGroup, gear};
+            if (rowWidth(options) > surfaceWidth) {
+                if (rec.ready) optionsGroup.options.insert(optionsGroup.options.begin(), format.options.begin(), format.options.end());
+                options = {std::move(optionsGroup), gear};
+            }
+        }
+    }
+    const int totalW = (std::max)(rowWidth(items), rowWidth(options));
+    if (recording && totalW > surfaceWidth) return false;
+
+    const bool hasConfigPanel = (!recording || recording->drawing) &&
+        ScreenshotIsDrawingToolCommand(ScreenshotEditorActiveTool(editorState));
+    auto controls = hasConfigPanel ? ScreenshotBuildToolbarConfigModel(editorState, document, editSession)
+                                   : std::vector<ConfigControl>{};
+    if (recording) {
+        std::erase_if(controls, [](const auto& control) {
+            return control.command == ScreenshotToolbarCommand::ConfigAutoMosaicRun ||
+                control.command == ScreenshotToolbarCommand::ConfigAutoMosaicWholeLine;
+        });
+        if (!controls.empty() && controls.back().kind == ConfigControlKind::GapLine) controls.pop_back();
+    }
+    const auto configLayout = MeasureToolbarConfigSurface(controls, draw, recording != nullptr);
+    const int toolbarStackH = recording
+        ? toolbarH * 2 + configGap * 2 + (std::max)(toolbarH, configLayout.height)
+        : ScreenshotMainToolbarStackHeight(toolbarH, hasConfigPanel, configGap);
 
     RECT limitLocal = {
         (std::max)(0L, monitorWorkScreenRect.left - surfaceScreenRect.left),
@@ -3298,6 +3583,12 @@ bool ScreenshotRenderPinnedToolbarSurface(
     if (toolbarY < limitLocal.top) toolbarY = limitLocal.top;
 
     RECT toolbarLocal = { toolbarX, toolbarY, toolbarX + totalW, toolbarY + toolbarH };
+    RECT optionsLocal = toolbarLocal;
+    OffsetRect(&optionsLocal, 0, toolbarH + configGap);
+    if (recording) {
+        toolbarLocal.right = toolbarLocal.left + rowWidth(items);
+        optionsLocal.left = optionsLocal.right - rowWidth(options);
+    }
     const int screenOriginX = surfaceScreenRect.left;
     const int screenOriginY = surfaceScreenRect.top;
 
@@ -3308,32 +3599,50 @@ bool ScreenshotRenderPinnedToolbarSurface(
         out.buttons);
 
     RECT morePanel = {};
-    ScreenshotDrawMainToolbarMenuSurfaces(
-        editorState, ScreenshotEditorFunctionAreaPrefsOf(editorState), items, draw, toolbarLocal, limitLocal,
-        false, screenOriginX, screenOriginY,
-        surface, foreground, disabled, colorMain, muted, divider,
-        out.buttons, &morePanel);
+    if (recording) {
+        ScreenshotDrawMainToolbarSurface(editorState, options, draw, optionsLocal, false,
+            screenOriginX, screenOriginY, surface, defaultHover, foreground, disabled, colorMain, muted, divider, out.buttons);
+    } else {
+        ScreenshotDrawMainToolbarMenuSurfaces(
+            editorState, ScreenshotEditorFunctionAreaPrefsOf(editorState), items, draw, toolbarLocal, limitLocal,
+            false, screenOriginX, screenOriginY, surface, foreground, disabled, colorMain, muted, divider,
+            out.buttons, &morePanel);
+    }
 
-    const std::vector<ConfigControl> controls =
-        ScreenshotBuildToolbarConfigModel(editorState, document, editSession);
+    const RECT configAnchor = recording ? optionsLocal : toolbarLocal;
+    const RECT barStack{(std::min)(toolbarLocal.left, optionsLocal.left), toolbarLocal.top,
+        (std::max)(toolbarLocal.right, optionsLocal.right), optionsLocal.bottom};
+    if (recording) draw.configAvoid = barStack;
     const RECT configPanel = ScreenshotDrawToolbarConfigPrimarySurface(
-        editorState, controls, draw, toolbarLocal, screenOriginX, screenOriginY,
+        editorState, controls, draw, configAnchor, screenOriginX, screenOriginY,
         surface, surfaceSecondary, background, defaultHover, foreground, muted, colorMain,
-        divider, dangerSoft, dangerText, out.buttons);
+        divider, dangerSoft, dangerText, out.buttons, recording ? &barStack : nullptr, &configLayout);
 
     RECT colorPickerRect = {};
     if (!controls.empty()) {
         const ScreenshotConfigTertiaryDrawResult tertiaryResult =
             ScreenshotDrawToolbarConfigTertiaryMenuSliderSurfaces(
-                editorState, draw, toolbarLocal, screenOriginX, screenOriginY,
+                editorState, draw, configAnchor, screenOriginX, screenOriginY,
                 surface, defaultHover, foreground, disabled, colorMain, muted, divider, out.buttons);
         if (tertiaryResult == ScreenshotConfigTertiaryDrawResult::NotHandled &&
             ScreenshotEditorIsOpenTertiary(editorState, ScreenshotToolbarCommand::ConfigOpenColorPalette)) {
             ScreenshotDrawToolbarConfigColorPickerSurface(
-                editorState, colorPickerSvCache, draw, toolbarLocal, screenOriginX, screenOriginY,
+                editorState, colorPickerSvCache, draw, configAnchor, screenOriginX, screenOriginY,
                 surface, defaultHover, foreground, colorMain, out.buttons, &colorPickerRect);
         }
         ForceOpaquePixelsLocal(surfacePixels, surfaceWidth, surfaceHeight, configPanel);
+    }
+    if (recording) {
+        RECT occupied = toolbarLocal;
+        if (configPanel.bottom > configPanel.top) occupied.top = (std::min)(occupied.top, configPanel.top);
+        occupied.bottom = (std::max)(optionsLocal.bottom, configPanel.bottom);
+        const auto drawMenu = [&](const auto& row, RECT bar) {
+            ScreenshotDrawMainToolbarMenuSurfaces(editorState, ScreenshotEditorFunctionAreaPrefsOf(editorState),
+                row, draw, bar, limitLocal, false, screenOriginX, screenOriginY,
+                surface, foreground, disabled, colorMain, muted, divider, out.buttons, nullptr, &occupied);
+        };
+        drawMenu(items, toolbarLocal);
+        drawMenu(options, optionsLocal);
     }
 
     const int savedScreenL = editorState.screenRectLeft;
@@ -3359,6 +3668,10 @@ bool ScreenshotRenderPinnedToolbarSurface(
         }
     };
     pushPanelLocal(toolbarLocal);
+    if (recording) {
+        pushPanelLocal(optionsLocal);
+        for (const auto& button : out.buttons) out.panelRectsScreen.push_back(button.rect);
+    }
     pushPanelLocal(morePanel);
     pushPanelLocal(configPanel);
     pushPanelLocal(colorPickerRect);

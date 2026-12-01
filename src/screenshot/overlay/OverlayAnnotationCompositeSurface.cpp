@@ -29,23 +29,21 @@ bool ScreenshotRenderAnnotationCompositeSurface(
     const std::vector<POINT>& brokenLinePoints,
     bool includeSelectionOverlay,
     int renderDpi,
-    POINT pointerCanvas) {
+    POINT pointerCanvas,
+    bool recordDrafts) {
     if (!destPixels || !cleanBasePixels || width <= 0 || height <= 0) return false;
     const size_t pixelCount = static_cast<size_t>(width) * static_cast<size_t>(height);
 
     if (document.empty() &&
         !ScreenshotEditorIsDrawingAnnotation(editorState) &&
         !ScreenshotEditorIsDrawingBrokenLinePath(editorState) &&
+        !(recordDrafts && AnnotationEditSessionHasDraft(editSession)) &&
         !(includeSelectionOverlay && ScreenshotEditorHasSelection(editorState))) {
         std::memcpy(destPixels, cleanBasePixels, pixelCount * sizeof(DWORD));
         return true;
     }
 
     return ScreenshotWithTopDownArgbDibSurface(width, height, [&](HDC hdc, DWORD* surface) -> bool {
-        std::vector<BYTE> baseAlpha(pixelCount, 255);
-        for (size_t i = 0; i < pixelCount; ++i) {
-            baseAlpha[i] = static_cast<BYTE>((cleanBasePixels[i] >> 24) & 0xFF);
-        }
         std::memcpy(surface, cleanBasePixels, pixelCount * sizeof(DWORD));
 
         const auto isLiveGeometryEdit = [&]() {
@@ -53,10 +51,11 @@ bool ScreenshotRenderAnnotationCompositeSurface(
                 ScreenshotEditorIsResizingAnnotation(editorState) ||
                 ScreenshotEditorIsRotatingAnnotation(editorState);
         };
-        const bool isTextEditing = includeSelectionOverlay && ScreenshotEditorIsEditingText(editorState);
+        const bool showDrafts = includeSelectionOverlay || recordDrafts;
+        const bool isTextEditing = showDrafts && ScreenshotEditorIsEditingText(editorState);
         std::wstring liveDragId;
         const ScreenshotAnnotation* liveDraft = nullptr;
-        if ((includeSelectionOverlay && isLiveGeometryEdit()) || isTextEditing) {
+        if ((showDrafts && isLiveGeometryEdit()) || isTextEditing) {
             if (isLiveGeometryEdit()) liveDragId = ScreenshotEditorSelectedAnnotationId(editorState);
             if (liveDragId.empty() && isTextEditing) liveDragId = ScreenshotEditorTextEditingId(editorState);
             if (liveDragId.empty() && AnnotationEditSessionHasDraft(editSession)) {
@@ -72,7 +71,7 @@ bool ScreenshotRenderAnnotationCompositeSurface(
         std::vector<ScreenshotAnnotation> projected;
         projected.reserve(ordered.size());
         for (const ScreenshotAnnotation& raw : ordered) {
-            const bool isSel = includeSelectionOverlay && !liveDragId.empty() && raw.id == liveDragId;
+            const bool isSel = showDrafts && !liveDragId.empty() && raw.id == liveDragId;
             const bool preferDraft = isSel && isLiveGeometryEdit() && liveDraft &&
                 !liveDraft->id.empty() && raw.id == liveDraft->id;
             const auto layout = ScreenshotAnnotationResolveGeometryLayout(document, raw, preferDraft);
@@ -101,21 +100,18 @@ bool ScreenshotRenderAnnotationCompositeSurface(
         content.watermarkFontSize = ScreenshotEditorWatermarkStyleOf(editorState).fontSize;
         content.textFontFamily = ScreenshotEditorTextStyleOf(editorState).fontFamily;
         content.watermarkFontFamily = ScreenshotEditorWatermarkStyleOf(editorState).fontFamily;
-        content.textEditingId = isTextEditing ? ScreenshotEditorTextEditingId(editorState) : std::wstring();
-        content.textSelectionAnchor = isTextEditing ? ScreenshotEditorTextSelectionAnchor(editorState) : -1;
-        content.textCaretIndex = isTextEditing ? ScreenshotEditorTextCaretIndex(editorState) : 0;
+        content.textEditingId = includeSelectionOverlay && isTextEditing
+            ? ScreenshotEditorTextEditingId(editorState) : std::wstring();
+        content.textSelectionAnchor = !content.textEditingId.empty() ? ScreenshotEditorTextSelectionAnchor(editorState) : -1;
+        content.textCaretIndex = !content.textEditingId.empty() ? ScreenshotEditorTextCaretIndex(editorState) : 0;
         content.clampArrowPoints = false;
         content.clampRectsToCrop = true;
         content.phase = ScreenshotAnnotationContentPhase::All;
 
         ScreenshotAnnotationRenderContentLocal(content);
 
-        if (includeSelectionOverlay) {
-            std::wstring selectedId = ScreenshotEditorSelectedAnnotationId(editorState);
-            if (selectedId.empty()) {
-                if (const ScreenshotAnnotationItem* active = document.activeItem()) selectedId = active->id();
-            }
-            const std::wstring textEditId = ScreenshotEditorTextEditingId(editorState);
+        if (showDrafts) {
+            const std::wstring textEditId = content.textEditingId;
 
             if (ScreenshotEditorIsDrawingBrokenLinePath(editorState) && !brokenLinePoints.empty()) {
                 std::vector<POINT> previewPts = brokenLinePoints;
@@ -202,8 +198,15 @@ bool ScreenshotRenderAnnotationCompositeSurface(
                 content.textEditingId = textEditId;
             }
 
-            GdiFlush();
+        }
 
+        GdiFlush();
+        if (includeSelectionOverlay) {
+            std::wstring selectedId = ScreenshotEditorSelectedAnnotationId(editorState);
+            if (selectedId.empty()) {
+                if (const ScreenshotAnnotationItem* active = document.activeItem()) selectedId = active->id();
+            }
+            const std::wstring textEditId = ScreenshotEditorTextEditingId(editorState);
             ScreenshotAnnotationSelectionVisualState vis = {};
             vis.screenOrigin = { 0, 0 };
             vis.pointerScreen = pointerCanvas;
@@ -220,21 +223,17 @@ bool ScreenshotRenderAnnotationCompositeSurface(
                 ScreenshotAnnotationRenderSelectionOverlayLocal(
                     surface, width, height, document, projected[i], vis);
             }
-        } else {
-            GdiFlush();
         }
 
         ScreenshotAnnotationRenderContentHighLightsLocal(content);
         GdiFlush();
 
         for (size_t i = 0; i < pixelCount; ++i) {
-            const DWORD px = surface[i];
-            const DWORD orig = cleanBasePixels[i];
-            if ((px & 0x00FFFFFFu) != (orig & 0x00FFFFFFu) && (px >> 24) == 0) {
-                surface[i] = 0xFF000000u | (px & 0x00FFFFFFu);
-            } else if ((px >> 24) == 0 && baseAlpha[i] != 0) {
-                surface[i] = (static_cast<DWORD>(baseAlpha[i]) << 24) | (px & 0x00FFFFFFu);
-            }
+            const DWORD pixel = surface[i];
+            if (pixel >> 24) continue;
+            const DWORD base = cleanBasePixels[i];
+            const DWORD alpha = ((pixel ^ base) & 0x00FFFFFFu) ? 0xFF000000u : (base & 0xFF000000u);
+            surface[i] = pixel | alpha;
         }
 
         (void)renderDpi;

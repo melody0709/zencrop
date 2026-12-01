@@ -10,3 +10,5 @@
 inline constexpr wchar_t kSettingsWindowClassName[] = L"ZenCropSettingsWindowClass";
 
 void ShowSettingsDialog(HWND parent);
+void ShowRecordingSettingsDialog(HWND parent, HWND outline);
+void ShowRecordingFolderDialog(HWND parent, const wchar_t* initialDirectory);

@@ -68,14 +68,14 @@ int main() {
         Expect(out[0].rect.right == 125 && out[0].rect.bottom == 226, "push-hit screen BR");
         Expect(out[0].command == ScreenshotToolbarCommand::ToolArrow, "push-hit command");
         Expect(out[0].enabled == true, "push-hit enabled");
-        Expect(out[0].label && wcscmp(out[0].label, L"Arrow") == 0, "push-hit label");
+        Expect(out[0].label == L"Arrow", "push-hit label");
 
         ScreenshotToolbarPushHitButton(
             out, { 0, 0, 1, 1 }, 0, 0,
             ScreenshotToolbarCommand::Undo, nullptr, false);
         Expect(out.size() == 2, "push-hit size 2");
         Expect(out[1].enabled == false, "push-hit disabled");
-        Expect(out[1].label && wcscmp(out[1].label, L"") == 0, "push-hit null label empty");
+        Expect(out[1].label.empty(), "push-hit null label empty");
     }
 
     if (g_fail) return 1;

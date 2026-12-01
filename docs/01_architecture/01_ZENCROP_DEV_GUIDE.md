@@ -36,11 +36,11 @@ ZenCrop uses a strictly layered C++23 architecture structured into 7 static libr
 - **L5 App**: `ZenCrop` (`src/main.cpp`) - thin Win32 application lifecycle shell linking all subsystem libraries.
 - **L4 UI**: `zencrop_ui` (`src/ocr/ui/`) - Dashboard, history, settings, and progress UI dialogs.
 - **L3 Domain**:
-  - `zencrop_shot` (`src/screenshot/`) - Screenshot session, overlay (`OverlayWindow`), shortcut hints (`ScreenshotShortcutHints`), pinned image workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), extracted `AnnotationEditController`, in-place OCR (`InPlaceOcrOverlay`), annotations, and longshot stitching.
+  - `zencrop_shot` (`src/screenshot/`) - Screenshot and recording sessions, overlay (`OverlayWindow`), shortcut hints (`ScreenshotShortcutHints`), pinned image workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), extracted `AnnotationEditController`, in-place OCR (`InPlaceOcrOverlay`), annotations, and longshot stitching.
   - `zencrop_translate` (`src/translation/`) - Translation coordinator, engine factories, prompt composers, and result windows.
   - `src/selection/` - Selection text acquirers, clipboard transaction handling.
 - **L2 OCR**: `zencrop_ocr` (`src/ocr/`, `src/ocr/engine/`, `src/ocr/layout/`, `src/ocr/batch/`, `src/ocr/document/`, `src/ocr/model_download/`) - OCR engine factory, PaddleOCR adapters, layout analysis, batch document materializers, text geometry (`OcrTextGeometry`), QR detector (`QrCodeDetector`), and smart PII/visual redaction (`AutoRedactDetector`).
-- **L1 Platform**: `zencrop_platform` (`src/window/`, `src/detect/`, `src/net/`) - Window modes (Reparent, Thumbnail, Viewport, AlwaysOnTop), capture privacy & HDR WGC/Tonemap multi-monitor capture (`WindowCapturePrivacy`, `DisplayHdrCaptureBackend`), accessibility/browser DOM detector (`SmartDetector`, `BrowserDomDetector`), WinHTTP/WebSocket client, and mini HTTP server.
+- **L1 Platform**: `zencrop_platform` (`src/window/`, `src/detect/`, `src/net/`) - Window modes (Reparent, Thumbnail, Viewport, AlwaysOnTop), capture privacy and HDR WGC/Tonemap still capture (`WindowCapturePrivacy`, `DisplayHdrCaptureBackend`), single-display SDR recording with Media Foundation, WASAPI and WIC (`ScreenRecording`), accessibility/browser DOM detector (`SmartDetector`, `BrowserDomDetector`), WinHTTP/WebSocket client, and mini HTTP server.
 - **L0 Core & Media**:
   - `zencrop_image` (`src/image/`) - Bitmap codec, WIC encoders/decoders, image scaling.
   - `zencrop_core` (`src/core/`) - Foundational utilities: GDI RAII (`GdiHandles.h`), resource IDs (`ResourceIds.h`), settings (`Settings.h`), decoupled string formatters (`WideFormat*.h`), narrow utilities (`NarrowStringUtils.h`).
@@ -110,6 +110,18 @@ The migrator backs up both metadata sets, merges history, relocates OCR image re
 - **桌面窗口过滤**: 仅仅判断 `GetDesktopWindow()` 是不够的，必须额外通过 `GetClassNameW` 字符串比对过滤掉 `Progman` 和 `WorkerW`（这些是 Shell 桌面组件的真实承载窗口）。
 - **指针更新条件**: `if (hwnd && hwnd != old)` 这种写法会在移出到无效区域 (nullptr) 时不触发更新，应改为 `if (hwnd != old)`，让其自然处理 nullptr。
 - **图标加载**: 不要使用 `IDI_APPLICATION` 或 `LR_LOADFROMFILE`，由于我们要分发单个 EXE，统一使用 `LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCE(1))` 直接从内嵌的 RC 资源加载。
+
+### 屏幕录制
+
+- 截图入口保留功能区设置键 `GifShot`。录制会话接管已提交标注文档、撤销栈和贴图恢复责任，画布向 worker 发布只读快照。编码画面只合成录制内容和鼠标特效，编辑手柄、工具栏和选区提示由桌面窗口显示。
+- 录制工具栏的系统图标在运行时使用 Windows 自带的 Microsoft Segoe MDL2 Assets 字体。安装包不分发该字体文件。 [字体来源和许可](https://learn.microsoft.com/en-us/typography/font-list/segoe-mdl2-assets#licensing-and-redistribution-info)
+- L3 的鼠标特效预览由 UI 定时采样。编码端按自己的单调时钟计算拖尾年龄，并独立消费已经收到的点击。修改计时需验证 UI 采样停顿、低帧率短波纹以及暂停后的旧点击清理。 [录制验证与待验项](../../.plan/feat/screen-recording-integration-plan.md#39-v365-验证与待验)
+- 开录前按当前格式和分辨率预检最终像素尺寸。文件夹与齿轮在 L4 显示对话框，经 L0 `CommitSettingsPatch` 写入截图段。L1 负责输出宽高与时间戳、WASAPI 混音和临时文件封装。临时文件与最终文件位于同一目录，发布移动保留同名目标。首帧前失败可回到同一准备态。取消、退出和已有成片的收尾仍释放会话并恢复贴图。
+- 录制线程批量取得 UI 写下的 QPC 状态转换。一次完整的短暂停也要裁剪，音频需要按每个采样包与避录区间的交点拆分。涉及暂停、避录、边框或写盘的改动，使用阻塞注入和成片解码验证。 [录制实施与审查](../../.plan/feat/screen-recording-integration-plan.md#36-2026-11-30-代码审查)
+- H.265 和 AV1 原生路径以同尺寸、同帧率完成 MP4 写入、封装和解码探测。原生 AV1 失败时，先探测已安装的 FFmpeg，再录制 H.264/AAC 源文件。AV1 导出沿用同目录临时文件，成功发布后删除源文件，取消或失败保留源文件。设置窗以录区边框为锚，用工作区和实际 DPI 检查四向空位。
+- 常规 H.264 与 AV1 回退源各自验证硬编。限峰 VBR 参数在 `SetInputMediaType` 时协商，随后确认实际视频变换为硬件，并写入短片核对体积与解码。早于采集的写入器初始化失败可退回软编。GIF 在 WIC 量化前合并连续相同画面，只对变化区域量化。音频端点变动时，原暂停／避录时间线继续生效。 [录制优化与实测](../../.plan/feat/screen-recording-optimization-plan.md#51-对照验证)
+- 纯 MP4 缩放在 `ScreenRecordingScaler` 验证 D3D11 格式和色彩转换能力后，使用目标尺寸 BT.709 有限色阶 NV12 回读。L1 按 L3 提供的标注和特效状态，从同一份 GPU 裁剪读回所需像素。CPU 路径缩小时做面积滤波，鼠标特效在输出尺寸合成。混音按时间线裁剪后为各音源保留单独的覆盖游标。 [后续优化验证](../../.plan/feat/screen-recording-optimization-plan.md#6-后续优化与验收)
+- `ScreenAnimationWriter` 共用 WIC 缩放、差分矩形和停帧时间。APNG 用 miniz 写 PNG 数据并在封装时回填帧数，WebP 用现有 libwebp 无损编码局部帧，矩形起点向偶数对齐。两者都在临时文件完成封装后发布。动图设置沿用原 `recordingGif*` 键。 [PNG 规范](https://www.w3.org/TR/png/)，[WebP 容器规范](https://developers.google.com/speed/webp/docs/riff_container)
 
 ### Reparent 任务栏图标
 

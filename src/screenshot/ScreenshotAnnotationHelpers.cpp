@@ -1253,6 +1253,21 @@ int MeasureAnnotationTextPrefixWidthLocal(
     return static_cast<int>(MeasureSingleLineTextLocal(memDc.get(), prefixText, fallbackHeight).cx);
 }
 
+static HBITMAP CreateTopDownArgbDib(HDC dc, SIZE size, DWORD*& pixels) {
+    BITMAPINFO bmi = {};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = size.cx;
+    bmi.bmiHeader.biHeight = -size.cy;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    void* bits = nullptr;
+    const auto bitmap = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &bits, nullptr, 0);
+    pixels = static_cast<DWORD*>(bits);
+    return bitmap;
+}
+
 bool ScreenshotWithTopDownArgbDibSurface(
     int width,
     int height,
@@ -1262,20 +1277,11 @@ bool ScreenshotWithTopDownArgbDibSurface(
     if (!screenDc) return false;
     zencrop::ScopedDC memDc(CreateCompatibleDC(screenDc.get()));
     if (!memDc) return false;
-
-    BITMAPINFO bmi = {};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = width;
-    bmi.bmiHeader.biHeight = -height;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    zencrop::ScopedHBITMAP dib(CreateDIBSection(screenDc.get(), &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
+    DWORD* bits = nullptr;
+    zencrop::ScopedHBITMAP dib(CreateTopDownArgbDib(screenDc.get(), {width, height}, bits));
     if (!dib || !bits) return false;
     zencrop::ScopedSelectObject oldBmp(memDc.get(), dib.get());
-    return fn(memDc.get(), static_cast<DWORD*>(bits));
+    return oldBmp.valid() && fn(memDc.get(), bits);
 }
 
 bool ScreenshotPresentTopDownArgbLayeredWindow(
@@ -1290,25 +1296,56 @@ bool ScreenshotPresentTopDownArgbLayeredWindow(
     zencrop::ScopedDC memDc(CreateCompatibleDC(screenDc.get()));
     if (!memDc) return false;
 
-    BITMAPINFO bmi = {};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = szWnd.cx;
-    bmi.bmiHeader.biHeight = -szWnd.cy;
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
-    void* bits = nullptr;
-    zencrop::ScopedHBITMAP dib(CreateDIBSection(screenDc.get(), &bmi, DIB_RGB_COLORS, &bits, nullptr, 0));
+    DWORD* bits = nullptr;
+    zencrop::ScopedHBITMAP dib(CreateTopDownArgbDib(screenDc.get(), szWnd, bits));
     if (!dib || !bits) return false;
     zencrop::ScopedSelectObject oldBmp(memDc.get(), dib.get());
     std::memset(bits, 0, static_cast<size_t>(szWnd.cx) * static_cast<size_t>(szWnd.cy) * sizeof(DWORD));
 
-    if (!fn(memDc.get(), static_cast<DWORD*>(bits))) return false;
+    if (!oldBmp.valid() || !fn(memDc.get(), bits)) return false;
 
     SetWindowPos(hwnd, HWND_TOPMOST, ptDst.x, ptDst.y, szWnd.cx, szWnd.cy, SWP_NOACTIVATE);
     POINT ptSrc = { 0, 0 };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, opacityAlpha, AC_SRC_ALPHA };
     return UpdateLayeredWindow(
         hwnd, screenDc.get(), &ptDst, &szWnd, memDc.get(), &ptSrc, 0, &blend, ULW_ALPHA) != FALSE;
+}
+
+struct ScreenshotLayeredPreviewSurface::Backing {
+    explicit Backing(SIZE size)
+        : capacity(size), dib(dc ? CreateTopDownArgbDib(dc.get(), size, pixels) : nullptr),
+          selected(dc.get(), dib.get()) {}
+
+    SIZE capacity;
+    zencrop::ScopedDC dc{CreateCompatibleDC(nullptr)};
+    DWORD* pixels = nullptr;
+    zencrop::ScopedHBITMAP dib;
+    zencrop::ScopedSelectObject selected;
+};
+
+ScreenshotLayeredPreviewSurface::ScreenshotLayeredPreviewSurface() = default;
+ScreenshotLayeredPreviewSurface::~ScreenshotLayeredPreviewSurface() = default;
+
+void ScreenshotLayeredPreviewSurface::Reset() {
+    backing_.reset();
+}
+
+bool ScreenshotLayeredPreviewSurface::Present(HWND window, POINT origin, SIZE size, std::span<const DWORD> pixels) {
+    if (!window || size.cx <= 0 || size.cy <= 0 ||
+        pixels.size() != static_cast<size_t>(size.cx) * size.cy) return false;
+    if (!backing_ || size.cx > backing_->capacity.cx || size.cy > backing_->capacity.cy) {
+        const auto grow = [](LONG needed) { return (needed + 63) / 64 * 64; };
+        const auto old = backing_ ? backing_->capacity : SIZE{};
+        auto next = std::make_unique<Backing>(SIZE{
+            (std::max)(old.cx, grow(size.cx)), (std::max)(old.cy, grow(size.cy))});
+        if (!next->pixels || !next->selected.valid()) return false;
+        backing_ = std::move(next);
+    }
+    for (LONG y = 0; y < size.cy; ++y) {
+        std::copy_n(pixels.data() + static_cast<size_t>(y) * size.cx, size.cx,
+            backing_->pixels + static_cast<size_t>(y) * backing_->capacity.cx);
+    }
+    POINT source{};
+    BLENDFUNCTION blend{AC_SRC_OVER, 0, 255, AC_SRC_ALPHA};
+    return UpdateLayeredWindow(window, nullptr, &origin, &size, backing_->dc.get(), &source, 0, &blend, ULW_ALPHA) != FALSE;
 }

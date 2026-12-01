@@ -36,7 +36,7 @@ ZenCrop is implemented as a native Windows C++23 application structured into 7 s
    - Smoke Targets: `smoke_zencrop_core`, `smoke_zencrop_image`.
 
 2. **L1: Platform Layer (`zencrop_platform`)**
-   - `src/window/`: Window modes (`ReparentWindow`, `ThumbnailWindow`, `ViewportWindow`, `AlwaysOnTop`), window capture privacy (`WindowCapturePrivacy`), and cross-monitor Active HDR WGC + Tonemap capture (`DisplayHdrCaptureBackend`).
+   - `src/window/`: Window modes (`ReparentWindow`, `ThumbnailWindow`, `ViewportWindow`, `AlwaysOnTop`), window capture privacy (`WindowCapturePrivacy`), cross-monitor Active HDR WGC + Tonemap still capture (`DisplayHdrCaptureBackend`), and single-display SDR recording (`ScreenRecording`, `ScreenRecordingAudio`, `ScreenAnimationWriter`).
    - `src/detect/`: MSAA/UIA high-performance UI element boundary search (`SmartDetector`, `SmartDetectorThread`) and WebSocket/Native companion client (`BrowserDomDetector`).
    - `src/net/`: WinHTTP HTTP client (`Network`), local loopback WebSocket server (`BrowserCompanionWebSocket`), local mini HTTP server (`MiniHttpServer`), and local VLM lifecycle management (`LlamaServerManager`).
    - Smoke Target: `smoke_zencrop_platform`.
@@ -46,7 +46,7 @@ ZenCrop is implemented as a native Windows C++23 application structured into 7 s
    - Smoke Target: `smoke_zencrop_ocr`.
 
 4. **L3: Feature Domain Layer**
-   - **`zencrop_shot` (`src/screenshot/`)**: Interactive screenshot overlay (`OverlayWindow`), 4-corner auto-yielding shortcut hint panel (`ScreenshotShortcutHints`), annotation documents & extracted `AnnotationEditController`, zoom magnifier, pin-to-screen workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), in-place OCR text selection (`InPlaceOcrOverlay`), and long-shot scrolling stitcher (`longshot/`).
+   - **`zencrop_shot` (`src/screenshot/`)**: Interactive screenshot overlay (`OverlayWindow`), 4-corner auto-yielding shortcut hint panel (`ScreenshotShortcutHints`), annotation documents & extracted `AnnotationEditController`, zoom magnifier, pin-to-screen workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), in-place OCR text selection (`InPlaceOcrOverlay`), long-shot stitching (`longshot/`), and screen recording (`ScreenshotSession.Recording.cpp`, `RecordingCanvas`).
    - **`zencrop_translate` (`src/translation/`)**: Multi-engine translation coordinator, prompt composer, and result popups.
    - `src/selection/`: Text acquisition transactions and selection helpers.
    - Smoke Targets: `smoke_zencrop_shot`, `smoke_zencrop_translate`.
@@ -120,6 +120,14 @@ When a region is selected in OCR mode:
 ```
 
 Quick OCR sessions share `TranslationResultWindow` for presentation. The app routes asynchronous OCR and translation results to the active session and generation. See the [quick OCR result window](../04_ocr_ui/01_OCR_RESULT_WINDOW.md).
+
+### 2.4 Screen recording
+
+The screenshot overlay hands the selected rectangle, annotations and undo history to the L3 recording session. L3 owns the outline, toolbar and canvas, and passes immutable annotation snapshots to the L1 worker through its composite callback. L5 routes the folder and parameter dialogs to L4, which persists the changed fields through L0.
+
+The worker crops WGC frames to the selection and composites annotations and mouse effects. Producer-side timestamps preserve pause and exclusion boundaries when the worker is busy. WASAPI packets are split at those boundaries before mixing into AAC. Unavailable audio endpoints are reopened against the Windows defaults while video continues. MP4 writers support H.264, H.265 and AV1. H.264 uses a verified hardware encoder where available. GIF, APNG, and WebP share scaling, duplicate frame coalescing, and change detection. The optional FFmpeg AV1 export uses a finalized H.264 source and preserves it on failure or cancellation. A startup failure before the first frame returns to the same recording session. L5 receives completion before normal app shutdown. [Review and validation status](../../.plan/feat/screen-recording-integration-plan.md#36-2026-11-30-代码审查)
+
+When an MP4 downscale needs only the desktop, a supported D3D11 video processor filters the crop and returns output-size NV12. The CPU path handles unsupported conversions, processor failures and frames that need compositing. It draws annotations before area downscaling and blends mouse effects at output size. The worker ages the recorded trail using a monotonic clock, so a delayed preview tick cannot freeze an old trail in the recording. [Performance and fallback validation](../../.plan/feat/screen-recording-optimization-plan.md#6-后续优化与验收)
 
 ---
 

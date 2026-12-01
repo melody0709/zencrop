@@ -5,10 +5,12 @@
 #include "screenshot/ScreenshotToolbarText.h"
 #include "screenshot/editor/ScreenshotCommandKind.h"
 #include "screenshot/editor/ScreenshotCommandPayloadMap.h"
+#include "window/WindowCapturePrivacy.h"
 
 #include <algorithm>
 #include <cstring>
 #include <mutex>
+#include <shellscalingapi.h>
 #include <windowsx.h>
 
 namespace {
@@ -53,17 +55,19 @@ PinnedAnnotationToolbarWindow::PinnedAnnotationToolbarWindow(
     ScreenshotEditorState& editorState,
     const AnnotationDocument& document,
     const AnnotationEditSession& editSession,
-    Callbacks callbacks)
+    Callbacks callbacks, const RecordingToolbarControls* recording)
     : m_ownerHwnd(ownerPinHwnd),
       m_editorState(editorState),
       m_document(document),
       m_editSession(editSession),
-      m_callbacks(std::move(callbacks)) {
+      m_callbacks(std::move(callbacks)),
+      m_recording(recording) {
     RegisterWindowClass();
-    if (!m_ownerHwnd || !IsWindow(m_ownerHwnd)) return;
+    if (!m_recording && (!m_ownerHwnd || !IsWindow(m_ownerHwnd))) return;
 
     m_window = CreateWindowExW(
-        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+        WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_NOACTIVATE |
+            (m_recording ? WS_EX_APPWINDOW : WS_EX_TOOLWINDOW),
         kPinnedAnnotationToolbarClass,
         L"",
         WS_POPUP,
@@ -72,6 +76,9 @@ PinnedAnnotationToolbarWindow::PinnedAnnotationToolbarWindow(
         nullptr,
         GetModuleHandleW(nullptr),
         this);
+    if (m_recording && m_window && !RequireWindowCaptureExclusion(m_window)) {
+        DestroyWindow(m_window);
+    }
 }
 
 PinnedAnnotationToolbarWindow::~PinnedAnnotationToolbarWindow() {
@@ -81,11 +88,15 @@ PinnedAnnotationToolbarWindow::~PinnedAnnotationToolbarWindow() {
     m_window = nullptr;
 }
 
-void PinnedAnnotationToolbarWindow::Show() {
-    if (!IsValid()) return;
+bool PinnedAnnotationToolbarWindow::Show() {
+    if (!IsValid()) return false;
     m_visible = true;
-    RepositionAroundOwner();
+    if (!RepositionAroundOwner() && m_recording) {
+        m_visible = false;
+        return false;
+    }
     ShowWindow(m_window, SW_SHOWNOACTIVATE);
+    return true;
 }
 
 void PinnedAnnotationToolbarWindow::Hide() {
@@ -103,12 +114,13 @@ void PinnedAnnotationToolbarWindow::Refresh() {
     RepositionAroundOwner();
 }
 
-void PinnedAnnotationToolbarWindow::RepositionAroundOwner() {
-    if (!m_visible || !IsValid() || !m_ownerHwnd || !IsWindow(m_ownerHwnd)) return;
+bool PinnedAnnotationToolbarWindow::RepositionAroundOwner() {
+    if (!m_visible || !IsValid()) return false;
 
     RECT ownerRc = {};
-    GetWindowRect(m_ownerHwnd, &ownerRc);
-    HMONITOR monitor = MonitorFromWindow(m_ownerHwnd, MONITOR_DEFAULTTONEAREST);
+    if (m_recording) ownerRc = m_recording->selection;
+    else if (!GetWindowRect(m_ownerHwnd, &ownerRc)) return false;
+    HMONITOR monitor = MonitorFromRect(&ownerRc, MONITOR_DEFAULTTONEAREST);
     MONITORINFO mi = {};
     mi.cbSize = sizeof(mi);
     RECT workRc = { 0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN) };
@@ -116,7 +128,11 @@ void PinnedAnnotationToolbarWindow::RepositionAroundOwner() {
         workRc = mi.rcWork;
     }
 
-    const UINT dpi = (std::max)(96u, GetDpiForWindow(m_ownerHwnd));
+    UINT dpi = (std::max)(96u, GetDpiForWindow(m_ownerHwnd));
+    if (m_recording && monitor) {
+        UINT dpiY = dpi;
+        GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi, &dpiY);
+    }
     const auto scale = [dpi](int v) { return MulDiv(v, static_cast<int>(dpi), 96); };
     const int workW = (std::max)(1, static_cast<int>(workRc.right - workRc.left));
     const int workH = (std::max)(1, static_cast<int>(workRc.bottom - workRc.top));
@@ -130,7 +146,8 @@ void PinnedAnnotationToolbarWindow::RepositionAroundOwner() {
 
     const bool hasDrawingTool = ScreenshotIsDrawingToolCommand(ScreenshotEditorActiveTool(m_editorState));
     const int gap = scale(6);
-    const int stackH = hasDrawingTool ? scale(48 + 6 + 48) : scale(48);
+    const int stackH = m_recording ? scale(48) * 3 + scale(6) * 2 :
+        (hasDrawingTool ? scale(48 + 6 + 48) : scale(48));
     int barTopScreen = static_cast<int>(ownerRc.bottom) + gap;
     if (barTopScreen + stackH > workRc.bottom &&
         static_cast<int>(ownerRc.top) - gap - stackH >= workRc.top) {
@@ -149,14 +166,14 @@ void PinnedAnnotationToolbarWindow::RepositionAroundOwner() {
 
     m_windowScreenRect = { surfLeft, surfTop, surfLeft + surfW, surfTop + surfH };
 
-    ScreenshotPresentTopDownArgbLayeredWindow(
+    return ScreenshotPresentTopDownArgbLayeredWindow(
         m_window,
         POINT{ surfLeft, surfTop },
         SIZE{ surfW, surfH },
         255,
         [&](HDC memDc, DWORD* bits) {
             PinnedToolbarSurfaceOutput renderOut;
-            ScreenshotRenderPinnedToolbarSurface(
+            if (!ScreenshotRenderPinnedToolbarSurface(
                 bits,
                 surfW,
                 surfH,
@@ -170,9 +187,11 @@ void PinnedAnnotationToolbarWindow::RepositionAroundOwner() {
                 m_document,
                 m_editSession,
                 m_svCache,
-                renderOut);
+                renderOut,
+                m_recording)) return false;
             m_buttons = std::move(renderOut.buttons);
             m_panelRectsScreen = std::move(renderOut.panelRectsScreen);
+            if (m_keyboardButton >= m_buttons.size()) m_keyboardButton = 0;
             PremultiplySurfacePixelsLocal(bits, static_cast<size_t>(surfW) * static_cast<size_t>(surfH));
             return true;
         });
@@ -201,7 +220,7 @@ bool PinnedAnnotationToolbarWindow::IsPointInVisiblePanels(POINT ptScreen) const
 void PinnedAnnotationToolbarWindow::HandleHoverMove(POINT ptScreen) {
     ScreenshotToolbarButton hit = {};
     const bool hasHit = HitTestButtonScreen(ptScreen, hit);
-    const wchar_t* label = hasHit ? ScreenshotToolbarTooltipTextLocal(hit.command, hit.label) : L"";
+    const wchar_t* label = hasHit ? ScreenshotToolbarTooltipTextLocal(hit.command, hit.label.c_str()) : L"";
     const ScreenshotToolbarCommand newCmd = hasHit ? hit.command : ScreenshotToolbarCommand::Confirm;
     const RECT prevRc = {
         ScreenshotEditorHoveredToolbarRectLeft(m_editorState),
@@ -246,6 +265,48 @@ LRESULT PinnedAnnotationToolbarWindow::MessageHandler(
     case WM_MOUSEACTIVATE:
         return MA_NOACTIVATE;
 
+    case WM_CLOSE:
+        if (m_callbacks.onClose) {
+            m_callbacks.onClose();
+            return 0;
+        }
+        break;
+
+    case WM_KEYDOWN:
+        if (!m_recording) break;
+        if (wParam == VK_ESCAPE) {
+            if (!ScreenshotEditorIsOpenToolGroup(m_editorState, ScreenshotToolbarCommand::Confirm) ||
+                !ScreenshotEditorIsOpenTertiary(m_editorState, ScreenshotToolbarCommand::Confirm)) {
+                ScreenshotEditorCloseAllToolbarPanels(m_editorState);
+                Refresh();
+            } else if (m_callbacks.onClose) {
+                m_callbacks.onClose();
+            }
+            return 0;
+        }
+        if (!m_buttons.empty() && (wParam == VK_TAB || wParam == VK_RIGHT || wParam == VK_LEFT)) {
+            const size_t count = m_buttons.size();
+            const size_t step = wParam == VK_LEFT || (wParam == VK_TAB && GetKeyState(VK_SHIFT) < 0) ? count - 1 : 1;
+            for (size_t i = 0; i < count; ++i) {
+                m_keyboardButton = (m_keyboardButton + step) % count;
+                const auto& item = m_buttons[m_keyboardButton];
+                if (!item.enabled || item.command == ScreenshotToolbarCommand::ConfigConsume) continue;
+                HandleHoverMove({(item.rect.left + item.rect.right) / 2, (item.rect.top + item.rect.bottom) / 2});
+                break;
+            }
+            return 0;
+        }
+        if ((wParam == VK_RETURN || wParam == VK_SPACE) && m_keyboardButton < m_buttons.size()) {
+            const auto selected = m_buttons[m_keyboardButton];
+            if (selected.enabled && selected.command != ScreenshotToolbarCommand::ConfigConsume && m_callbacks.onCommand) {
+                m_callbacks.onCommand(selected.command, {(selected.rect.left + selected.rect.right) / 2,
+                    (selected.rect.top + selected.rect.bottom) / 2});
+                if (IsWindow(hwnd)) Refresh();
+            }
+            return 0;
+        }
+        break;
+
     case WM_NCHITTEST: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         return IsPointInVisiblePanels(pt) ? HTCLIENT : HTTRANSPARENT;
@@ -289,7 +350,7 @@ LRESULT PinnedAnnotationToolbarWindow::MessageHandler(
         if (m_callbacks.onCommand) {
             m_callbacks.onCommand(hit.command, ptScreen);
         }
-        Refresh();
+        if (IsWindow(hwnd)) Refresh();
         return 0;
     }
 

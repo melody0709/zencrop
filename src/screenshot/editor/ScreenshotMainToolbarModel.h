@@ -24,6 +24,9 @@ struct ScreenshotToolbarModelOption {
     ScreenshotToolbarCommand command = ScreenshotToolbarCommand::Confirm;
     const wchar_t* title = L"";
     unsigned int icon = 0;
+    bool enabled = true;
+    bool checked = false;
+    unsigned long swatch = 0;
 };
 
 struct ScreenshotToolbarModelItem {
@@ -35,6 +38,9 @@ struct ScreenshotToolbarModelItem {
     bool enabled = true;
     bool actionButton = false;
     std::vector<ScreenshotToolbarModelOption> options;
+    int textWidth = 0;
+    bool checked = false;
+    unsigned long iconTint = 0;
 };
 
 // Resolve sticky group current from pure tool-group memory.
@@ -244,7 +250,7 @@ inline int ScreenshotMainToolbarModelTotalWidth(
 {
     int total = 0;
     for (const auto& item : items) {
-        total += ScreenshotMainToolbarItemWidth(
+        total += item.textWidth + ScreenshotMainToolbarItemWidth(
             ScreenshotToolbarModelSlotKind(item.kind),
             item.actionButton,
             normalButton,

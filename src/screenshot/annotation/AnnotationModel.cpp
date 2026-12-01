@@ -1,5 +1,14 @@
 #include "screenshot/annotation/AnnotationModel.h"
 
+ScreenshotAnnotationModel ScreenshotAnnotationModel::clone() const {
+    ScreenshotAnnotationModel copy;
+    copy.m_items.reserve(m_items.size());
+    for (const auto& item : m_items) copy.m_items.push_back(std::make_unique<ScreenshotAnnotationItem>(*item));
+    copy.m_activeId = m_activeId;
+    copy.m_hasActive = m_hasActive;
+    return copy;
+}
+
 void ScreenshotAnnotationModel::add(std::unique_ptr<ScreenshotAnnotationItem> item) {
     m_items.push_back(std::move(item));
 }

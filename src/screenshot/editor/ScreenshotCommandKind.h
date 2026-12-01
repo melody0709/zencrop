@@ -255,3 +255,23 @@ inline bool ScreenshotCommandIsColorPickerDrag(ScreenshotToolbarCommand command)
         command == ScreenshotToolbarCommand::ConfigColorPickerHue ||
         command == ScreenshotToolbarCommand::ConfigColorPickerAlpha;
 }
+
+inline constexpr bool ScreenshotToolbarOpensConfigDropdown(ScreenshotToolbarCommand command) {
+    return command == ScreenshotToolbarCommand::ConfigLineStyle ||
+           command == ScreenshotToolbarCommand::ConfigArrowShape ||
+           command == ScreenshotToolbarCommand::ConfigBrokenLineMode ||
+           command == ScreenshotToolbarCommand::ConfigBrokenLineStartArrowType ||
+           command == ScreenshotToolbarCommand::ConfigBrokenLineEndArrowType ||
+           command == ScreenshotToolbarCommand::ConfigMarkerBlendMode ||
+           command == ScreenshotToolbarCommand::ConfigMagnifierLinkType ||
+           command == ScreenshotToolbarCommand::ConfigMagnifierMagnification ||
+           command == ScreenshotToolbarCommand::ConfigTextFontFamilyCombo ||
+           command == ScreenshotToolbarCommand::ConfigTextFontSizeCombo ||
+           command == ScreenshotToolbarCommand::ConfigWatermarkPositionCombo ||
+           command == ScreenshotToolbarCommand::ConfigWatermarkStyle ||
+           command == ScreenshotToolbarCommand::ConfigWatermarkFontFamilyCombo ||
+           command == ScreenshotToolbarCommand::ConfigMosaicMode ||
+           command == ScreenshotToolbarCommand::ConfigSerialType ||
+           command == ScreenshotToolbarCommand::ConfigPenWidth ||
+           command == ScreenshotToolbarCommand::ConfigRoundedRadius;
+}

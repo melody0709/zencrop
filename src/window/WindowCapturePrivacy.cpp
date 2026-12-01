@@ -11,3 +11,9 @@ bool SetWindowExcludeFromCapture(HWND hwnd, bool exclude) {
     return SetWindowDisplayAffinity(
         hwnd, exclude ? kWdaExcludeFromCaptureValue : WDA_NONE) != FALSE;
 }
+
+bool RequireWindowCaptureExclusion(HWND hwnd) {
+    DWORD affinity = 0;
+    return SetWindowExcludeFromCapture(hwnd, true) &&
+        GetWindowDisplayAffinity(hwnd, &affinity) && affinity == kWdaExcludeFromCaptureValue;
+}

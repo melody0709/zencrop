@@ -205,7 +205,7 @@ bool ScreenshotSession::ExportDirectCaptureRect(
 
 bool ScreenshotSession::CaptureFocusedWindowDirect() {
     CleanupInvalid();
-    if (m_longShot || (m_overlay && m_overlay->IsValid())) {
+    if (m_recording || m_longShot || (m_overlay && m_overlay->IsValid())) {
         return false;
     }
     CancelDelayedCapture();
@@ -219,7 +219,7 @@ bool ScreenshotSession::CaptureFocusedWindowDirect() {
 
 bool ScreenshotSession::CaptureFullscreenDirect() {
     CleanupInvalid();
-    if (m_longShot || (m_overlay && m_overlay->IsValid())) {
+    if (m_recording || m_longShot || (m_overlay && m_overlay->IsValid())) {
         return false;
     }
     CancelDelayedCapture();
@@ -240,7 +240,7 @@ bool ScreenshotSession::CaptureFullscreenDirect() {
 
 void ScreenshotSession::StartDelayed(int delayMsOverride) {
     CleanupInvalid();
-    if (m_longShot || (m_overlay && m_overlay->IsValid())) {
+    if (m_recording || m_longShot || (m_overlay && m_overlay->IsValid())) {
         return;
     }
     if (g_delayCountdownHwnd && IsWindow(g_delayCountdownHwnd)) {
@@ -302,8 +302,7 @@ void ScreenshotSession::StartDelayed(int delayMsOverride) {
 
 void ScreenshotSession::StartInteractive() {
     CleanupInvalid();
-    // Refuse a new screenshot while a LongShot session is active.
-    if (m_longShot) return;
+    if (m_recording || m_longShot) return;
     if (m_overlay && m_overlay->IsValid()) {
         return;
     }
@@ -320,7 +319,7 @@ void ScreenshotSession::StartInteractive() {
             m_overlay->SetLastSelectionRect(m_lastSelectionRect);
         }
         m_overlay->SetClosedCallback([this]() {
-            RestoreHiddenPinsAfterCapture();
+            if (!m_recording) RestoreHiddenPinsAfterCapture();
         });
         m_overlay->SetInPlaceOcrCallbacks(
             [this](HWND overlayHwnd, RECT sourceRect, HBITMAP hBitmap, uint64_t requestId) {
@@ -360,6 +359,7 @@ void ScreenshotSession::StartInteractive() {
 }
 
 bool ScreenshotSession::StartLongShot(RECT captureRect) {
+    if (m_recording) return false;
     if (m_longShot && (m_longShot->IsFinished() || !m_longShot->IsValid())) {
         m_longShot->CloseAndWait();
         m_longShot.reset();
@@ -380,7 +380,6 @@ bool ScreenshotSession::StartLongShot(RECT captureRect) {
 void ScreenshotSession::CleanupInvalid() {
     if (m_overlay && !m_overlay->IsValid()) {
         m_overlay.reset();
-        RestoreHiddenPinsAfterCapture();
     }
 
     if (m_longShot && (m_longShot->IsFinished() || !m_longShot->IsValid())) {
@@ -403,7 +402,7 @@ void ScreenshotSession::CleanupInvalid() {
         m_pins.end());
 
     if (m_translation) m_translation->CleanupInvalid();
-    if (!m_overlay || !m_overlay->IsValid()) {
+    if (!m_recording && (!m_overlay || !m_overlay->IsValid())) {
         RestoreHiddenPinsAfterCapture();
     }
 }
@@ -516,6 +515,8 @@ static UINT GetMonitorDpiAtPoint(POINT pt) {
 }
 
 void ScreenshotSession::Shutdown() {
+    RequestStopRecording();
+    m_recording.reset();
     if (m_pinFileState) {
         {
             std::lock_guard<std::mutex> lock(m_pinFileState->mtx);

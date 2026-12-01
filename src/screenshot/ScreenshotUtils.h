@@ -16,6 +16,7 @@ BitmapSize GetBitmapSize(HBITMAP hBitmap);
 bool BitmapHasTransparentPixels(HBITMAP hBitmap);
 HBITMAP DuplicateBitmap(HBITMAP hBitmap);
 HBITMAP CaptureScreenRect(const RECT& rect, bool includeCursor);
+bool CopyUnlayeredDesktop(HDC target, const RECT& rect);
 
 // Stage3 3-A-3: wrappers over core/ClipboardUtils (ocr_ui must include core, not this).
 bool CopyBitmapToClipboard(HWND owner, HBITMAP hBitmap, bool alphaPremultiplied = false);

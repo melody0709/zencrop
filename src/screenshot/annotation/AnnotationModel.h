@@ -12,6 +12,7 @@ public:
     // Count
     int count() const { return static_cast<int>(m_items.size()); }
     bool empty() const { return m_items.empty(); }
+    ScreenshotAnnotationModel clone() const;
 
     // CRUD
     void add(std::unique_ptr<ScreenshotAnnotationItem> item);

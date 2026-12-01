@@ -1,4 +1,7 @@
 #include "Utils.h"
+#include <limits>
+#include <optional>
+#include <shellscalingapi.h>
 #include <string>
 
 RECT GetVirtualScreenRect() {
@@ -182,4 +185,81 @@ void PositionWindowNearAnchor(HWND hwnd, HWND anchorWnd) {
 
     SetWindowPos(hwnd, nullptr, pos.x, pos.y, 0, 0,
                  SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+}
+
+namespace {
+
+constexpr std::optional<POINT> OutsideAnchor(RECT anchor, RECT work, SIZE window, int gap) {
+    if (window.cx > work.right - work.left || window.cy > work.bottom - work.top) return std::nullopt;
+    const LONG right = work.right - window.cx, bottom = work.bottom - window.cy;
+    const LONG x = std::clamp(anchor.left, work.left, right);
+    const LONG y = std::clamp(anchor.top, work.top, bottom);
+    if (anchor.right + gap <= right) return POINT{(std::max)(anchor.right + gap, work.left), y};
+    if (anchor.left - gap - window.cx >= work.left) return POINT{(std::min)(anchor.left - gap - window.cx, right), y};
+    if (anchor.bottom + gap <= bottom) return POINT{x, (std::max)(anchor.bottom + gap, work.top)};
+    if (anchor.top - gap - window.cy >= work.top) return POINT{x, (std::min)(anchor.top - gap - window.cy, bottom)};
+    return std::nullopt;
+}
+
+SIZE SizeOnMonitor(SIZE current, UINT currentDpi, HMONITOR monitor) {
+    DEVICE_SCALE_FACTOR scale{};
+    if (FAILED(GetScaleFactorForMonitor(monitor, &scale))) return current;
+    const UINT dpi = MulDiv(96, scale, 100);
+    return {MulDiv(current.cx, dpi, currentDpi), MulDiv(current.cy, dpi, currentDpi)};
+}
+
+static_assert(OutsideAnchor({20, 20, 80, 80}, {0, 0, 240, 240}, {100, 100}, 10)->x == 90);
+static_assert(OutsideAnchor({140, 20, 220, 80}, {0, 0, 240, 240}, {100, 100}, 10)->x == 30);
+static_assert(OutsideAnchor({20, 20, 220, 80}, {0, 0, 240, 240}, {100, 100}, 10)->y == 90);
+static_assert(OutsideAnchor({20, 160, 220, 220}, {0, 0, 240, 240}, {100, 100}, 10)->y == 50);
+static_assert(OutsideAnchor({0, 0, 240, 240}, {-240, -40, 0, 200}, {100, 100}, 10)->x == -110);
+
+} // namespace
+
+void PositionWindowOutsideAnchor(HWND hwnd, HWND anchorWnd) {
+    RECT anchor{}, dialog{};
+    if (!GetWindowRect(anchorWnd, &anchor) || !GetWindowRect(hwnd, &dialog)) return;
+    const auto home = MonitorFromRect(&anchor, MONITOR_DEFAULTTONEAREST);
+    const int gap = MulDiv(10, (std::max)(96u, GetDpiForWindow(anchorWnd)), 96);
+    struct Placement {
+        HMONITOR home;
+        RECT anchor;
+        SIZE size;
+        UINT dpi;
+        int gap;
+        std::optional<POINT> best;
+        int64_t distance = (std::numeric_limits<int64_t>::max)();
+    } placement{home, anchor, {dialog.right - dialog.left, dialog.bottom - dialog.top},
+        (std::max)(96u, GetDpiForWindow(hwnd)), gap};
+    MONITORINFO info{sizeof(info)};
+    if (GetMonitorInfoW(home, &info)) {
+        const auto size = SizeOnMonitor(placement.size, placement.dpi, home);
+        placement.best = OutsideAnchor(anchor, info.rcWork, size, gap);
+        if (!placement.best) placement.best = OutsideAnchor(anchor, info.rcWork, size, 0);
+    }
+    if (!placement.best) {
+        EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR monitor, HDC, LPRECT, LPARAM arg) -> BOOL {
+            auto& p = *reinterpret_cast<Placement*>(arg);
+            MONITORINFO info{sizeof(info)};
+            if (monitor == p.home || !GetMonitorInfoW(monitor, &info)) return TRUE;
+            const auto size = SizeOnMonitor(p.size, p.dpi, monitor);
+            auto pos = OutsideAnchor(p.anchor, info.rcWork, size, p.gap);
+            if (!pos) pos = OutsideAnchor(p.anchor, info.rcWork, size, 0);
+            if (!pos) return TRUE;
+            const int64_t dx = 2LL * pos->x + size.cx - p.anchor.left - p.anchor.right;
+            const int64_t dy = 2LL * pos->y + size.cy - p.anchor.top - p.anchor.bottom;
+            const auto distance = dx * dx + dy * dy;
+            if (distance < p.distance) {
+                p.best = pos;
+                p.distance = distance;
+            }
+            return TRUE;
+        }, reinterpret_cast<LPARAM>(&placement));
+    }
+    if (placement.best) {
+        SetWindowPos(hwnd, nullptr, placement.best->x, placement.best->y, 0, 0,
+            SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+    } else {
+        PositionWindowNearAnchor(hwnd, anchorWnd);
+    }
 }

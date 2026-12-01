@@ -1,10 +1,16 @@
 #include "screenshot/ScreenshotTypes.h"
 #include "screenshot/ScreenshotKeyboardShortcuts.h"
+#include "screenshot/editor/ScreenshotCommandKind.h"
 #include "ocr/ui/OcrCopyToastWindow.h"
 #include "screenshot/annotation/AnnotationTypes.h"
 
 #include <iostream>
 #include <set>
+
+static_assert(ScreenshotToolbarOpensConfigDropdown(ScreenshotToolbarCommand::ConfigLineStyle));
+static_assert(ScreenshotToolbarOpensConfigDropdown(ScreenshotToolbarCommand::ConfigArrowShape));
+static_assert(ScreenshotToolbarOpensConfigDropdown(ScreenshotToolbarCommand::ConfigTextFontSizeCombo));
+static_assert(!ScreenshotToolbarOpensConfigDropdown(ScreenshotToolbarCommand::ConfigLineStyleDash));
 
 static int g_fail = 0;
 static void Expect(bool c, const char* n) {

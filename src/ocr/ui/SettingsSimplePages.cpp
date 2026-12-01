@@ -13,11 +13,16 @@
 #include "Strings.h"
 #include "core/AppMessages.h"
 #include "core/ResourceIds.h"
+#include "core/Utils.h"
+#include "window/ScreenRecording.h"
 
 #include <shellapi.h>
+#include <shobjidl.h>
 #include <commctrl.h>
 #include <algorithm>
+#include <initializer_list>
 #include <string>
+#include <wrl/client.h>
 
 namespace settings_ui {
 void UpdateAotControls(HWND hPage) {
@@ -952,3 +957,204 @@ void CollectScreenshotPage(HWND page, SettingsDraft& draft) {
 }
 
 } // namespace settings_ui
+
+namespace {
+
+struct RecordingSettingsDialogState {
+    HWND outline;
+    RECT lastOutline{};
+    RECT lastDialog{};
+    SettingsDraft draft;
+};
+
+constexpr UINT_PTR kRecordingPlacementTimer = 1;
+
+void FollowRecordingOutline(HWND dialog, RecordingSettingsDialogState& state) {
+    RECT anchor{}, window{};
+    if (!GetWindowRect(state.outline, &anchor) || !GetWindowRect(dialog, &window)) return;
+    if (EqualRect(&anchor, &state.lastOutline) && EqualRect(&window, &state.lastDialog)) return;
+    PositionWindowOutsideAnchor(dialog, state.outline);
+    state.lastOutline = anchor;
+    GetWindowRect(dialog, &state.lastDialog);
+}
+
+int ReadRecordingChoice(HWND dialog, int id, int fallback) {
+    const auto index = SendDlgItemMessageW(dialog, id, CB_GETCURSEL, 0, 0);
+    if (index == CB_ERR) return fallback;
+    const auto choice = SendDlgItemMessageW(dialog, id, CB_GETITEMDATA, index, 0);
+    return choice == CB_ERR ? fallback : static_cast<int>(choice);
+}
+
+void UpdateRecordingCodecNote(HWND dialog) {
+    using Codec = zencrop::capture::ScreenRecordingCodec;
+    const auto codec = static_cast<Codec>(ReadRecordingChoice(dialog, IDC_RECORDING_CODEC, 0));
+    const bool zh = S::IsChinese();
+    const wchar_t* text = zh ? L"\u53ef\u7528\u65f6\u4f18\u5148\u4f7f\u7528\u786c\u4ef6\u7f16\u7801\u3002"
+                             : L"Uses hardware encoding when available.";
+    if (codec == Codec::Hevc) {
+        text = zh ? L"\u5f00\u5f55\u65f6\u68c0\u67e5 Windows \u7f16\u7801\u5668\u3002" : L"Windows encoder checked at start.";
+    } else if (codec == Codec::Av1) {
+        text = zh ? L"\u65e0\u539f\u751f AV1 \u65f6\uff0c\u7531 FFmpeg \u5728\u505c\u6b62\u540e\u8f6c\u7801\u3002"
+                  : L"Without a native encoder, FFmpeg exports after stop.";
+    }
+    SetDlgItemTextW(dialog, IDC_RECORDING_CODEC_NOTE, text);
+}
+
+void UpdateRecordingQualityLabel(HWND dialog) {
+    const auto value = SendDlgItemMessageW(dialog, IDC_RECORDING_VIDEO_QUALITY, TBM_GETPOS, 0, 0);
+    const auto text = std::to_wstring(value) + L"%";
+    SetDlgItemTextW(dialog, IDC_RECORDING_QUALITY_VALUE, text.c_str());
+}
+
+INT_PTR CALLBACK RecordingSettingsProc(HWND dialog, UINT msg, WPARAM wParam, LPARAM lParam) {
+    auto* state = reinterpret_cast<RecordingSettingsDialogState*>(GetWindowLongPtrW(dialog, DWLP_USER));
+    if (msg == WM_INITDIALOG) {
+        state = reinterpret_cast<RecordingSettingsDialogState*>(lParam);
+        SetWindowLongPtrW(dialog, DWLP_USER, lParam);
+        const auto& settings = state->draft.baseline.screenshot;
+        const auto populate = [&](int id, std::initializer_list<int> values, int current, const wchar_t* suffix) {
+            const auto insert = [&](int value) {
+                const auto text = std::to_wstring(value) + suffix;
+                const auto index = SendDlgItemMessageW(dialog, id, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(text.c_str()));
+                if (index < 0) return;
+                SendDlgItemMessageW(dialog, id, CB_SETITEMDATA, index, value);
+                if (value == current) SendDlgItemMessageW(dialog, id, CB_SETCURSEL, index, 0);
+            };
+            for (int value : values) insert(value);
+            if (std::ranges::find(values, current) == values.end()) insert(current);
+        };
+        populate(IDC_RECORDING_VIDEO_HEIGHT, {480, 720, 1080}, settings.recordingVideoHeight, L"p");
+        populate(IDC_RECORDING_VIDEO_FPS, {24, 30, 60}, settings.recordingVideoFps, L" fps");
+        SendDlgItemMessageW(dialog, IDC_RECORDING_VIDEO_QUALITY, TBM_SETRANGE, TRUE, MAKELPARAM(20, 100));
+        SendDlgItemMessageW(dialog, IDC_RECORDING_VIDEO_QUALITY, TBM_SETPAGESIZE, 0, 10);
+        SendDlgItemMessageW(dialog, IDC_RECORDING_VIDEO_QUALITY, TBM_SETPOS, TRUE, settings.recordingVideoQuality);
+        UpdateRecordingQualityLabel(dialog);
+        const wchar_t* codecs[]{L"H.264 (AVC)", L"H.265 (HEVC)", L"AV1"};
+        for (size_t i = 0; i < std::size(codecs); ++i) {
+            const auto index = SendDlgItemMessageW(dialog, IDC_RECORDING_CODEC, CB_ADDSTRING, 0,
+                reinterpret_cast<LPARAM>(codecs[i]));
+            if (index < 0) continue;
+            SendDlgItemMessageW(dialog, IDC_RECORDING_CODEC, CB_SETITEMDATA, index, i);
+            if (static_cast<int>(i) == settings.recordingVideoCodec) {
+                SendDlgItemMessageW(dialog, IDC_RECORDING_CODEC, CB_SETCURSEL, index, 0);
+            }
+        }
+        populate(IDC_RECORDING_GIF_HEIGHT, {360, 540, 720}, settings.recordingGifHeight, L"p");
+        populate(IDC_RECORDING_GIF_FPS, {5, 10, 15}, settings.recordingGifFps, L" fps");
+        CheckDlgButton(dialog, IDC_RECORDING_GIF_LOOP, settings.recordingGifLoop ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(dialog, IDC_RECORDING_NOTIFY_ON_SAVE, settings.recordingNotifyOnSave ? BST_CHECKED : BST_UNCHECKED);
+        if (S::IsChinese()) {
+            SetWindowTextW(dialog, L"\u5c4f\u5e55\u5f55\u5236\u8bbe\u7f6e");
+            SetDlgItemTextW(dialog, IDC_RECORDING_VIDEO_SIZE_LABEL, L"\u5206\u8fa8\u7387\u4e0a\u9650");
+            SetDlgItemTextW(dialog, IDC_RECORDING_GIF_SIZE_LABEL, L"\u5206\u8fa8\u7387\u4e0a\u9650");
+            SetDlgItemTextW(dialog, IDC_RECORDING_VIDEO_FPS_LABEL, L"\u5e27\u7387");
+            SetDlgItemTextW(dialog, IDC_RECORDING_GIF_FPS_LABEL, L"\u5e27\u7387");
+            SetDlgItemTextW(dialog, IDC_RECORDING_QUALITY_LABEL, L"\u89c6\u9891\u753b\u8d28");
+            SetDlgItemTextW(dialog, IDC_RECORDING_CODEC_LABEL, L"\u89c6\u9891\u7f16\u7801");
+            SetDlgItemTextW(dialog, IDC_RECORDING_GIF_LOOP, L"\u5faa\u73af\u64ad\u653e");
+            SetDlgItemTextW(dialog, IDOK, L"\u5b8c\u6210");
+            SetDlgItemTextW(dialog, IDCANCEL, L"\u53d6\u6d88");
+            SetDlgItemTextW(dialog, IDC_RECORDING_GIF_LABEL, L"\u52a8\u56fe (GIF / APNG / WebP)");
+        }
+        if (S::IsChinese()) {
+            SetDlgItemTextW(dialog, IDC_RECORDING_ANIMATION_NOTE, L"\u6700\u591a 60 \u79d2\uff0c\u65e0\u97f3\u8f68");
+            SetDlgItemTextW(dialog, IDC_RECORDING_NOTIFY_ON_SAVE, L"\u4fdd\u5b58\u540e\u663e\u793a\u63d0\u793a");
+        }
+        UpdateRecordingCodecNote(dialog);
+        FollowRecordingOutline(dialog, *state);
+        SetTimer(dialog, kRecordingPlacementTimer, 33, nullptr);
+        return TRUE;
+    }
+    if (!state) return FALSE;
+    if (msg == WM_HSCROLL && reinterpret_cast<HWND>(lParam) == GetDlgItem(dialog, IDC_RECORDING_VIDEO_QUALITY)) {
+        UpdateRecordingQualityLabel(dialog);
+        return TRUE;
+    }
+    if (msg == WM_TIMER && wParam == kRecordingPlacementTimer) {
+        if (!IsWindow(state->outline)) EndDialog(dialog, IDCANCEL);
+        else FollowRecordingOutline(dialog, *state);
+        return TRUE;
+    }
+    if (msg == WM_DISPLAYCHANGE || msg == WM_SETTINGCHANGE) {
+        state->lastOutline = {};
+        return FALSE;
+    }
+    if (msg != WM_COMMAND) return FALSE;
+    if (LOWORD(wParam) == IDC_RECORDING_CODEC && HIWORD(wParam) == CBN_SELCHANGE) {
+        UpdateRecordingCodecNote(dialog);
+        return TRUE;
+    }
+    if (LOWORD(wParam) == IDCANCEL) {
+        EndDialog(dialog, IDCANCEL);
+        return TRUE;
+    }
+    if (LOWORD(wParam) != IDOK) return FALSE;
+
+    auto& draft = state->draft;
+    auto& settings = draft.pending.screenshot;
+    const auto selected = [&](int id, int& value) {
+        value = ReadRecordingChoice(dialog, id, value);
+    };
+    selected(IDC_RECORDING_VIDEO_HEIGHT, settings.recordingVideoHeight);
+    selected(IDC_RECORDING_VIDEO_FPS, settings.recordingVideoFps);
+    settings.recordingVideoQuality = static_cast<int>(
+        SendDlgItemMessageW(dialog, IDC_RECORDING_VIDEO_QUALITY, TBM_GETPOS, 0, 0));
+    selected(IDC_RECORDING_CODEC, settings.recordingVideoCodec);
+    selected(IDC_RECORDING_GIF_HEIGHT, settings.recordingGifHeight);
+    selected(IDC_RECORDING_GIF_FPS, settings.recordingGifFps);
+    settings.recordingGifLoop = IsDlgButtonChecked(dialog, IDC_RECORDING_GIF_LOOP) == BST_CHECKED;
+    settings.recordingNotifyOnSave = IsDlgButtonChecked(dialog, IDC_RECORDING_NOTIFY_ON_SAVE) == BST_CHECKED;
+    const auto result = CommitSettingsPatch(draft);
+    if (result.status == SettingsCommitStatus::Success) {
+        EndDialog(dialog, IDOK);
+    } else {
+        MessageBoxW(dialog, S::IsChinese() ? L"\u65e0\u6cd5\u4fdd\u5b58\u5f55\u5236\u8bbe\u7f6e\u3002"
+            : L"Could not save the recording settings.", L"ZenCrop", MB_OK | MB_ICONERROR);
+    }
+    return TRUE;
+}
+
+HRESULT PickRecordingDirectory(HWND owner, const wchar_t* initialDirectory) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<IFileOpenDialog> dialog;
+    HRESULT hr = CoCreateInstance(CLSID_FileOpenDialog, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&dialog));
+    if (FAILED(hr)) return hr;
+    DWORD flags = 0;
+    if (FAILED(hr = dialog->GetOptions(&flags)) ||
+        FAILED(hr = dialog->SetOptions(flags | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_NOCHANGEDIR))) return hr;
+    dialog->SetTitle(S::IsChinese() ? L"\u9009\u62e9\u5f55\u50cf\u6587\u4ef6\u5939" : L"Choose recording folder");
+    ComPtr<IShellItem> initial;
+    if (*initialDirectory && SUCCEEDED(SHCreateItemFromParsingName(initialDirectory, nullptr, IID_PPV_ARGS(&initial)))) {
+        dialog->SetFolder(initial.Get());
+    }
+    SettingsDraft draft;
+    draft.baseline.screenshot = LoadScreenshotSettings();
+    draft.pending = draft.baseline;
+    if (FAILED(hr = dialog->Show(owner))) return hr;
+    ComPtr<IShellItem> selected;
+    PWSTR path = nullptr;
+    if (FAILED(hr = dialog->GetResult(&selected)) || FAILED(hr = selected->GetDisplayName(SIGDN_FILESYSPATH, &path))) {
+        return hr;
+    }
+    const std::unique_ptr<wchar_t, decltype(&CoTaskMemFree)> owned(path, CoTaskMemFree);
+    draft.pending.screenshot.recordingDirectory = owned.get();
+    return CommitSettingsPatch(draft).status == SettingsCommitStatus::Success ? S_OK : E_FAIL;
+}
+
+} // namespace
+
+void ShowRecordingSettingsDialog(HWND parent, HWND outline) {
+    RecordingSettingsDialogState state{outline};
+    state.draft.baseline.screenshot = LoadScreenshotSettings();
+    state.draft.pending = state.draft.baseline;
+    DialogBoxParamW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(IDD_RECORDING_SETTINGS), parent,
+        RecordingSettingsProc, reinterpret_cast<LPARAM>(&state));
+}
+
+void ShowRecordingFolderDialog(HWND parent, const wchar_t* initialDirectory) {
+    const HRESULT hr = PickRecordingDirectory(parent, initialDirectory);
+    if (FAILED(hr) && hr != HRESULT_FROM_WIN32(ERROR_CANCELLED) && IsWindow(parent)) {
+        MessageBoxW(parent, S::IsChinese() ? L"\u65e0\u6cd5\u4fdd\u5b58\u5f55\u50cf\u6587\u4ef6\u5939\u3002"
+            : L"Could not save the recording folder.", L"ZenCrop", MB_OK | MB_ICONERROR);
+    }
+}

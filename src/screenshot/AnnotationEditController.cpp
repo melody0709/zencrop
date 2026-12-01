@@ -36,7 +36,8 @@ bool ScreenshotRenderAnnotationCompositeSurface(
     const std::vector<POINT>& brokenLinePoints,
     bool includeSelectionOverlay,
     int renderDpi,
-    POINT pointerCanvas);
+    POINT pointerCanvas,
+    bool recordDrafts = false);
 
 namespace {
 
@@ -1771,4 +1772,32 @@ bool AnnotationEditController::RenderComposite(
         includeSelectionOverlay,
         renderDpi,
         pointerCanvas);
+}
+
+AnnotationRenderSnapshot AnnotationEditController::CaptureRenderSnapshot() const {
+    return {m_editorState, m_document.clone(), m_editSession, m_freehandPoints, m_brokenLinePoints};
+}
+
+bool AnnotationRenderSnapshot::HasContent() const {
+    return !document.empty() || AnnotationEditSessionHasDraft(edit) ||
+        ScreenshotEditorIsDrawingAnnotation(state) || ScreenshotEditorIsDrawingBrokenLinePath(state);
+}
+
+bool AnnotationRenderSnapshot::NeedsDesktop() const {
+    const auto samplesDesktop = [](ScreenshotToolbarCommand tool) {
+        return tool == ScreenshotToolbarCommand::ToolMosaic || tool == ScreenshotToolbarCommand::ToolAutoMosaic ||
+            tool == ScreenshotToolbarCommand::ToolMagnifier || tool == ScreenshotToolbarCommand::ToolHighLight;
+    };
+    bool needsDesktop = samplesDesktop(ScreenshotEditorActiveTool(state));
+    if (!needsDesktop) {
+        document.forEach([&](const ScreenshotAnnotationItem& item) {
+            needsDesktop |= samplesDesktop(ScreenshotAnnotationDocumentItemToolCommand(item));
+        });
+    }
+    return needsDesktop;
+}
+
+bool AnnotationRenderSnapshot::Render(DWORD* output, int width, int height, const DWORD* base) const {
+    return ScreenshotRenderAnnotationCompositeSurface(output, width, height, base, state, document, edit,
+        freehand, brokenLine, false, 96, {}, true);
 }

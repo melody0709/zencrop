@@ -48,6 +48,7 @@ bool IsXamlOrDCompWindow(HWND hwnd);
 // Positions a secondary/dialog window relative to an anchor window following:
 // Right -> Left -> Below -> Above (or largest space), with work area clamping.
 void PositionWindowNearAnchor(HWND hwnd, HWND anchorWnd = nullptr);
+void PositionWindowOutsideAnchor(HWND hwnd, HWND anchorWnd);
 int ClampWindowCoordinate(int coordinate, int extent, int workStart, int workEnd, int gap);
 
 inline HBITMAP DuplicateHBitmap(HBITMAP bitmap) {

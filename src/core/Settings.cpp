@@ -1406,6 +1406,8 @@ static void ReadOcrSection(const std::wstring& section, OcrSettings& settings) {
 // Screenshot fields the settings window owns. The rest of the section belongs
 // to the annotation editor and must survive a commit untouched.
 const BoolField<ScreenshotSettings> kScreenshotOwnedBools[] = {
+    { L"recordingGifLoop", &ScreenshotSettings::recordingGifLoop, true },
+    { L"recordingNotifyOnSave", &ScreenshotSettings::recordingNotifyOnSave, true },
     { L"includeCursor", &ScreenshotSettings::includeCursor },
     { L"excludePinsDuringCapture", &ScreenshotSettings::excludePinsDuringCapture },
     { L"pinKeepEditableAnnotations", &ScreenshotSettings::pinKeepEditableAnnotations },
@@ -1420,6 +1422,12 @@ const BoolField<ScreenshotSettings> kScreenshotOwnedBools[] = {
 // clamp only on read, and an unreadable token either parses through 0 or keeps
 // the value already loaded.
 const IntField<ScreenshotSettings> kScreenshotOwnedInts[] = {
+    { L"recordingVideoHeight", &ScreenshotSettings::recordingVideoHeight, true, 480, 1080, { true, 480, 1080, true } },
+    { L"recordingVideoFps", &ScreenshotSettings::recordingVideoFps, true, 24, 60, { true, 24, 60, true } },
+    { L"recordingVideoQuality", &ScreenshotSettings::recordingVideoQuality, true, 20, 100, { true, 20, 100, true } },
+    { L"recordingVideoCodec", &ScreenshotSettings::recordingVideoCodec, true, 0, 2, { true, 0, 2, true } },
+    { L"recordingGifHeight", &ScreenshotSettings::recordingGifHeight, true, 360, 720, { true, 360, 720, true } },
+    { L"recordingGifFps", &ScreenshotSettings::recordingGifFps, true, 5, 15, { true, 5, 15, true } },
     { L"jpegQuality", &ScreenshotSettings::jpegQuality, true, 1, 100, { true, 1, 100 } },
     { L"doubleClickAction", &ScreenshotSettings::doubleClickAction,
       true, 0, 3, { true, 0, 3, true } },
@@ -1435,6 +1443,7 @@ const IntField<ScreenshotSettings> kScreenshotOwnedInts[] = {
 
 const StringField<ScreenshotSettings> kScreenshotOwnedStrings[] = {
     { L"quickSaveDir", &ScreenshotSettings::quickSaveDir },
+    { L"recordingDirectory", &ScreenshotSettings::recordingDirectory },
 };
 
 const TransformField<ScreenshotSettings> kScreenshotOwnedTransforms[] = {

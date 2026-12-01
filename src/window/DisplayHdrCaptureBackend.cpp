@@ -14,6 +14,7 @@
 #include <winrt/Windows.Graphics.DirectX.Direct3D11.h>
 #include <Windows.Graphics.Capture.Interop.h>
 #include <windows.graphics.directx.direct3d11.interop.h>
+#include "window/MonitorGraphicsCapture.h"
 
 #include <algorithm>
 #include <array>
@@ -321,8 +322,6 @@ struct HdrDeviceSessionCache {
     }
 };
 
-namespace {
-
 bool BuildMonitorCaptureResources(
     HMONITOR hMonitor,
     winrt::com_ptr<ID3D11Device>& outDevice,
@@ -366,6 +365,8 @@ bool BuildMonitorCaptureResources(
 
     return true;
 }
+
+namespace {
 
 using WgcClock = std::chrono::steady_clock;
 

@@ -33,6 +33,14 @@ public:
     // LongShot is an independent sub-session but remains owned by this
     // composition root together with screenshot editors and pins.
     bool StartLongShot(RECT captureRect);
+    enum class RecordingState { Idle, Ready, Starting, Recording, Paused, Saving };
+    const wchar_t* PrepareRecording(RECT captureRect, PinnedAnnotationSessionPayload& payload);
+    RecordingState GetRecordingState() const;
+    void ToggleRecordingPause();
+    void SetRecordingTrayMenuOpen(bool open);
+    bool RequestStopRecording();
+    bool FinishRecording(bool exiting);
+    bool RouteRecordingMessage(const MSG& msg);
     void CleanupInvalid();
     void Shutdown();
     bool PinFromClipboard();
@@ -79,11 +87,13 @@ public:
 private:
     struct PinFileWorkerState;
     struct AutoRedactWorkerState;
+    struct RecordingJob;
 
     ScreenshotSession() = default;
 
     std::shared_ptr<OverlayWindow> m_overlay;
     std::unique_ptr<longshot::LongShotSession> m_longShot;
+    std::shared_ptr<RecordingJob> m_recording;
     std::vector<std::shared_ptr<ScreenshotEditorWindow>> m_editors;
     std::vector<std::shared_ptr<PinnedImageWindow>> m_pins;
     std::shared_ptr<PinFileWorkerState> m_pinFileState;
@@ -95,6 +105,7 @@ private:
 
     void HideVisiblePinsForCapture();
     void RestoreHiddenPinsAfterCapture();
+    void BeginRecording();
     void CancelDelayedCapture();
     bool ExportDirectCaptureRect(const RECT& captureRect, bool includeCursor, const std::wstring& toastText);
 

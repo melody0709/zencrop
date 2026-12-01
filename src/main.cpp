@@ -59,6 +59,8 @@
 #define ID_TRAY_PIN_CLIPBOARD 1008
 #define ID_TRAY_RESTORE_CLICK_THROUGH_PINS 1009
 #define ID_TRAY_CLOSE_ALL_PINS 1010
+#define ID_TRAY_RECORDING_PAUSE 1011
+#define ID_TRAY_RECORDING_STOP 1012
 
 #define ZENCROP_RELEASE_URL L"https://github.com/melody0709/zencrop/releases"
 #define ZENCROP_MUTEX_NAME L"Global\\ZenCrop"
@@ -66,6 +68,7 @@
 constexpr UINT kTrayIconId = 1;
 
 bool g_showTitlebar = false;
+bool g_exitAfterRecording = false;
 HotkeySettings g_hotkeys;
 
 enum class CropMode { Reparent, Thumbnail, Viewport, Ocr };
@@ -449,6 +452,7 @@ void RemoveViewportForTarget(HWND target) {
 }
 
 void StartCrop(CropMode mode, const std::wstring& ocrRoute = L"current") {
+    if (ScreenshotSession::Instance().GetRecordingState() != ScreenshotSession::RecordingState::Idle) return;
     HWND target = GetForegroundWindow();
     if (!target || target == g_mainHwnd) return;
 
@@ -624,6 +628,13 @@ static void StartAltOcrCrop() {
     StartCrop(CropMode::Ocr, LoadOcrSettings().altHotkeyRoute);
 }
 
+static const wchar_t* TrayTipText() {
+    if (ScreenshotSession::Instance().GetRecordingState() == ScreenshotSession::RecordingState::Idle) {
+        return S::TrayTip();
+    }
+    return S::IsChinese() ? L"ZenCrop \u5c4f\u5e55\u5f55\u5236" : L"ZenCrop screen recording";
+}
+
 static void AddTrayIcon(HWND hwnd) {
     NOTIFYICONDATAW nid = { sizeof(nid) };
     nid.hWnd = hwnd;
@@ -631,7 +642,7 @@ static void AddTrayIcon(HWND hwnd) {
     nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
     nid.uCallbackMessage = WM_TRAYICON;
     nid.hIcon = LoadIconW(GetModuleHandleW(nullptr), MAKEINTRESOURCE(1));
-    wcscpy_s(nid.szTip, S::TrayTip());
+    wcscpy_s(nid.szTip, TrayTipText());
     Shell_NotifyIconW(NIM_ADD, &nid);
 }
 
@@ -640,7 +651,7 @@ static void UpdateTrayTip(HWND hwnd) {
     nid.hWnd = hwnd;
     nid.uID = kTrayIconId;
     nid.uFlags = NIF_TIP;
-    wcscpy_s(nid.szTip, S::TrayTip());
+    wcscpy_s(nid.szTip, TrayTipText());
     Shell_NotifyIconW(NIM_MODIFY, &nid);
 }
 
@@ -746,10 +757,30 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
     }
     case WM_TRAYICON: {
         if (lParam == WM_RBUTTONUP) {
+            auto& screenshots = ScreenshotSession::Instance();
+            using RecordingState = ScreenshotSession::RecordingState;
+            const auto recording = screenshots.GetRecordingState();
             POINT pt;
             GetCursorPos(&pt);
 
             HMENU hMenu = CreatePopupMenu();
+            if (recording == RecordingState::Saving) {
+                AppendMenuW(hMenu, MF_STRING | MF_GRAYED, 0,
+                    S::IsChinese() ? L"\u6b63\u5728\u4fdd\u5b58\u5f55\u50cf\u2026" : L"Saving recording...");
+                AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+            } else if (recording != RecordingState::Idle) {
+                const bool zh = S::IsChinese();
+                if (recording == RecordingState::Recording || recording == RecordingState::Paused) {
+                    AppendMenuW(hMenu, MF_STRING, ID_TRAY_RECORDING_PAUSE,
+                        recording == RecordingState::Paused
+                            ? (zh ? L"\u7ee7\u7eed\u5f55\u50cf" : L"Resume recording")
+                            : (zh ? L"\u6682\u505c\u5f55\u50cf" : L"Pause recording"));
+                }
+                AppendMenuW(hMenu, MF_STRING, ID_TRAY_RECORDING_STOP, recording == RecordingState::Ready
+                    ? (zh ? L"\u53d6\u6d88\u5f55\u50cf" : L"Cancel recording")
+                    : (zh ? L"\u505c\u6b62\u5f55\u50cf" : L"Stop recording"));
+                AppendMenuW(hMenu, MF_SEPARATOR, 0, nullptr);
+            }
             UINT titlebarFlag = g_showTitlebar ? MF_CHECKED : MF_UNCHECKED;
             AppendMenuW(hMenu, MF_STRING | titlebarFlag, ID_TRAY_TITLEBAR, S::MenuShowTitlebar());
             AppendMenuW(hMenu, MF_STRING, ID_TRAY_OCR_DASHBOARD, S::IsChinese() ? L"OCR \u5DE5\u4F5C\u53F0" : L"OCR Dashboard");
@@ -780,14 +811,34 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 pt.y = taskbarTop;
             }
 
-            TrackPopupMenu(hMenu, flags, pt.x, pt.y, 0, hwnd, nullptr);
+            if (recording == RecordingState::Idle) {
+                TrackPopupMenu(hMenu, flags, pt.x, pt.y, 0, hwnd, nullptr);
+                DestroyMenu(hMenu);
+                return 0;
+            }
+
+            screenshots.SetRecordingTrayMenuOpen(true);
+            const UINT command = TrackPopupMenu(hMenu, flags | TPM_RETURNCMD | TPM_NONOTIFY,
+                pt.x, pt.y, 0, hwnd, nullptr);
             DestroyMenu(hMenu);
+            if (command == ID_TRAY_RECORDING_PAUSE || command == ID_TRAY_RECORDING_STOP) {
+                SendMessageW(hwnd, WM_COMMAND, MAKEWPARAM(command, 0), 0);
+                screenshots.SetRecordingTrayMenuOpen(false);
+            } else {
+                if (command == ID_TRAY_EXIT) ScreenshotSession::Instance().RequestStopRecording();
+                screenshots.SetRecordingTrayMenuOpen(false);
+                if (command) PostMessageW(hwnd, WM_COMMAND, MAKEWPARAM(command, 0), 0);
+            }
         }
         return 0;
     }
     case WM_COMMAND: {
         if (LOWORD(wParam) == ID_TRAY_EXIT) {
             PostMessage(hwnd, WM_CLOSE, 0, 0);
+        } else if (LOWORD(wParam) == ID_TRAY_RECORDING_PAUSE) {
+            ScreenshotSession::Instance().ToggleRecordingPause();
+        } else if (LOWORD(wParam) == ID_TRAY_RECORDING_STOP) {
+            ScreenshotSession::Instance().RequestStopRecording();
         } else if (LOWORD(wParam) == ID_TRAY_TITLEBAR) {
             g_showTitlebar = !g_showTitlebar;
             GeneralSettings gs = LoadGeneralSettings();
@@ -1041,8 +1092,24 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
         return 0;
     }
     case WM_CLOSE: {
+        if (ScreenshotSession::Instance().RequestStopRecording()) {
+            g_exitAfterRecording = true;
+            return 0;
+        }
         RemoveTrayIcon(hwnd);
         DestroyWindow(hwnd);
+        return 0;
+    }
+    case WM_APP_RECORDING_SETTINGS:
+        ShowRecordingSettingsDialog(reinterpret_cast<HWND>(wParam), reinterpret_cast<HWND>(lParam));
+        return 0;
+    case WM_APP_RECORDING_FOLDER:
+        ShowRecordingFolderDialog(reinterpret_cast<HWND>(wParam), reinterpret_cast<const wchar_t*>(lParam));
+        return 0;
+    case WM_APP_RECORDING_CHANGED: {
+        const bool finished = ScreenshotSession::Instance().FinishRecording(g_exitAfterRecording);
+        if (finished && g_exitAfterRecording) PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        else UpdateTrayTip(hwnd);
         return 0;
     }
     case WM_DESTROY: {
@@ -1163,6 +1230,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE, PWSTR, int) {
 
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0)) {
+        if (ScreenshotSession::Instance().RouteRecordingMessage(msg)) continue;
         TranslateMessage(&msg);
         DispatchMessageW(&msg);
 

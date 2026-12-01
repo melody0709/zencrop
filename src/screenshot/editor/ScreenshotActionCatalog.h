@@ -39,7 +39,7 @@ inline const ScreenshotFunctionActionMeta* ScreenshotFunctionActionsTable(size_t
 {
     static const ScreenshotFunctionActionMeta kActions[] = {
         { ScreenshotToolbarCommand::LongShot, L"LongShot", L"Long screenshot", 0xe61a, ScreenshotFunctionVisibility::AlwaysShow, true },
-        { ScreenshotToolbarCommand::GifShot, L"GifShot", L"Recording Screen", 0xe7a6, ScreenshotFunctionVisibility::AlwaysShow, false },
+        { ScreenshotToolbarCommand::GifShot, L"GifShot", L"Recording Screen", 0xe7a6, ScreenshotFunctionVisibility::AlwaysShow, true },
         { ScreenshotToolbarCommand::CopyOcrText, L"CopyOcr", L"Ocr and copy", 0xe9ce, ScreenshotFunctionVisibility::AlwaysShow, true },
         { ScreenshotToolbarCommand::Translate, L"Translate", L"Translate", 0xe6ba, ScreenshotFunctionVisibility::AlwaysShow, true },
         { ScreenshotToolbarCommand::Pin, L"Pin", L"Pin to screen", 0xe617, ScreenshotFunctionVisibility::AlwaysShow, true },

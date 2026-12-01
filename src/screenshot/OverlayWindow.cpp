@@ -2506,7 +2506,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         if (newHover == ScreenshotToolbarCommand::Confirm) {
                             newHover = it->command;
                             newHoverRect = it->rect;
-                            newHoverLabel = it->label;
+                            newHoverLabel = it->label.c_str();
                         }
                         if (isRoundedFloatHit(it->command) ||
                             (it->command == ScreenshotToolbarCommand::ConfigConsume &&

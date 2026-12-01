@@ -26,6 +26,8 @@
 
 ZenCrop 的构建、架构、踩坑规则等开发文档已迁移至 `docs/01_architecture/01_ZENCROP_DEV_GUIDE.md`。
 
+**v3.6.5** 落地单屏 SDR 区域录制，支持 MP4、GIF、APNG 与动态 WebP。暂停与避录须保留带 QPC 时间戳的状态转换，覆盖 worker 阻塞时完整发生的避录区间。首帧前启动失败须保留准备态，边框、工具栏和预览窗均须校验捕获排除。成片拖尾按录制线程的单调时钟消退。**未签收**：硬件与负载矩阵见 [录制验证与待验项](.plan/feat/screen-recording-integration-plan.md#39-v365-验证与待验)。
+
 ## 可选公共参考仓库
 
 - Read Frog 上游仓库为 `https://github.com/mengxi-ream/read-frog.git`，本机约定参考 checkout 为 `D:\GITHUB_melody0709\#REF\read-frog`。

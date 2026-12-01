@@ -28,6 +28,18 @@ struct AnnotationEditHostCallbacks {
     std::function<void()> onRequestExitEdit;
 };
 
+struct AnnotationRenderSnapshot {
+    ScreenshotEditorState state;
+    AnnotationDocument document;
+    AnnotationEditSession edit;
+    std::vector<POINT> freehand;
+    std::vector<POINT> brokenLine;
+
+    bool HasContent() const;
+    bool NeedsDesktop() const;
+    bool Render(DWORD* output, int width, int height, const DWORD* base) const;
+};
+
 class AnnotationEditController {
 public:
     AnnotationEditController() = default;
@@ -63,6 +75,7 @@ public:
     void CommitBrokenLinePath();
     void CommitAllActiveEdits();
     void ExitToolbarEditSession();
+    AnnotationRenderSnapshot CaptureRenderSnapshot() const;
 
     bool DeleteSelectedAnnotation();
     bool Undo();

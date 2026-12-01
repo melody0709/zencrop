@@ -46,15 +46,15 @@ public:
     //                    Pass the already-scaled value, NOT the logical 96-DPI
     //                    value. This keeps DPI changes naturally segregated.
     // weight: FW_NORMAL, FW_BOLD, etc.
-    HFONT Get(int devicePixelHeight, int weight) {
-        Key key{ devicePixelHeight, weight };
+    HFONT Get(int devicePixelHeight, int weight, bool systemIcons = false) {
+        Key key{ devicePixelHeight, weight, systemIcons };
         auto it = m_cache.find(key);
         if (it != m_cache.end()) return it->second;
 
         HFONT font = CreateFontW(devicePixelHeight, 0, 0, 0, weight,
             FALSE, FALSE, FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS,
             CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
-            DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+            DEFAULT_PITCH | FF_DONTCARE, systemIcons ? L"Segoe MDL2 Assets" : L"Segoe UI");
         m_cache.emplace(key, font);
         return font;
     }
@@ -63,9 +63,11 @@ private:
     struct Key {
         int height;
         int weight;
+        bool systemIcons;
         bool operator<(const Key& other) const {
             if (height != other.height) return height < other.height;
-            return weight < other.weight;
+            if (weight != other.weight) return weight < other.weight;
+            return systemIcons < other.systemIcons;
         }
     };
 

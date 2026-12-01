@@ -67,6 +67,15 @@ struct ScreenshotSettings {
     bool screenshotSyncToolColors = false;
     bool screenshotShowCropGuides = false;
     std::wstring quickSaveDir;
+    std::wstring recordingDirectory;
+    int recordingVideoHeight = 1080;
+    int recordingVideoFps = 30;
+    int recordingVideoQuality = 80;
+    int recordingVideoCodec = 0; // H.264, HEVC, AV1
+    int recordingGifHeight = 540;
+    int recordingGifFps = 10;
+    bool recordingGifLoop = true;
+    bool recordingNotifyOnSave = true;
     std::wstring fileNameTemplate = L"ZenCrop_{yyyyMMdd}_{HHmmss}_{fff}";
     bool warnAlphaLossForJpegBmp = true;
     int annotationActiveTool = 0;

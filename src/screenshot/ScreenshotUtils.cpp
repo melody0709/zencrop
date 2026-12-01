@@ -76,6 +76,12 @@ bool BitmapHasTransparentPixels(HBITMAP hBitmap) {
 
 HBITMAP DuplicateBitmap(HBITMAP hBitmap) { return DuplicateHBitmap(hBitmap); }
 
+bool CopyUnlayeredDesktop(HDC target, const RECT& rect) {
+    zencrop::ScopedWindowDC screen(nullptr, GetDC(nullptr));
+    return screen && BitBlt(target, 0, 0, rect.right - rect.left, rect.bottom - rect.top,
+        screen.get(), rect.left, rect.top, SRCCOPY);
+}
+
 HBITMAP CaptureScreenRect(const RECT& rect, bool includeCursor) {
     int width = rect.right - rect.left;
     int height = rect.bottom - rect.top;
