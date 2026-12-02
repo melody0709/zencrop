@@ -163,6 +163,11 @@ A、B、C 构成基础交付门。D 已实现并通过合成底图逐帧测试�
 - 4K 分层窗口基准中，复用 DIB 后预览提交 P95 从 15.15–15.60 ms 降至 11.94–11.98 ms。5 fps GIF 注入 344 ms 出帧延迟后，250 ms 的短波纹只出现在三帧中的一帧。拖尾回归覆盖 UI 停止采样时，成片中的旧轨迹仍会变细并按时消失。
 - 480×270／30 fps 的 H.264/AAC 已连续录制约 30 分钟。发布验收仍需覆盖 1080p 30 分钟长录、实体混合 DPI 双屏与负坐标屏、极窄工作区、物理音频热插拔，以及 4K 标注与拖尾同时开启时的预览间隔和成片画面更新率。 [长录数据和实机矩阵](./screen-recording-optimization-plan.md#51-对照验证)
 
+### 3.10 v3.7.1 音频卡顿与断音根治
+
+- **根因诊断**：在实机与历史样片核验中确认两处叠加缺陷：① §3.8 引入的 `ReleaseBuffer(0)` 扣留逻辑在 `Realtek USB Audio` 等回环 QPC 超前挂钟 `+458..+545 ms` 时会迅速撑爆 `500 ms` WASAPI 缓冲，触发连续 `DATA_DISCONTINUITY`（3 秒内丢音约 29%，单次 10–70 ms 硬静音，且未置位 `audioInterrupted`）；② 混音器按单包裸 QPC 直接计算 `mediaFrame` 并在后退时截断、前进时留白，导致包间 QPC 抖动（`±1` 至 `±72` 样本）在系统声与麦克风（如 `VB-Audio CABLE Output`）中频繁插入全零空洞与相位跳变。另存在单线程与视频编码耦合、`100 ms` 滞后窗口过窄等放大因素。
+- **修复方案**：已由 `ScreenRecordingAudio`（独立事件驱动 + MMCSS 线程独占全部 COM/WASAPI 对象生命周期、1 s 端点缓冲、6 s 包队列、`DrainCaptureClient` 故障前先入队已读包、热切换 `ResetSource` 先刷出旧设备待确认包）与 `ScreenRecordingAudioMixer`（前瞻 QPC 偏移上升与回落均暂存确认、到达窗口约束回退及跨暂停边界歧义样本丢弃、连续游标 + ±10 ms 抖动死区 + 10–50 ms 线性插值收敛、8 s 混音环、`250 ms` `WriteAudioUntil` 保护）替换原实现；新增 12 组确定性混合器与断连/暂停边界回归用例并入 `test_annotation_renderer_registry_contract`。设备热切换、物理蓝牙耳机、物理麦克风及 1080p 长录矩阵仍待手工实机签收。
+
 ## 附录 · Snow Shot 参考调研
 
 以下为原方案的参考机制。它们给后续性能与可靠性验证提供候选方案。

@@ -30,6 +30,8 @@ ZenCrop 的构建、架构、踩坑规则等开发文档已迁移至 `docs/01_ar
 
 **v3.7.0** 落地截图与贴图自动脱敏、段落聚合、QR/OCR 遮罩隔离、扫光和马赛克／高斯模糊／纯色填充。扫描请求按窗口隔离。输出必须等当前扫描的遮挡写入 `Document`，本地文字扫描未完成时取消排队输出，用户再次发起时明确确认。重扫复用匹配遮罩 ID 和用户开关，已启用遮罩随检测范围更新并记录撤销。预览和导出按同一标注顺序绘制。裁剪、贴图、录制与旋转采样须保留网格原点，旧强度 0／1 按 2 px 绘制。**未签收**：暗色页面、真实快捷键与刷新／失败确认、多窗口、多 DPI 和 4K 扫光见[开发指南](docs/01_architecture/01_ZENCROP_DEV_GUIDE.md#马赛克与自动脱敏)。
 
+**v3.7.1** 根治屏幕录像音频卡顿与断音：`ScreenRecordingAudio` 拆出独立事件驱动 + MMCSS `Audio` 采集线程并由其独占创建、热切换与释放全部 WASAPI/COM 接口（1 s WASAPI 缓冲、6 s 有界包队列、异常退出同步排空、`DrainCaptureClient` 中途断连先入队已读包再上报失败），禁止再用 `ReleaseBuffer(0)` 扣留超前 QPC 回环包；`ScreenRecordingAudioMixer` 对前瞻偏移的上升与回落均采用待确认暂存（确认持续变化前不提交，跨暂停边界归属歧义样本直接丢弃，防止单包跳变或偏移在暂停边缘消失时把暂停音频拖入成片），无时间戳包按到达窗口约束回退且设备重置 `ResetSource` 前先按当前时间线刷出旧设备待确认包；每路连续样本游标配合 ±10 ms 抖动死区与 10–50 ms 线性插值漂移收敛（≥50 ms 重同步）消除包边界挖零与硬切；混音环形缓冲扩至 8 s（覆盖 6 s 队列上限与 `WriteAudioUntil` 250 ms 滞后保护窗口），并校验首包之后的 `AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY`。**未签收**：设备热切换、物理蓝牙耳机、物理麦克风实录及 1080p 30 分钟长录矩阵仍待手工实机签收。
+
 ## 可选公共参考仓库
 
 - Read Frog 上游仓库为 `https://github.com/mengxi-ream/read-frog.git`，本机约定参考 checkout 为 `D:\GITHUB_melody0709\#REF\read-frog`。

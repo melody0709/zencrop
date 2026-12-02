@@ -7,11 +7,13 @@
 #include "screenshot/RecordingMouseEffects.h"
 #include "window/ScreenAnimationWriter.h"
 #include "window/ScreenRecording.h"
+#include "window/ScreenRecordingAudio.h"
 #include "window/ScreenRecordingScaler.h"
 #include "window/WindowCapturePrivacy.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <gdiplus.h>
@@ -261,6 +263,494 @@ static void CheckRecordingRippleDelivery() {
     Expect(recorded.pixels.empty(), "pause discards unsampled ripples and delayed clicks from before the pause");
 }
 
+static void CheckRecordingAudioMixer() {
+    using namespace zencrop::capture;
+    constexpr int64_t kPktTicks = 100'000; // 10 ms = 480 frames
+    constexpr uint32_t kPktFrames = 480;
+    constexpr double kTwoPi = 6.28318530717958647692;
+    const auto makeSine = [&](uint64_t startSample, uint32_t count, double freqHz, double amp) {
+        std::vector<int16_t> buf(static_cast<size_t>(count) * 2);
+        for (uint32_t i = 0; i < count; ++i) {
+            const int16_t v = static_cast<int16_t>(
+                amp * std::sin(kTwoPi * freqHz * static_cast<double>(startSample + i) / ScreenRecordingAudioMixer::Rate));
+            buf[i * 2] = v;
+            buf[i * 2 + 1] = v;
+        }
+        return buf;
+    };
+    const auto drainMixer = [](ScreenRecordingAudioMixer& mixer, int64_t totalFrames) {
+        std::vector<int16_t> left;
+        left.reserve(static_cast<size_t>(totalFrames));
+        while (mixer.WrittenFrames() < totalFrames) {
+            const uint32_t chunk = static_cast<uint32_t>(
+                (std::min)(totalFrames - mixer.WrittenFrames(), int64_t{ScreenRecordingAudioMixer::BlockFrames}));
+            const auto span = mixer.Take(chunk);
+            for (uint32_t i = 0; i < chunk; ++i) left.push_back(span[i * 2]);
+        }
+        return left;
+    };
+
+    // 1. Severe +/-72-sample (+/-1.5 ms) per-packet QPC jitter produces zero holes and smooth waveform.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 10'000'000;
+        clock.SetOrigin();
+        constexpr int packets = 40; // 400 ms
+        clock.now = clock.origin + packets * kPktTicks + kPktTicks;
+        for (int p = 0; p < packets; ++p) {
+            const auto pcm = makeSine(static_cast<uint64_t>(p) * kPktFrames, kPktFrames, 500.0, 8000.0);
+            const int64_t jitterTicks = (p % 2 == 1) ? 15'000 : 0; // +1.5 ms / 72 samples jitter
+            const int64_t qpc = clock.origin + p * kPktTicks + jitterTicks;
+            const int64_t arrival = clock.origin + (p + 1) * kPktTicks + jitterTicks;
+            const DWORD flags = p == 0 ? AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY : 0;
+            mixer.MixPacket(1, pcm, kPktFrames, flags, qpc, arrival, clock);
+        }
+        const auto out = drainMixer(mixer, packets * kPktFrames);
+        int zeroRuns = 0;
+        int run = 0;
+        int maxD2 = 0;
+        for (size_t i = 0; i < out.size(); ++i) {
+            if (std::abs(out[i]) <= 5) {
+                if (++run == 3) ++zeroRuns;
+            } else {
+                run = 0;
+            }
+            if (i >= 1 && i + 1 < out.size()) {
+                const int d2 = std::abs(out[i + 1] - 2 * out[i] + out[i - 1]);
+                maxD2 = (std::max)(maxD2, d2);
+            }
+        }
+        Expect(!mixer.Interrupted(), "startup DATA_DISCONTINUITY does not mark audio interrupted");
+        Expect(zeroRuns == 0 && maxD2 < 200, "QPC jitter +/-72 samples causes zero cutouts or step clicks");
+    }
+
+    // 2. Render-ahead (+540 ms) loopback QPC is calibrated without dropping frames and still obeys suspension gates.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 20'000'000;
+        clock.SetOrigin();
+        // Gate suspended between 40 ms and 70 ms after origin.
+        clock.changes = {{clock.origin + 400'000, 0, true}, {clock.origin + 700'000, 300'000, false}};
+        constexpr int64_t kAheadTicks = 5'400'000; // +540 ms ahead of arrivalTick
+        constexpr int packets = 12;              // 120 ms wall time -> 90 ms active media time
+        clock.now = clock.origin + packets * kPktTicks;
+        uint64_t totalSent = 0;
+        for (int p = 0; p < packets; ++p) {
+            const bool insideGate = (p >= 4 && p < 7);
+            const auto pcm = insideGate ? makeSine(0, kPktFrames, 1733.0, 20000.0)
+                                        : makeSine(totalSent, kPktFrames, 500.0, 6000.0);
+            if (!insideGate) totalSent += kPktFrames;
+            const int64_t arrival = clock.origin + (p + 1) * kPktTicks;
+            const int64_t qpc = clock.origin + p * kPktTicks + kAheadTicks;
+            mixer.MixPacket(0, pcm, kPktFrames, p == 0 ? AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY : 0, qpc, arrival, clock);
+        }
+        const auto out = drainMixer(mixer, 9 * kPktFrames);
+        int maxAmp = 0;
+        int minWindowMax = 30000;
+        for (size_t s = 0; s < out.size(); s += kPktFrames) {
+            int wMax = 0;
+            for (size_t i = 0; i < kPktFrames; ++i) {
+                const int a = std::abs(out[s + i]);
+                maxAmp = (std::max)(maxAmp, a);
+                wMax = (std::max)(wMax, a);
+            }
+            minWindowMax = (std::min)(minWindowMax, wMax);
+        }
+        Expect(minWindowMax > 4000 && maxAmp < 7000,
+            "render-ahead loopback (+540 ms) aligns near t=0 and excludes gate audio");
+    }
+
+    // 3. Sustained crystal drift (>10 ms) smoothly converges without discontinuity, and >50 ms gap resyncs.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 30'000'000;
+        clock.SetOrigin();
+        clock.now = clock.origin + 5'000'000;
+        uint64_t sampleCursor = 0;
+        // First 20 packets drift steadily by +1 ms per packet (+20 ms total > 10 ms deadband).
+        for (int p = 0; p < 20; ++p) {
+            const auto pcm = makeSine(sampleCursor, kPktFrames, 500.0, 8000.0);
+            sampleCursor += kPktFrames;
+            const int64_t qpc = clock.origin + p * (kPktTicks + 10'000);
+            mixer.MixPacket(0, pcm, kPktFrames, 0, qpc, qpc + kPktTicks, clock);
+        }
+        // Then a 100 ms silence gap (> 50 ms resync threshold) followed by 5 packets.
+        const int64_t gapBase = clock.origin + 20 * (kPktTicks + 10'000) + 1'000'000;
+        for (int p = 0; p < 5; ++p) {
+            const auto pcm = makeSine(sampleCursor, kPktFrames, 500.0, 8000.0);
+            sampleCursor += kPktFrames;
+            const int64_t qpc = gapBase + p * kPktTicks;
+            mixer.MixPacket(0, pcm, kPktFrames, 0, qpc, qpc + kPktTicks, clock);
+        }
+        const int64_t expectedEnd = ScreenRecordingAudioMixer::Frames(gapBase + 5 * kPktTicks - clock.origin);
+        const auto out = drainMixer(mixer, expectedEnd);
+        int maxD2Initial = 0;
+        for (size_t i = 1; i + 1 < 20 * kPktFrames; ++i) {
+            maxD2Initial = (std::max)(maxD2Initial, std::abs(out[i + 1] - 2 * out[i] + out[i - 1]));
+        }
+        int tailMax = 0;
+        for (size_t i = out.size() - kPktFrames; i < out.size(); ++i) {
+            tailMax = (std::max)(tailMax, std::abs(static_cast<int>(out[i])));
+        }
+        Expect(maxD2Initial < 200 && tailMax > 5000,
+            "sustained drift resamples smoothly and >50 ms silence gap resyncs cleanly");
+    }
+
+    // 4. ResetSource clears startup discontinuity guard across device switches; mid-stream loss flags Interrupted.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 40'000'000;
+        clock.SetOrigin();
+        clock.now = clock.origin + 1'000'000;
+        const auto pcm = makeSine(0, kPktFrames, 500.0, 4000.0);
+        mixer.MixPacket(0, pcm, kPktFrames, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, clock.origin, clock.origin + kPktTicks, clock);
+        mixer.ResetSource(0);
+        mixer.MixPacket(0, pcm, kPktFrames, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, clock.origin + kPktTicks, clock.origin + 2 * kPktTicks, clock);
+        Expect(!mixer.Interrupted(), "ResetSource suppresses startup DATA_DISCONTINUITY after endpoint switch");
+        mixer.MixPacket(0, pcm, kPktFrames, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY, clock.origin + 2 * kPktTicks, clock.origin + 3 * kPktTicks, clock);
+        Expect(mixer.Interrupted(), "mid-stream active DATA_DISCONTINUITY flags audio interrupted");
+    }
+
+    // 5. Negative backward timestamp glitch and TIMESTAMP_ERROR never rewind or drop frames.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 50'000'000;
+        clock.SetOrigin();
+        clock.now = clock.origin + 1'000'000;
+        const auto pcm0 = makeSine(0, kPktFrames, 500.0, 5000.0);
+        const auto pcm1 = makeSine(kPktFrames, kPktFrames, 500.0, 5000.0);
+        const auto pcm2 = makeSine(2 * kPktFrames, kPktFrames, 500.0, 5000.0);
+        mixer.MixPacket(1, pcm0, kPktFrames, 0, clock.origin, clock.origin + kPktTicks, clock);
+        // -80 ms backward timestamp glitch -> continues at nextFrame without rewinding.
+        mixer.MixPacket(1, pcm1, kPktFrames, 0, clock.origin - 8 * kPktTicks, clock.origin + 2 * kPktTicks, clock);
+        // TIMESTAMP_ERROR fallback picks up seamlessly from lastPacketEnd.
+        mixer.MixPacket(1, pcm2, kPktFrames, AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR, 0, clock.origin + 3 * kPktTicks, clock);
+        const auto out = drainMixer(mixer, 3 * kPktFrames);
+        int maxD2 = 0;
+        for (size_t i = 1; i + 1 < out.size(); ++i) {
+            maxD2 = (std::max)(maxD2, std::abs(out[i + 1] - 2 * out[i] + out[i - 1]));
+        }
+        Expect(!mixer.Interrupted() && maxD2 < 200, "backward glitch and TIMESTAMP_ERROR keep continuous audio");
+    }
+
+    // 6. Transient +90 ms QPC jump right before pause must not latch qpcBias and pull paused audio into PCM.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 60'000'000;
+        clock.SetOrigin();
+        // Pause between 50 ms and 100 ms after origin.
+        clock.changes = {{clock.origin + 500'000, 0, true}, {clock.origin + 1'000'000, 500'000, false}};
+        clock.now = clock.origin + 1'300'000;
+        uint64_t activeCursor = 0;
+        for (int p = 0; p < 13; ++p) {
+            const bool insidePause = (p >= 5 && p < 10);
+            const auto pcm = insidePause ? makeSine(0, kPktFrames, 1733.0, 20000.0)
+                                         : makeSine(activeCursor, kPktFrames, 500.0, 6000.0);
+            if (!insidePause) activeCursor += kPktFrames;
+            const int64_t arrival = clock.origin + (p + 1) * kPktTicks;
+            const int64_t spike = (p == 4) ? 900'000 : 0; // Single +90 ms timestamp spike on packet #4.
+            const int64_t qpc = clock.origin + p * kPktTicks + spike;
+            mixer.MixPacket(0, pcm, kPktFrames, 0, qpc, arrival, clock);
+        }
+        const auto out = drainMixer(mixer, 8 * kPktFrames);
+        int maxAmp = 0;
+        int minWindowMax = 30000;
+        for (size_t s = 0; s < out.size(); s += kPktFrames) {
+            int wMax = 0;
+            for (size_t i = 0; i < kPktFrames; ++i) {
+                const int a = std::abs(out[s + i]);
+                maxAmp = (std::max)(maxAmp, a);
+                wMax = (std::max)(wMax, a);
+            }
+            minWindowMax = (std::min)(minWindowMax, wMax);
+        }
+        Expect(!mixer.Interrupted() && minWindowMax > 4000 && maxAmp < 7000,
+            "single +90 ms timestamp jump excludes all 50 ms paused audio");
+    }
+
+    // 7. Sustained +90 ms offset decays cleanly back to normal when packets continue arriving before pause.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 70'000'000;
+        clock.SetOrigin();
+        // Pause between 120 ms and 170 ms after origin.
+        clock.changes = {{clock.origin + 1'200'000, 0, true}, {clock.origin + 1'700'000, 500'000, false}};
+        clock.now = clock.origin + 2'000'000;
+        uint64_t activeCursor = 0;
+        for (int p = 0; p < 20; ++p) {
+            const bool insidePause = (p >= 12 && p < 17);
+            const auto pcm = insidePause ? makeSine(0, kPktFrames, 1733.0, 20000.0)
+                                         : makeSine(activeCursor, kPktFrames, 500.0, 6000.0);
+            if (!insidePause) activeCursor += kPktFrames;
+            const int64_t arrival = clock.origin + (p + 1) * kPktTicks;
+            const int64_t shift = (p < 4) ? 900'000 : 0; // Sustained +90 ms shift for 40 ms, then back to 0 continuously.
+            const int64_t qpc = clock.origin + p * kPktTicks + shift;
+            mixer.MixPacket(0, pcm, kPktFrames, 0, qpc, arrival, clock);
+        }
+        const auto out = drainMixer(mixer, 15 * kPktFrames);
+        int maxAmp = 0;
+        int tailWindowMax = 0;
+        for (size_t i = 0; i < out.size(); ++i) maxAmp = (std::max)(maxAmp, std::abs(static_cast<int>(out[i])));
+        for (size_t i = out.size() - kPktFrames; i < out.size(); ++i) {
+            tailWindowMax = (std::max)(tailWindowMax, std::abs(static_cast<int>(out[i])));
+        }
+        Expect(!mixer.Interrupted() && maxAmp < 7000 && tailWindowMax > 4000,
+            "sustained ahead offset decays on continuous normal packets before pause");
+    }
+
+    // 8. Mix buffer holds >5.5 s write stall without dropping trailing audio to silence.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 80'000'000;
+        clock.SetOrigin();
+        constexpr int packets = 550; // 5.5 s stall before Take() drains
+        clock.now = clock.origin + packets * kPktTicks;
+        for (int p = 0; p < packets; ++p) {
+            const auto pcm = makeSine(static_cast<uint64_t>(p) * kPktFrames, kPktFrames, 500.0, 6000.0);
+            const int64_t qpc = clock.origin + p * kPktTicks;
+            mixer.MixPacket(0, pcm, kPktFrames, 0, qpc, qpc + kPktTicks, clock);
+        }
+        const auto out = drainMixer(mixer, packets * kPktFrames);
+        int minWindowMax = 30000;
+        for (size_t s = 0; s < out.size(); s += kPktFrames) {
+            int wMax = 0;
+            for (size_t i = 0; i < kPktFrames; ++i) wMax = (std::max)(wMax, std::abs(static_cast<int>(out[s + i])));
+            minWindowMax = (std::min)(minWindowMax, wMax);
+        }
+        Expect(!mixer.Interrupted() && minWindowMax > 4000,
+            "mix ring preserves full 5.5 s stalled backlog without silent truncation");
+    }
+
+    // 9. DrainCaptureClient flushes already-released packets before rethrowing mid-batch disconnect error.
+    {
+        struct FakeCaptureClient final : IAudioCaptureClient {
+            std::vector<int16_t> packet0;
+            std::vector<int16_t> packet1;
+            int step = 0;
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+                if (!ppv) return E_POINTER;
+                if (riid == __uuidof(IUnknown) || riid == __uuidof(IAudioCaptureClient)) {
+                    *ppv = static_cast<IAudioCaptureClient*>(this);
+                    return S_OK;
+                }
+                *ppv = nullptr;
+                return E_NOINTERFACE;
+            }
+            ULONG STDMETHODCALLTYPE AddRef() override { return 1; }
+            ULONG STDMETHODCALLTYPE Release() override { return 1; }
+            HRESULT STDMETHODCALLTYPE GetNextPacketSize(UINT32* pNumFramesInNextPacket) override {
+                if (step < 2) {
+                    *pNumFramesInNextPacket = kPktFrames;
+                    return S_OK;
+                }
+                return AUDCLNT_E_DEVICE_INVALIDATED;
+            }
+            HRESULT STDMETHODCALLTYPE GetBuffer(BYTE** ppData, UINT32* pNumFramesToRead, DWORD* pdwFlags,
+                UINT64* pu64DevicePosition, UINT64* pu64QPCPosition) override {
+                if (pu64DevicePosition) *pu64DevicePosition = 0;
+                *pNumFramesToRead = kPktFrames;
+                *pdwFlags = 0;
+                *pu64QPCPosition = static_cast<UINT64>(90'000'000 + step * kPktTicks);
+                *ppData = reinterpret_cast<BYTE*>(step == 0 ? packet0.data() : packet1.data());
+                return S_OK;
+            }
+            HRESULT STDMETHODCALLTYPE ReleaseBuffer(UINT32) override {
+                ++step;
+                return S_OK;
+            }
+        } fake;
+        fake.packet0 = makeSine(0, kPktFrames, 500.0, 5000.0);
+        fake.packet1 = makeSine(kPktFrames, kPktFrames, 500.0, 5000.0);
+
+        std::vector<ScreenRecordingAudio::CapturedPacket> captured;
+        HRESULT caught = S_OK;
+        try {
+            ScreenRecordingAudio::DrainCaptureClient(1, fake, [&](ScreenRecordingAudio::CapturedPacket&& pkt) {
+                captured.push_back(std::move(pkt));
+            });
+        } catch (const winrt::hresult_error& e) {
+            caught = e.code();
+        }
+        const bool preserved = captured.size() == 2 && captured[0].frames == kPktFrames &&
+                               captured[1].frames == kPktFrames && !captured[0].pcm.empty() &&
+                               captured[0].pcm[10] == fake.packet0[10] &&
+                               captured[1].pcm[10] == fake.packet1[10] &&
+                               captured[0].arrivalTick < captured[1].arrivalTick;
+        Expect(caught == AUDCLNT_E_DEVICE_INVALIDATED && preserved,
+            "DrainCaptureClient preserves partial batch before propagating AUDCLNT_E_DEVICE_INVALIDATED");
+    }
+
+    // 10. Sustained +90 ms offset ending right at pause start holds lag packets and drops all 50 ms paused audio.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 100'000'000;
+        clock.SetOrigin();
+        // Pause between 40 ms and 90 ms (2400 frames) after origin.
+        clock.changes = {{clock.origin + 400'000, 0, true}, {clock.origin + 900'000, 500'000, false}};
+        clock.now = clock.origin + 1'400'000;
+        uint64_t activeCursor = 0;
+        for (int p = 0; p < 14; ++p) {
+            const bool insidePause = (p >= 4 && p < 9);
+            const auto pcm = insidePause ? makeSine(0, kPktFrames, 1733.0, 20000.0)
+                                         : makeSine(activeCursor, kPktFrames, 500.0, 6000.0);
+            if (!insidePause) activeCursor += kPktFrames;
+            const int64_t arrival = clock.origin + (p + 1) * kPktTicks;
+            const int64_t shift = (p < 4) ? 900'000 : 0; // Offset disappears cleanly right as pause begins at p=4.
+            const int64_t qpc = clock.origin + p * kPktTicks + shift;
+            mixer.MixPacket(0, pcm, kPktFrames, 0, qpc, arrival, clock);
+        }
+        const auto out = drainMixer(mixer, 9 * kPktFrames);
+        int maxAmp = 0;
+        int minWindowMax = 30000;
+        for (size_t s = 0; s < out.size(); s += kPktFrames) {
+            int wMax = 0;
+            for (size_t i = 0; i < kPktFrames; ++i) {
+                const int a = std::abs(out[s + i]);
+                maxAmp = (std::max)(maxAmp, a);
+                wMax = (std::max)(wMax, a);
+            }
+            minWindowMax = (std::min)(minWindowMax, wMax);
+        }
+        Expect(!mixer.Interrupted() && maxAmp < 7000 && minWindowMax > 4000,
+            "offset disappearing at pause start excludes all 2400 paused frames without interruption");
+    }
+
+    // 11. Prior +9 ms positive jitter followed by TIMESTAMP_ERROR on final pause packet never leaks paused samples.
+    {
+        for (const int64_t errArrivalOffset : {100'000, 104'000}) {
+            ScreenRecordingAudioMixer mixer;
+            ScreenRecordingClock clock;
+            clock.now = 110'000'000;
+            clock.SetOrigin();
+            // Pause between 50 ms and 100 ms after origin.
+            clock.changes = {{clock.origin + 500'000, 0, true}, {clock.origin + 1'000'000, 500'000, false}};
+            clock.now = clock.origin + 1'400'000;
+            uint64_t activeCursor = 0;
+            for (int p = 0; p < 14; ++p) {
+                const bool insidePause = (p >= 5 && p < 10);
+                const auto pcm = insidePause ? makeSine(0, kPktFrames, 1733.0, 20000.0)
+                                             : makeSine(activeCursor, kPktFrames, 500.0, 6000.0);
+                if (!insidePause) activeCursor += kPktFrames;
+                const int64_t jitter = (p == 3 || p == 8) ? 90'000 : 0; // Prior +9 ms forward QPC jitter right before pause end.
+                int64_t arrival = clock.origin + (p + 1) * kPktTicks + jitter;
+                int64_t qpc = clock.origin + p * kPktTicks + jitter;
+                DWORD flags = 0;
+                if (p == 9) {
+                    flags = AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR;
+                    qpc = 0;
+                    arrival = clock.origin + 900'000 + errArrivalOffset; // Ends at pause end (100ms) or straddles (104ms).
+                }
+                mixer.MixPacket(1, pcm, kPktFrames, flags, qpc, arrival, clock);
+            }
+            const auto out = drainMixer(mixer, 9 * kPktFrames);
+            int maxAmp = 0;
+            int tailWindowMax = 0;
+            for (size_t i = 0; i < out.size(); ++i) maxAmp = (std::max)(maxAmp, std::abs(static_cast<int>(out[i])));
+            for (size_t i = out.size() - kPktFrames; i < out.size(); ++i) {
+                tailWindowMax = (std::max)(tailWindowMax, std::abs(static_cast<int>(out[i])));
+            }
+            const bool cleanFlag = (errArrivalOffset == 100'000) ? !mixer.Interrupted() : mixer.Interrupted();
+            Expect(cleanFlag && maxAmp < 7000 && tailWindowMax > 4000,
+                "TIMESTAMP_ERROR after +9 ms jitter drops ambiguous pause-boundary audio cleanly");
+        }
+    }
+
+    // 12. ResetSource flushes unconfirmed pendingAhead frames from the prior device before resetting state.
+    {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 120'000'000;
+        clock.SetOrigin();
+        clock.now = clock.origin + 1'000'000;
+        // Two +90 ms ahead packets (960 frames) held unconfirmed before endpoint hot-swap.
+        for (int p = 0; p < 2; ++p) {
+            const auto pcm = makeSine(static_cast<uint64_t>(p) * kPktFrames, kPktFrames, 500.0, 6000.0);
+            const int64_t arrival = clock.origin + (p + 1) * kPktTicks;
+            const int64_t qpc = clock.origin + p * kPktTicks + 900'000;
+            mixer.MixPacket(0, pcm, kPktFrames, 0, qpc, arrival, clock);
+        }
+        mixer.ResetSource(0);
+        // New device begins at packet #2 with startup DATA_DISCONTINUITY.
+        const auto pcm2 = makeSine(2 * kPktFrames, kPktFrames, 500.0, 6000.0);
+        mixer.MixPacket(0, pcm2, kPktFrames, AUDCLNT_BUFFERFLAGS_DATA_DISCONTINUITY,
+            clock.origin + 2 * kPktTicks, clock.origin + 3 * kPktTicks, clock);
+        const auto out = drainMixer(mixer, 3 * kPktFrames);
+        int minWindowMax = 30000;
+        for (size_t s = 0; s < out.size(); s += kPktFrames) {
+            int wMax = 0;
+            for (size_t i = 0; i < kPktFrames; ++i) wMax = (std::max)(wMax, std::abs(static_cast<int>(out[s + i])));
+            minWindowMax = (std::min)(minWindowMax, wMax);
+        }
+        Expect(!mixer.Interrupted() && minWindowMax > 4000,
+            "ResetSource preserves all 960 unconfirmed pendingAhead frames across hot-swap");
+    }
+    // Keep both the timing and the output checks independent of the chosen bias.
+    for (int scenario = 0; scenario < 4; ++scenario) {
+        ScreenRecordingAudioMixer mixer;
+        ScreenRecordingClock clock;
+        clock.now = 130'000'000;
+        clock.SetOrigin();
+        constexpr int pausePacket = 120;
+        constexpr int resumePacket = 125;
+        constexpr int endPacket = 150;
+        const int64_t pause = clock.origin + pausePacket * kPktTicks;
+        const int64_t resume = clock.origin + resumePacket * kPktTicks;
+        const std::vector<int16_t> active(kPktFrames * ScreenRecordingAudioMixer::Channels, 6000);
+        const std::vector<int16_t> suspended(kPktFrames * ScreenRecordingAudioMixer::Channels, 20000);
+        bool leaked = false;
+        const auto take = [&](uint32_t frames) {
+            const auto block = mixer.Take(frames);
+            leaked |= std::ranges::any_of(block, [](int16_t sample) { return std::abs(sample) > 6000; });
+            return block.back();
+        };
+
+        for (int p = 0; p < endPacket; ++p) {
+            if (scenario == 1 && p >= pausePacket - 15 && p < pausePacket) continue;
+            const int64_t tick = clock.origin + p * kPktTicks;
+            clock.now = tick + kPktTicks;
+            if (clock.now >= pause && clock.changes.empty()) clock.changes.push_back({pause, 0, true});
+            if (clock.now == resume) clock.changes.push_back({resume, resume - pause, false});
+
+            int64_t bias = 54 * kPktTicks;
+            if (scenario == 1) bias = p < pausePacket ? 9 * kPktTicks : 0;
+            if (scenario == 2 && p >= pausePacket) bias -= 90'000;
+            if (scenario == 3 && p >= pausePacket - 2) {
+                bias += 2 * kPktTicks;
+                if (p == pausePacket - 1) bias += 9 * kPktTicks;
+            }
+            const bool paused = p >= pausePacket && p < resumePacket;
+            mixer.MixPacket(0, paused ? suspended : active, kPktFrames, 0, tick + bias, clock.now, clock);
+            const auto limit = ScreenRecordingAudioMixer::Frames(clock.At(clock.now).mediaTime - 2'500'000);
+            while (limit - mixer.WrittenFrames() >= ScreenRecordingAudioMixer::BlockFrames) {
+                take(ScreenRecordingAudioMixer::BlockFrames);
+            }
+        }
+        mixer.Flush(clock);
+        constexpr int64_t outputFrames = (endPacket - resumePacket + pausePacket) * kPktFrames;
+        int16_t lastSample = 0;
+        while (mixer.WrittenFrames() < outputFrames) {
+            lastSample = take(static_cast<uint32_t>(outputFrames - mixer.WrittenFrames()));
+        }
+        constexpr std::array messages{
+            "steady render-ahead excludes suspended samples",
+            "bias loss following a 150 ms packet gap excludes suspended samples",
+            "a 9 ms bias drop excludes suspended samples",
+            "a lone outlier in three ahead packets cannot move suspended samples into output",
+        };
+        Expect(!leaked && lastSample == 6000, messages[scenario]);
+    }
+
+}
+
 static void CheckRecordingAreaFilter() {
     std::array<DWORD, 24> source{};
     for (size_t y = 0; y < 3; ++y) {
@@ -289,6 +779,7 @@ int main()
     }
     CheckRecordingTrail();
     CheckRecordingRippleDelivery();
+    CheckRecordingAudioMixer();
     CheckRecordingAreaFilter();
     ScreenRecordingClock clock;
     clock.now = 1'000;

@@ -297,8 +297,8 @@ struct Mp4Writer {
         WriteSample(stream, pending.get(), start, end);
         wroteSample = true;
         videoEnd = end;
-        // Give both shared-mode endpoints time to deliver samples for this video interval.
-        if (audio) WriteAudioUntil(end - 1'000'000, false);
+        // Give both shared-mode endpoints and any endpoint lag time to deliver samples before Take() advances.
+        if (audio) WriteAudioUntil(end - 2'500'000, false);
     }
 
     void WriteAudioUntil(int64_t end, bool flush) {
@@ -556,7 +556,16 @@ void CaptureFrames(HMONITOR monitor, const RECT& monitorRect, const RECT& select
         hadEffects = hasEffects;
         composedLast = true;
     };
-    while (!stop.stop_requested()) {
+    const auto flushAudio = [&] {
+        if constexpr (requires { writer.audio; }) {
+            if (writer.audio && control.started.load()) {
+                control.ReadClock(clock);
+                writer.audio->Pump(clock, true);
+            }
+        }
+    };
+    try {
+        while (!stop.stop_requested()) {
         const auto now = Clock::now();
         const bool requestedCursor = control.includeCursor.load();
         if (includeCursor != requestedCursor) {
@@ -645,6 +654,7 @@ void CaptureFrames(HMONITOR monitor, const RECT& monitorRect, const RECT& select
 
         if (!control.started.load()) {
             pending.start = 0;
+            control.ReadClock(clock);
             clock.SetOrigin();
             if constexpr (requires { writer.audio; }) {
                 if (writer.audio) writer.audio->Start();
@@ -656,13 +666,12 @@ void CaptureFrames(HMONITOR monitor, const RECT& monitorRect, const RECT& select
         }
         pending.end = pending.start + 1;
         pending.ready = true;
-    }
-    if constexpr (requires { writer.audio; }) {
-        if (writer.audio && pending.ready) {
-            control.ReadClock(clock);
-            writer.audio->Pump(clock, true);
         }
+    } catch (...) {
+        flushAudio();
+        throw;
     }
+    flushAudio();
     if (stop.stop_requested() && pending.ready && (control.composite || control.outputEffects)) {
         renderFrame(lastOutputTime, false);
     }
