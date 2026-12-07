@@ -268,6 +268,10 @@ inline constexpr wchar_t kLegacyDeepSeekTranslationProviderId[] =
     L"builtin.deepseek.default";
 inline constexpr wchar_t kDefaultTranslationProviderId[] =
     L"builtin.google-translate-community.default";
+inline constexpr wchar_t kIndexTranslateProviderId[] = L"builtin.index-translate.default";
+inline constexpr wchar_t kIndexTranslatePresetKind[] = L"index-translate";
+inline constexpr wchar_t kIndexTranslateProviderName[] = L"Index-Translate (Bilibili)";
+inline constexpr wchar_t kIndexTranslateModel[] = L"Index-Translate-35B-A3B";
 inline constexpr wchar_t kDefaultTranslationPromptId[] =
     L"builtin.accurate.v1";
 inline constexpr size_t kMaxTranslationCustomModels = 50;
@@ -378,6 +382,15 @@ struct TranslationSettings {
         profile.model.clear();
         profile.reasoningMode = TranslationReasoningMode::Off;
         providerProfiles.push_back(std::move(profile));
+        providerProfiles.push_back(TranslationProviderProfile{
+            .id = kIndexTranslateProviderId,
+            .displayName = kIndexTranslateProviderName,
+            .presetKind = kIndexTranslatePresetKind,
+            .adapterKind = TranslationAdapterKind::OpenAIChatCompletions,
+            .authMode = TranslationAuthMode::None,
+            .model = kIndexTranslateModel,
+            .credentialRef = L"",
+        });
     }
 
     bool operator==(const TranslationSettings&) const = default;

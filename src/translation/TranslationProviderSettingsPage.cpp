@@ -1146,6 +1146,8 @@ void RenderProfile(HWND page, ProviderPageState& state) {
         profile->customModel ? BST_CHECKED : BST_UNCHECKED, 0);
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_CUSTOM_MODEL),
         capabilities.allowsCustomModel);
+    EnableWindow(GetDlgItem(page, IDC_PROVIDER_MODEL),
+        capabilities.allowsCustomModel || (preset && preset->models.size() > 1));
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_REMOVE_MODEL),
         CanRemoveCurrentModel(*profile));
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_ENDPOINT),
@@ -1210,8 +1212,9 @@ void RenderProfile(HWND page, ProviderPageState& state) {
     const bool catalogDefaultSelected = hasCatalog &&
         profile->model == preset->models.front() && !profile->customModel;
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_RESTORE_MODELS),
-        hasCatalog && (!profile->customModels.empty() || !catalogDefaultSelected));
-    EnableWindow(GetDlgItem(page, IDC_PROVIDER_MANAGE_MODELS), llm);
+        capabilities.allowsCustomModel && hasCatalog &&
+        (!profile->customModels.empty() || !catalogDefaultSelected));
+    EnableWindow(GetDlgItem(page, IDC_PROVIDER_MANAGE_MODELS), capabilities.allowsCustomModel);
 }
 
 void ReadControlsIntoProfile(

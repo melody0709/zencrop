@@ -109,6 +109,11 @@ private:
     int m_lastSurfaceHeight = 0;
     bool m_restoringLayeredStyle = false;
     bool m_layeredRecoveryPosted = false;
+    int m_wheelOpacityAccum = 0;
+    bool m_applyingProgrammaticZoom = false;
+    bool m_programmaticZoomHandledSize = false;
+    int m_expectedZoomWndWidth = 0;
+    int m_expectedZoomWndHeight = 0;
 
     static const wchar_t* ClassName;
     static void RegisterWindowClass();

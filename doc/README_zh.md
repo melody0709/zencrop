@@ -1,4 +1,4 @@
-# ZenCrop v3.7.1
+# ZenCrop v3.7.3
 
 浏览器网页元素自动选框使用可选的 [Chrome/Edge 配套扩展](../extensions/browser-companion/README.md)（可在“设置 ➔ 常规 ➔ 打开扩展目录”一键直达）；未安装时默认选择浏览器整窗或手动框选，待机 0% 性能负担。
 
@@ -143,6 +143,7 @@ MP4 默认使用 H.264，硬件编码通过开录检查后会自动启用。选�
 - **Always On Top 标签页**: 边框显示开关、颜色（系统强调色或自定义）、透明度、粗细、圆角、内收、AOT 快捷键自定义
 - **OCR 标签页**: OCR 字体大小、结果置顶、OCR 模式（Windows OCR / PP-OCRv6 Local / PaddleOCR-VL 1.6 Local / PaddleOCR Cloud）、模型目录及"Manage Models..."下载按钮（HuggingFace/ModelScope、断点续传、SHA-256 校验）、PP-OCRv6 模型变体（small/medium）与线程数、PaddleOCR Cloud 设置（固定 PaddleOCR-VL-1.6、API 地址/Token/超时）、文档解析选项（版面阈值档位、图表/图片/印章识别、页眉页脚/脚注控制）、双 OCR 快捷键自定义
 - **Translate 标签页**: 启用划词翻译、配置 `Shift+A` 快捷键和模拟复制兜底、选择直接机器翻译或 LLM 提供商、管理 endpoint/model/凭据以及结果窗口行为
+  - 在 **设置 → 翻译 → 服务商** 选择 **Index-Translate (Bilibili)**，即可免 API Key 翻译划词和 OCR 结果。该实验性预设固定使用 `Index-Translate-35B-A3B`，待译文本发送至哔哩哔哩的公网服务。
 
 本地 OCR 引擎需要模型文件。通过设置 → OCR 中的 **Manage Models...** 按钮在应用内下载。手动下载说明参见 [docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md](../docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md)。
 

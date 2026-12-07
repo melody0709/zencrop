@@ -258,6 +258,15 @@ std::vector<TranslationProviderPreset> BuildPresets() {
     custom.capabilities.endpoint = L"";
     custom.capabilities.dataHost = L"";
 
+    auto indexTranslate = buildOpenAiCompatiblePreset(
+        kIndexTranslatePresetKind, kIndexTranslateProviderName,
+        L"https://index-translate.bilibili.com/v1/chat/completions",
+        L"index-translate.bilibili.com", {kIndexTranslateModel});
+    indexTranslate.capabilities.authModes = {TranslationAuthMode::None};
+    indexTranslate.capabilities.requiresApiKey = false;
+    indexTranslate.capabilities.allowsCustomModel = false;
+    indexTranslate.capabilities.maturity = ProviderMaturity::Experimental;
+
     TranslationProviderPreset ollama;
     ollama.kind = L"ollama";
     ollama.displayName = L"Ollama";
@@ -372,6 +381,7 @@ std::vector<TranslationProviderPreset> BuildPresets() {
         siliconflow,
         xiaomiMimo,
         openrouter,
+        indexTranslate,
         custom,
         ollama,
         googleCloud,
@@ -424,15 +434,16 @@ std::vector<TranslationProviderPreset> BuildPresets() {
         const std::wstring nativeBase = geminiNative
             ? L"https://generativelanguage.googleapis.com/v1beta/"
             : BaseUrlFromRequestEndpoint(preset.endpoint, true);
+        const bool canFetchModels = preset.capabilities.allowsCustomModel;
         preset.protocols.push_back(ProviderProtocolOption{
             .adapter = preset.adapterKind,
             .label = AdapterDisplayLabel(preset.adapterKind),
             .baseUrl = preset.kind == L"custom-openai-compatible"
                 ? std::wstring() : nativeBase,
-            .modelListPath = ollamaNative ? L"api/tags" : L"models",
-            .modelListProtocol = geminiNative ? ModelListProtocol::GoogleModels
-                : (ollamaNative ? ModelListProtocol::OllamaTags
-                                : ModelListProtocol::OpenAiData),
+            .modelListPath = !canFetchModels ? L"" : (ollamaNative ? L"api/tags" : L"models"),
+            .modelListProtocol = !canFetchModels ? ModelListProtocol::None
+                : (geminiNative ? ModelListProtocol::GoogleModels
+                    : (ollamaNative ? ModelListProtocol::OllamaTags : ModelListProtocol::OpenAiData)),
         });
         if (preset.kind == L"custom-openai-compatible") {
             // The user supplies the base URL; the protocol decides the request
@@ -793,6 +804,7 @@ const TranslationProviderPreset* FindBuiltInProviderPreset(
         const wchar_t* presetKind;
     } mappings[] = {
         {kDefaultTranslationProviderId, L"google-translate-community"},
+        {kIndexTranslateProviderId, kIndexTranslatePresetKind},
         {kLegacyDeepSeekTranslationProviderId, L"deepseek"},
         {L"builtin.openai.default", L"openai"},
         {L"builtin.gemini.default", L"gemini"},
@@ -982,6 +994,7 @@ bool RememberCustomModelId(
     std::wstring value = model;
     TrimModelIdentifier(value);
     const auto* preset = ResolveProfilePreset(profile);
+    if (preset && !preset->capabilities.allowsCustomModel) return false;
     if (value.empty() || value.size() > kMaxTranslationModelLength) return false;
     // A user- or vendor-supplied id is refused rather than repaired: an id whose
     // characters would have to be escaped in a request URL never enters the pool
@@ -1077,6 +1090,13 @@ bool RememberCustomModelLabels(
 void RememberCustomModel(TranslationProviderProfile& profile) {
     TrimModelIdentifier(profile.model);
     const auto* preset = ResolveProfilePreset(profile);
+    if (preset && !preset->capabilities.allowsCustomModel && !preset->models.empty()) {
+        if (!IsModelPolicyKnown(*preset, profile.model)) profile.model = preset->models.front();
+        profile.customModel = false;
+        profile.customModels.clear();
+        profile.customModelLabels.clear();
+        return;
+    }
     // The pool only ever holds ids the catalog does not publish, so drop the
     // catalog entries first: this keeps "remembered" and "listed" from drifting
     // apart on paths that never reach the persistence codec.

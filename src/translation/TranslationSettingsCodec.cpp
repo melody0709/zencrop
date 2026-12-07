@@ -193,18 +193,14 @@ TranslationProviderProfile DefaultDeepSeekProfile() {
     return profile;
 }
 
-TranslationProviderProfile DefaultGoogleCommunityProfile() {
-    return TranslationSettings{}.providerProfiles.front();
-}
-
-void EnsureDefaultGoogleCommunityProfile(TranslationSettings& settings) {
-    const auto existing = std::find_if(
-        settings.providerProfiles.begin(), settings.providerProfiles.end(),
-        [](const TranslationProviderProfile& profile) {
-            return profile.id == kDefaultTranslationProviderId;
-        });
-    if (existing == settings.providerProfiles.end()) {
-        settings.providerProfiles.push_back(DefaultGoogleCommunityProfile());
+void EnsureDefaultTranslationProfiles(TranslationSettings& settings) {
+    TranslationSettings defaults;
+    for (auto& builtIn : defaults.providerProfiles) {
+        if (std::ranges::none_of(settings.providerProfiles, [&](const auto& profile) {
+                return profile.id == builtIn.id;
+            })) {
+            settings.providerProfiles.push_back(std::move(builtIn));
+        }
     }
 }
 
@@ -933,11 +929,9 @@ bool ParseTranslationSection(
             }
         }
         if (settings.providerProfiles.empty()) {
-            settings.providerProfiles.push_back(DefaultGoogleCommunityProfile());
             settings.activeProviderId = kDefaultTranslationProviderId;
-        } else {
-            EnsureDefaultGoogleCommunityProfile(settings);
         }
+        EnsureDefaultTranslationProfiles(settings);
         settings.schemaVersion = kTranslationSettingsSchemaVersion;
         settings.schemaSupported = true;
         return true;
@@ -1015,11 +1009,7 @@ bool NormalizeTranslationSettingsForPersistence(
     settings.translationPreviewZoomFactor = (std::clamp)(settings.translationPreviewZoomFactor,
         kTranslationPreviewZoomMin, kTranslationPreviewZoomMax);
 
-    if (settings.providerProfiles.empty()) {
-        settings.providerProfiles.push_back(DefaultGoogleCommunityProfile());
-    } else {
-        EnsureDefaultGoogleCommunityProfile(settings);
-    }
+    EnsureDefaultTranslationProfiles(settings);
     std::set<std::wstring> providerIds;
     for (auto& profile : settings.providerProfiles) {
         if (!IsSafeIdentifier(profile.id, 128) ||

@@ -1,4 +1,4 @@
-# ZenCrop v3.7.1
+# ZenCrop v3.7.3
 
 Browser webpage selection uses the optional [Chrome/Edge companion](extensions/browser-companion/README.md) (accessible via Settings ➔ General ➔ "Open Extension Folder..."); without it, standard full-window and manual box selection remain available with zero standby overhead.
 
@@ -139,6 +139,7 @@ Right-click the tray icon → **Settings** to open the tabbed settings dialog:
 - **Always On Top tab**: Border visibility, color (system accent or custom), opacity, thickness, rounded corners, inset, AOT hotkey customization
 - **OCR tab**: OCR font size, result-on-top, OCR mode (Windows OCR / PP-OCRv6 Local / PaddleOCR-VL 1.6 Local / PaddleOCR Cloud), model directory with "Manage Models..." download button (HuggingFace/ModelScope, resume, SHA-256 verify), PP-OCRv6 variant (small/medium) & threads, PaddleOCR Cloud settings (PaddleOCR-VL-1.6, API URL/token, timeout), document parsing options (layout threshold profile, chart/image/seal recognition, header/footer/footnote control), dual OCR hotkey customization
 - **Translate tab**: Enable selection translation, configure the `Shift+A` hotkey and clipboard fallback, choose direct machine-translation or LLM providers, manage provider endpoints/models/credentials, and control result-window behavior
+  - Select **Index-Translate (Bilibili)** in **Settings → Translate → Provider** to translate selected text and OCR results without an API key. This experimental preset uses `Index-Translate-35B-A3B` and sends the text to Bilibili's public service.
 
 Local OCR engines require model files. Use the **Manage Models...** button in Settings → OCR to download them in-app. See [docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md](docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md) for manual download instructions.
 

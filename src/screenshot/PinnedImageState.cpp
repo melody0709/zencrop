@@ -1,15 +1,9 @@
 #include "screenshot/PinnedImageState.h"
 
 #include <algorithm>
-#include <array>
 #include <cmath>
 
 namespace {
-
-constexpr std::array<double, 20> kPinZoomPresets = {
-    0.10, 0.15, 0.20, 0.25, 0.33, 0.50, 0.67, 0.75, 0.80, 0.90,
-    1.00, 1.10, 1.25, 1.50, 1.75, 2.00, 2.50, 3.00, 4.00, 5.00
-};
 
 int NormalizedQuarterTurnsLocal(int turns) {
     int r = turns % 4;
@@ -50,45 +44,17 @@ double PinNextWheelZoom(double currentZoom, int wheelDelta, bool fineStep) {
     const double cur = PinClampZoom(currentZoom);
     if (wheelDelta == 0) return cur;
 
-    int notches = 1;
-    const int absDelta = std::abs(wheelDelta);
-    if (absDelta >= WHEEL_DELTA) {
-        notches = (std::min)(8, absDelta / WHEEL_DELTA);
-    }
-    const bool zoomIn = wheelDelta > 0;
+    const double notches = (std::clamp)(
+        static_cast<double>(wheelDelta) / static_cast<double>(WHEEL_DELTA),
+        -8.0, 8.0);
+    const double stepFactor = fineStep ? 1.01 : 1.05;
+    double next = cur * std::pow(stepFactor, notches);
 
-    if (fineStep) {
-        double next = cur;
-        for (int i = 0; i < notches; ++i) {
-            double step = 0.02;
-            if (next < 0.50 - 1e-6) step = 0.01;
-            else if (next >= 1.50 - 1e-6) step = 0.05;
-            next = PinClampZoom(next + (zoomIn ? step : -step));
-        }
-        return std::round(next * 100.0) / 100.0;
-    }
-
-    double next = cur;
-    for (int step = 0; step < notches; ++step) {
-        if (zoomIn) {
-            double found = kPinZoomPresets.back();
-            for (double preset : kPinZoomPresets) {
-                if (preset > next + 1e-4) {
-                    found = preset;
-                    break;
-                }
-            }
-            next = found;
-        } else {
-            double found = kPinZoomPresets.front();
-            for (auto it = kPinZoomPresets.rbegin(); it != kPinZoomPresets.rend(); ++it) {
-                if (*it < next - 1e-4) {
-                    found = *it;
-                    break;
-                }
-            }
-            next = found;
-        }
+    // Snap cleanly to exact 1.00 when returning through 100% within 0.5%,
+    // without pulling micro-scrolls back when moving away from 1.00.
+    const bool crossedOne = (cur < 1.0 && next >= 1.0) || (cur > 1.0 && next <= 1.0);
+    if (std::abs(next - 1.0) < 1e-6 || (crossedOne && std::abs(next - 1.0) < 0.005)) {
+        next = 1.0;
     }
     return PinClampZoom(next);
 }

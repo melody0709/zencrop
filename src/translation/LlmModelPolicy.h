@@ -41,6 +41,7 @@ enum class ReasoningWireFormat {
     OllamaThink,
     ThinkingDisabled,
     ThinkingAndHistoryDisabled,
+    ChatTemplateThinkingDisabled,
     // The OpenAI parameter name and value set, sent at the top level:
     // `reasoning_effort: "none" | "minimal" | "low" | "medium" | "high"`. This is
     // what the OpenAI-compatible surface of the vendors that do not document a

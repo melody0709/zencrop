@@ -1810,13 +1810,24 @@ int main() {
             ps.imageHeight = 200;
             ps.showBorderShadow = false;
 
-            Expect(PinNextWheelZoom(1.0, WHEEL_DELTA, false) == 1.10, "preset zoom in 1.0 -> 1.10");
-            Expect(PinNextWheelZoom(1.0, -WHEEL_DELTA, false) == 0.90, "preset zoom out 1.0 -> 0.90");
+            Expect(std::abs(PinNextWheelZoom(1.0, WHEEL_DELTA, false) - 1.05) < 1e-6, "proportional zoom in 1.0 -> 1.05 (5%)");
+            Expect(std::abs(PinNextWheelZoom(1.05, -WHEEL_DELTA, false) - 1.00) < 1e-6, "proportional zoom out 1.05 -> 1.00");
+            Expect(std::abs(PinNextWheelZoom(1.0, -WHEEL_DELTA, false) - (1.0 / 1.05)) < 1e-6, "proportional zoom out 1.0 -> 1/1.05");
+            Expect(std::abs(PinNextWheelZoom(2.0, WHEEL_DELTA, false) - 2.10) < 1e-6, "proportional zoom in 2.0 -> 2.10 (5%)");
+            Expect(std::abs(PinNextWheelZoom(0.40, WHEEL_DELTA, false) - 0.42) < 1e-6, "proportional zoom in 0.40 -> 0.42 (5%)");
             Expect(PinNextWheelZoom(5.0, WHEEL_DELTA, false) == 5.00, "zoom clamps at 5.00");
             Expect(PinNextWheelZoom(0.10, -WHEEL_DELTA, false) == 0.10, "zoom clamps at 0.10");
-            Expect(std::abs(PinNextWheelZoom(1.0, WHEEL_DELTA, true) - 1.02) < 1e-6, "fine zoom 1.0 -> 1.02");
-            Expect(std::abs(PinNextWheelZoom(0.40, WHEEL_DELTA, true) - 0.41) < 1e-6, "fine zoom 0.40 -> 0.41");
-            Expect(std::abs(PinNextWheelZoom(2.00, WHEEL_DELTA, true) - 2.05) < 1e-6, "fine zoom 2.00 -> 2.05");
+            Expect(std::abs(PinNextWheelZoom(1.0, WHEEL_DELTA, true) - 1.01) < 1e-6, "fine zoom 1.0 -> 1.01 (1%)");
+            Expect(std::abs(PinNextWheelZoom(2.00, WHEEL_DELTA, true) - 2.02) < 1e-6, "fine zoom 2.00 -> 2.02 (1%)");
+
+            double touchpadZoom = 1.0;
+            for (int i = 0; i < 5; ++i) {
+                touchpadZoom = PinNextWheelZoom(touchpadZoom, 24, false);
+            }
+            Expect(std::abs(touchpadZoom - 1.05) < 1e-6, "5x delta=24 touchpad ticks accumulate to exact 1.05");
+
+            Expect(PinNextWheelZoom(0.955, WHEEL_DELTA, false) == 1.0, "crossing 1.0 within 0.5% snaps cleanly to 1.0");
+            Expect(PinNextWheelZoom(1.0, 2, false) > 1.0, "micro-scroll moving away from 1.0 does not snap back");
 
             const RECT curRc = { 100, 100, 500, 300 }; // 400x200 at zoom=1.0
             const POINT cursorAnchor = { 300, 200 };  // exact center
@@ -2353,6 +2364,35 @@ int main() {
                 pin->SetAnnotationEditMode(true);
                 Expect(pin->IsAnnotationEditActive() && findToolbar() != nullptr,
                     "annotation toolbar reopens with replacement image");
+
+                // 18f. Wheel zoom step (5% proportional) and sub-notch touchpad preservation.
+                pin->SetAnnotationEditMode(false);
+                SendMessageW(pinHwnd, WM_COMMAND, IDM_PIN_RESET_ZOOM_100, 0);
+                RECT rc100 = {};
+                GetWindowRect(pinHwnd, &rc100);
+                const int w100 = static_cast<int>(rc100.right - rc100.left);
+                const int marginPx = w100 - imgW;
+                const LPARAM wheelPos = MAKELPARAM((rc100.left + rc100.right) / 2, (rc100.top + rc100.bottom) / 2);
+
+                SendMessageW(pinHwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, WHEEL_DELTA), wheelPos);
+                RECT rcUp = {};
+                GetWindowRect(pinHwnd, &rcUp);
+                Expect((rcUp.right - rcUp.left) == static_cast<int>(std::lround(imgW * 1.05)) + marginPx,
+                    "PinnedZoom: single wheel notch zooms by 5%");
+
+                SendMessageW(pinHwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<WORD>(static_cast<short>(-WHEEL_DELTA))), wheelPos);
+                RECT rcBack = {};
+                GetWindowRect(pinHwnd, &rcBack);
+                Expect((rcBack.right - rcBack.left) == w100,
+                    "PinnedZoom: opposite wheel notch returns cleanly to 100%");
+
+                for (int i = 0; i < 15; ++i) {
+                    SendMessageW(pinHwnd, WM_MOUSEWHEEL, MAKEWPARAM(0, 8), wheelPos);
+                }
+                RECT rcTouchpad = {};
+                GetWindowRect(pinHwnd, &rcTouchpad);
+                Expect((rcTouchpad.right - rcTouchpad.left) == static_cast<int>(std::lround(imgW * 1.05)) + marginPx,
+                    "PinnedZoom: 15x delta=8 sub-notch events accumulate smoothly to 5%");
             }
 
             pin.reset();

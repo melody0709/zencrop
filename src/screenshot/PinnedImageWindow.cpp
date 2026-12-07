@@ -1133,13 +1133,35 @@ void PinnedImageWindow::ApplyZoomAtCursor(double newZoom, POINT cursorScreen) {
     GetWindowRect(m_window, &curRc);
     const RECT nextRc = PinComputeCursorAnchoredZoomRect(
         curRc, cursorScreen, oldMargin, newMargin, m_state.zoom, m_state);
+    const int expectedW = static_cast<int>(nextRc.right - nextRc.left);
+    const int expectedH = static_cast<int>(nextRc.bottom - nextRc.top);
+    m_expectedZoomWndWidth = expectedW;
+    m_expectedZoomWndHeight = expectedH;
+    m_programmaticZoomHandledSize = false;
+    m_applyingProgrammaticZoom = true;
     SetWindowPos(m_window, nullptr, nextRc.left, nextRc.top,
-        nextRc.right - nextRc.left, nextRc.bottom - nextRc.top,
+        expectedW, expectedH,
         SWP_NOZORDER | SWP_NOACTIVATE);
-    UpdateLayeredSurface();
-    if (m_annotationEditActive && m_annotationToolbar) {
-        m_annotationToolbar->RepositionAroundOwner();
+    m_applyingProgrammaticZoom = false;
+    m_expectedZoomWndWidth = 0;
+    m_expectedZoomWndHeight = 0;
+
+    RECT actualRc = {};
+    if (GetWindowRect(m_window, &actualRc) != FALSE &&
+        m_transformedWidth > 0 &&
+        ((actualRc.right - actualRc.left) != expectedW ||
+         (actualRc.bottom - actualRc.top) != expectedH)) {
+        const int actualCw = (std::max)(1, static_cast<int>((actualRc.right - actualRc.left) - newMargin * 2));
+        m_state.zoom = PinClampZoom(static_cast<double>(actualCw) / static_cast<double>(m_transformedWidth));
     }
+
+    if (!m_programmaticZoomHandledSize) {
+        UpdateLayeredSurface();
+        if (m_annotationEditActive && m_annotationToolbar) {
+            m_annotationToolbar->RepositionAroundOwner();
+        }
+    }
+    m_programmaticZoomHandledSize = false;
 }
 
 void PinnedImageWindow::ResetZoomTo100() {
@@ -1530,10 +1552,21 @@ LRESULT PinnedImageWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LP
             if (!m_state.thumbnailMode && !(m_state.collapsedToEdge && !m_state.edgeExpanded) && m_transformedWidth > 0) {
                 RECT rc = {};
                 GetWindowRect(hwnd, &rc);
-                const UINT dpi = (std::max)(96u, GetDpiForWindow(hwnd));
-                const int margin = PinFrameMarginPx(m_state, dpi);
-                const int cw = (std::max)(1, static_cast<int>((rc.right - rc.left) - margin * 2));
-                m_state.zoom = PinClampZoom(static_cast<double>(cw) / static_cast<double>(m_transformedWidth));
+                const int wndW = static_cast<int>(rc.right - rc.left);
+                const int wndH = static_cast<int>(rc.bottom - rc.top);
+                const bool matchesProgrammaticZoom =
+                    m_applyingProgrammaticZoom &&
+                    wndW == m_expectedZoomWndWidth &&
+                    wndH == m_expectedZoomWndHeight;
+                if (!matchesProgrammaticZoom) {
+                    const UINT dpi = (std::max)(96u, GetDpiForWindow(hwnd));
+                    const int margin = PinFrameMarginPx(m_state, dpi);
+                    const int cw = (std::max)(1, wndW - margin * 2);
+                    m_state.zoom = PinClampZoom(static_cast<double>(cw) / static_cast<double>(m_transformedWidth));
+                }
+            }
+            if (m_applyingProgrammaticZoom) {
+                m_programmaticZoomHandledSize = true;
             }
             UpdateLayeredSurface();
             if (m_annotationEditActive && m_annotationToolbar) {
@@ -1760,9 +1793,18 @@ LRESULT PinnedImageWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LP
         const bool ctrl = (GET_KEYSTATE_WPARAM(wParam) & MK_CONTROL) != 0 || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GET_KEYSTATE_WPARAM(wParam) & MK_SHIFT) != 0 || (GetKeyState(VK_SHIFT) & 0x8000) != 0;
         if (shift) {
-            AdjustOpacity(delta > 0 ? 5 : -5);
+            if ((delta > 0 && m_wheelOpacityAccum < 0) || (delta < 0 && m_wheelOpacityAccum > 0)) {
+                m_wheelOpacityAccum = 0;
+            }
+            m_wheelOpacityAccum += delta;
+            const int steps = m_wheelOpacityAccum / WHEEL_DELTA;
+            if (steps != 0) {
+                m_wheelOpacityAccum -= steps * WHEEL_DELTA;
+                AdjustOpacity(steps * 5);
+            }
             return 0;
         }
+        m_wheelOpacityAccum = 0;
         if (m_state.locked) return 0;
         POINT ptScreen = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         const double nextZoom = PinNextWheelZoom(m_state.zoom, delta, ctrl);

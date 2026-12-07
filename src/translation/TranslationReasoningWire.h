@@ -90,6 +90,11 @@ inline void ApplyReasoningWireFormatToJson(
             body["reasoning_history"] = "disabled";
         }
         break;
+    case ReasoningWireFormat::ChatTemplateThinkingDisabled:
+        if (mode == TranslationReasoningMode::Off) {
+            body["chat_template_kwargs"] = {{"enable_thinking", false}};
+        }
+        break;
     case ReasoningWireFormat::OpenAiReasoningEffort:
         if (mode == TranslationReasoningMode::Off) {
             body["reasoning_effort"] = "none";

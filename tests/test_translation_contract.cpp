@@ -3621,7 +3621,7 @@ int TestProviderPromptAndSchemaContracts() {
     TranslationSettings freshDefaults;
     const auto& freshDefaultProfile = freshDefaults.providerProfiles.front();
     if (freshDefaults.schemaVersion != 8 ||
-        freshDefaults.providerProfiles.size() != 1 ||
+        freshDefaults.providerProfiles.size() != 2 ||
         freshDefaults.activeProviderId != kDefaultTranslationProviderId ||
         freshDefaultProfile.id != kDefaultTranslationProviderId ||
         freshDefaultProfile.presetKind != L"google-translate-community" ||
@@ -3632,11 +3632,18 @@ int TestProviderPromptAndSchemaContracts() {
         freshDefaultProfile.temperature.has_value()) {
         return 172;
     }
+    const auto& indexTranslate = freshDefaults.providerProfiles.back();
+    if (indexTranslate.id != kIndexTranslateProviderId || !indexTranslate.enabled ||
+        indexTranslate.authMode != TranslationAuthMode::None ||
+        !indexTranslate.credentialRef.empty() || indexTranslate.model != kIndexTranslateModel ||
+        !IsSupportedProviderProfile(indexTranslate, &error) || SupportsModelListing(indexTranslate) ||
+        GetCapabilities(indexTranslate).allowsCustomModel) return 1181;
     const auto addableDefaults =
         ListAddableTranslationProviderPresets(freshDefaults);
     if (std::any_of(addableDefaults.begin(), addableDefaults.end(),
             [](const TranslationProviderPreset& preset) {
-                return preset.kind == L"google-translate-community";
+                return preset.kind == L"google-translate-community" ||
+                    preset.kind == kIndexTranslatePresetKind;
             })) return 329;
     auto defaultEngine = CreateTranslationEngine(
         freshDefaults, error, std::make_shared<CaptureTranslationTransport>(),
@@ -3676,7 +3683,7 @@ int TestProviderPromptAndSchemaContracts() {
     }
 
     // Existing installations keep their selected provider while gaining the
-    // built-in no-key Google connection automatically.
+    // built-in no-key connections automatically.
     TranslationSettings restoredDefaults;
     if (!ParseTranslationSection(
             L"{\"schemaVersion\":3,\"activeProviderId\":\"builtin.deepseek.default\","
@@ -3699,11 +3706,26 @@ int TestProviderPromptAndSchemaContracts() {
             return profile.id == kDefaultTranslationProviderId;
         });
     if (restoredDefaults.schemaVersion != 8 ||
-        restoredDefaults.providerProfiles.size() != 2 ||
+        restoredDefaults.providerProfiles.size() != 3 ||
         restoredDefaults.activeProviderId !=
             kLegacyDeepSeekTranslationProviderId ||
         restoredDeepSeek == restoredDefaults.providerProfiles.end() ||
-        restoredGoogle == restoredDefaults.providerProfiles.end()) return 184;
+        restoredGoogle == restoredDefaults.providerProfiles.end() ||
+        restoredDefaults.providerProfiles.back() != indexTranslate) return 184;
+
+    TranslationSettings editedIndexSettings = freshDefaults;
+    editedIndexSettings.activeProviderId = kIndexTranslateProviderId;
+    auto& editedIndex = editedIndexSettings.providerProfiles.back();
+    if (ApplyTranslationModelChoice(editedIndex, L"Index-Translate-9B") ||
+        editedIndex.model != kIndexTranslateModel ||
+        SetCustomModelPool(editedIndex, {L"Index-Translate-9B"})) return 1182;
+    editedIndex.model = L"Index-Translate-9B";
+    editedIndex.customModel = true;
+    editedIndex.customModels = {editedIndex.model};
+    TranslationSettings reloadedIndex;
+    if (!ParseTranslationSection(SerializeTranslationSection(editedIndexSettings), reloadedIndex, &error) ||
+        reloadedIndex.activeProviderId != kIndexTranslateProviderId ||
+        reloadedIndex.providerProfiles.back() != indexTranslate) return 1183;
 
     for (const auto& kind : {L"openai", L"gemini", L"minimax", L"grok",
                              L"alibaba-cloud", L"siliconflow", L"xiaomi-mimo",
@@ -4338,7 +4360,7 @@ int TestProviderPromptAndSchemaContracts() {
     if (!ParseTranslationSection(
             L"{\"schemaVersion\":2,\"providerProfiles\":[]}",
             emptyProfiles, &error) ||
-        emptyProfiles.providerProfiles.size() != 1 ||
+        emptyProfiles.providerProfiles.size() != 2 ||
         emptyProfiles.activeProviderId != kDefaultTranslationProviderId) return 149;
 
     // A stale active provider id must repair only the selection, not discard
@@ -4585,6 +4607,21 @@ int TestExistingProviderWireContracts() {
             }})},
         });
     };
+
+    {
+        const TranslationSettings defaults;
+        const auto& profile = defaults.providerProfiles.back();
+        CapturedProviderCall call;
+        if (!RunCapturedProvider(profile, makeResponse(chatEnvelope("Index-Translate-35B-A3B")), call) ||
+            !call.result.success || call.result.translations.size() != 1) return 1184;
+        const auto body = nlohmann::json::parse(call.body);
+        const auto& schema = body.at("response_format");
+        if (call.url != L"https://index-translate.bilibili.com/v1/chat/completions" ||
+            HasHeader(call.headers, L"Authorization:", true) || body.at("stream") != false ||
+            body.at("model") != "Index-Translate-35B-A3B" || body.at("temperature") != 0.0 ||
+            body.at("chat_template_kwargs").at("enable_thinking") != false ||
+            schema.at("type") != "json_schema" || schema.at("json_schema").at("strict") != true) return 1185;
+    }
 
     {
         const auto profile = WireProfile(L"openai", L"gpt-5.4-mini");
@@ -5027,7 +5064,7 @@ int TestDirectMachineTranslationContracts() {
                 return profile.id == L"provider.legacy.azure";
             });
         if (migrated.schemaVersion != 8 ||
-            migrated.providerProfiles.size() != 2 ||
+            migrated.providerProfiles.size() != 3 ||
             migrated.activeProviderId != L"provider.legacy.azure" ||
             azureProfile == migrated.providerProfiles.end() ||
             azureProfile->region != L"" ||
@@ -5144,7 +5181,7 @@ int TestDirectMachineTranslationContracts() {
         TranslationSettings restored;
         if (!ParseTranslationSection(serialized, restored, &error) ||
             restored.schemaVersion != 8 ||
-            restored.providerProfiles.size() != 2 ||
+            restored.providerProfiles.size() != 3 ||
             restored.providerProfiles[0].region != L"eastasia" ||
             !restored.providerProfiles[0].model.empty()) return 429;
 
@@ -5274,7 +5311,7 @@ int TestCommunityAndExpandedProviderContracts() {
 
     {
         const TranslationSettings defaults;
-        if (defaults.providerProfiles.size() != 1 ||
+        if (defaults.providerProfiles.size() != 2 ||
             defaults.activeProviderId != kDefaultTranslationProviderId ||
             defaults.providerProfiles.front().presetKind !=
                 L"google-translate-community") {

@@ -340,6 +340,14 @@ LlmModelPolicy ResolveLlmModelPolicy(
     LlmModelPolicy policy;
     policy.reasoningModes = {TranslationReasoningMode::Off};
 
+    if (presetKind == kIndexTranslatePresetKind && model == kIndexTranslateModel) {
+        policy.outputMode = LlmOutputMode::NativeJsonSchema;
+        policy.allowsTemperature = true;
+        policy.defaultTemperature = 0.0;
+        policy.reasoningWireFormat = ReasoningWireFormat::ChatTemplateThinkingDisabled;
+        return policy;
+    }
+
     if (presetKind == L"deepseek" && StartsWith(model, L"deepseek-v4-")) {
         policy.reasoningModes = {
             TranslationReasoningMode::Off,
