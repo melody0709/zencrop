@@ -1769,6 +1769,7 @@ const BoolField<ScreenshotSettings> kScreenshotExternalBools[] = {
     { L"postProcessEnabledEveryScreenshot",
       &ScreenshotSettings::postProcessEnabledEveryScreenshot },
     { L"hoverMagnifierShowCoord", &ScreenshotSettings::hoverMagnifierShowCoord },
+    { L"hoverMagnifierRelativeCoord", &ScreenshotSettings::hoverMagnifierRelativeCoord },
     { L"longShotSuperLongWarningNoAsk",
       &ScreenshotSettings::longShotSuperLongWarningNoAsk },
     { L"longShotMaxLengthWarningNoAsk",
@@ -1833,7 +1834,7 @@ const IntField<ScreenshotSettings> kScreenshotExternalInts[] = {
     { L"postProcessShadowSize", &ScreenshotSettings::postProcessShadowSize, true, 0, 100, { true, 0, 100, true } },
     { L"postProcessBorderSize", &ScreenshotSettings::postProcessBorderSize, true, 0, 100, { true, 0, 100, true } },
     { L"hoverMagnifierPower", &ScreenshotSettings::hoverMagnifierPower, true, 1, 100, { true, 1, 100, true } },
-    { L"hoverMagnifierColorFormat", &ScreenshotSettings::hoverMagnifierColorFormat, true, 0, 5, { true, 0, 5, true } },
+    { L"hoverMagnifierColorFormat", &ScreenshotSettings::hoverMagnifierColorFormat, true, 0, 3, { true, 0, 5, true } },
 };
 
 // readExplicitEmpty marks the text fields where an empty string is a real value:
@@ -1868,6 +1869,7 @@ const ColorField<ScreenshotSettings> kScreenshotExternalColors[] = {
 
 const ConstantField<ScreenshotSettings> kScreenshotExternalConstants[] = {
     { L"longShotBehaviorVersion", L"1" },
+    { L"hoverMagnifierFormatVersion", L"2" },
 };
 
 const SectionTable<ScreenshotSettings> kScreenshotTable = {
@@ -1890,8 +1892,24 @@ static void ReadScreenshotSection(const std::wstring& section, ScreenshotSetting
         settings.hoverMagnifierPower == 100) {
         settings.hoverMagnifierPower = 11;
     }
-    if (settings.hoverMagnifierColorFormat == 0) {
-        settings.hoverMagnifierColorFormat = 3;
+    if (!HasJsonKey(section, L"hoverMagnifierFormatVersion")) {
+        // Legacy 6-preset order: 0=RGB(migrated->#HEX), 1=BGR, 2=HEX, 3=#HEX, 4=HSV, 5=HSL.
+        // New 4-preset order:    0=#HEX, 1=HEX, 2=RGB, 3=HSL.
+        switch (settings.hoverMagnifierColorFormat) {
+        case 2:
+            settings.hoverMagnifierColorFormat = 1;
+            break;
+        case 5:
+            settings.hoverMagnifierColorFormat = 3;
+            break;
+        default:
+            settings.hoverMagnifierColorFormat = 0;
+            break;
+        }
+    } else if (settings.hoverMagnifierColorFormat < 0 ||
+               settings.hoverMagnifierColorFormat > 3) {
+        settings.hoverMagnifierColorFormat =
+            (std::clamp)(settings.hoverMagnifierColorFormat, 0, 3);
     }
     // Early long-shot development builds persisted 0 before capture/preview were
     // usable, leaving upgraded users in an apparently inert mode. Migrate that

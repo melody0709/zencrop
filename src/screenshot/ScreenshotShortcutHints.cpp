@@ -36,6 +36,8 @@ const wchar_t* ChipRelease() { return S::IsChinese() ? L"松开" : L"Release"; }
 const wchar_t* ChipDoubleClick() { return S::IsChinese() ? L"双击" : L"Double-click"; }
 const wchar_t* ChipEnterDoubleClick() { return S::IsChinese() ? L"Enter / 双击" : L"Enter / Double-click"; }
 const wchar_t* ChipArrows() { return S::IsChinese() ? L"方向键" : L"Arrows"; }
+const wchar_t* ChipWasdArrows() { return S::IsChinese() ? L"WASD / 方向键" : L"WASD / Arrows"; }
+const wchar_t* ChipDragArrows() { return S::IsChinese() ? L"拖拽 / 方向键" : L"Drag / Arrows"; }
 const wchar_t* ChipShiftCtrlArrows() { return S::IsChinese() ? L"Shift / Ctrl + 方向键" : L"Shift / Ctrl + Arrows"; }
 const wchar_t* ChipRightClick() { return S::IsChinese() ? L"右键" : L"Right-click"; }
 const wchar_t* ChipEnterRightClick() { return S::IsChinese() ? L"Enter / 右键" : L"Enter / Right-click"; }
@@ -77,6 +79,7 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
             rows.push_back({ S::IsChinese() ? L"选择窗口" : L"Select window", { ChipClick() } });
         }
         rows.push_back({ S::IsChinese() ? L"框选区域" : L"Select area", { ChipDrag() } });
+        rows.push_back({ S::IsChinese() ? L"移动光标" : L"Move cursor", { ChipWasdArrows() } });
         if (context.hasSmartRect && context.hasHoveredWindow && !context.browserFallback) {
             rows.push_back({ S::IsChinese() ? L"切换元素层级" : L"Switch element level", { ChipWheel() } });
         }
@@ -84,8 +87,12 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
             rows.push_back({ S::IsChinese() ? L"复现上次选区" : L"Repeat selection", { L"R" } });
         }
         rows.push_back({ S::IsChinese() ? L"辅助线开关" : L"Toggle crop guides", { L"G" } });
-        if (context.hasSmartRect && context.colorPickerEnabled && context.colorPickerUserEnabled) {
+        if (context.colorPickerEnabled && context.colorPickerUserEnabled) {
             rows.push_back({ S::IsChinese() ? L"复制颜色" : L"Copy color", { L"C" } });
+            rows.push_back({ S::IsChinese() ? L"切换颜色格式" : L"Switch color format", { L"Shift" } });
+        }
+        if (context.colorPickerEnabled) {
+            rows.push_back({ S::IsChinese() ? L"开关取色器" : L"Toggle color picker", { L"M" } });
         }
         rows.push_back({ S::IsChinese() ? L"取消" : L"Cancel", { L"Esc" } });
         if (context.browserFallback) {
@@ -94,7 +101,8 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
         return rows;
 
     case ScreenshotHintStage::DragCreate:
-        rows.push_back({ S::IsChinese() ? L"调整选框" : L"Resize selection", { ChipDrag() } });
+        rows.push_back({ S::IsChinese() ? L"调整选框" : L"Resize selection", { ChipDragArrows() } });
+        rows.push_back({ S::IsChinese() ? L"移动光标" : L"Move cursor", { L"WASD" } });
         rows.push_back({ S::IsChinese() ? L"完成选框" : L"Finish selection", { ChipRelease() } });
         rows.push_back({ S::IsChinese() ? L"取消" : L"Cancel", { L"Esc" } });
         return rows;
@@ -130,9 +138,14 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
         }
         if (context.colorPickerEnabled && context.colorPickerUserEnabled) {
             rows.push_back({ S::IsChinese() ? L"复制颜色" : L"Copy color", { L"C" } });
+            rows.push_back({ S::IsChinese() ? L"移动光标" : L"Move cursor", { L"WASD" } });
+            rows.push_back({ S::IsChinese() ? L"切换颜色格式" : L"Switch color format", { L"Shift" } });
+            if (context.colorPickerShowCoord) {
+                rows.push_back({ S::IsChinese() ? L"切换坐标模式" : L"Toggle coord mode", { L"Shift+P" } });
+            }
         }
         if (context.colorPickerEnabled) {
-            rows.push_back({ S::IsChinese() ? L"取色器 / 切格式" : L"Color picker / format", { L"M / Ctrl+Shift+C" } });
+            rows.push_back({ S::IsChinese() ? L"开关取色器" : L"Toggle color picker", { L"M" } });
         }
         return rows;
 

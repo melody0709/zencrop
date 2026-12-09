@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.7.4)
+project(ZenCrop VERSION 3.7.5)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -351,6 +351,7 @@ add_library(zencrop_shot STATIC
     src/screenshot/ScreenshotToolbarText.h src/screenshot/ScreenshotToolbarText.cpp
     src/screenshot/ScreenshotOverlayRuntime.h src/screenshot/ScreenshotOverlayRuntime.cpp
     src/screenshot/ScreenshotColorFormat.h src/screenshot/ScreenshotColorFormat.cpp
+    src/screenshot/ScreenshotColorPickerPolicy.h
     src/screenshot/ScreenshotKeyboardShortcuts.h
     src/screenshot/ScreenshotShortcutHints.h src/screenshot/ScreenshotShortcutHints.cpp
     src/screenshot/editor/ScreenshotToolbarPanelState.cpp

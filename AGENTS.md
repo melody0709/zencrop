@@ -116,6 +116,7 @@ ZenCrop 的构建、架构、踩坑规则等开发文档已迁移至 `docs/01_ar
 - `build/` 完全属于可删除、gitignored 的生成输出；禁止在其中保存源码、手工脚本、截图、OCR 输入/输出、临时分析、用户数据或人工备份。
 - `build/` 顶层白名单仅为 `cmake/`、`cmake-msvc/`、`run/`、`artifacts/`、`logs/`、`packages/` 和 `README.txt`。新增顶层项必须同时修改 `build.bat`、开发指南和布局校验脚本，禁止临时另起目录。
 - 唯一可运行开发目录是 `build/run/x64-release/`；不得运行 `build/cmake/ZenCrop.exe`，不得手工向运行目录复制 EXE、DLL 或资源，运行载荷只能由 CMake install 生成。
+- **改完代码默认交付最新可运行资产**：每次修改完代码后，默认必须完成 `ZenCrop` 构建并通过 CMake install 将最新载荷安装到 `build/run/x64-release/`（常规走 `cmd.exe /d /c build.bat`；受沙箱拦截 `vcvars64.bat` 时走同等的停进程 → `scripts/check_architecture.ps1` → `cmake --build --preset x64-release --target ZenCrop` → `cmake --install build/cmake --prefix <repo>/build/run/x64-release --config Release --component Runtime` → `scripts/validate_build_layout.ps1` 闭环），确保用户可直接运行 `build/run/x64-release/ZenCrop.exe`。
 - 测试输出只能进入 `build/artifacts/tests/`，诊断进入 `build/artifacts/diagnostics/`，显式日志进入 `build/logs/`。
 - 发布包只在 `build.bat --package`、`--package-msi` 或 `--package-portable` 时进入 `build/packages/<版本号>/`（如 `build/packages/2.9.30/`），**禁止平铺在 `build/packages/` 根下**。目录名是裸三段版本号，不带 `v` 前缀。
 - 手工保留的历史归档只能放在 `build/packages/_archive/`；该目录不由任何构建产生。

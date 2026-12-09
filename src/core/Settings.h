@@ -158,17 +158,18 @@ struct ScreenshotSettings {
     std::wstring functionAreaAlwaysHide = L"Print";
 
     // Hover magnifier color picker.
-    // Active in screenshot Hover/Adjust states: shows a zoomed pixel grid +
-    // color text near the cursor; press C to copy, M to toggle,
-    // Ctrl+Shift+C to switch format.
+    // Active in screenshot Hover/DragCreate/Adjust states: shows a zoomed pixel grid +
+    // color text near the cursor; press C to copy, M to toggle, Shift to cycle format,
+    // Shift+P to toggle global/relative coordinates.
     //
     // sampleWindow = (15, 9) * (11.0 / Power).
     // Power=11 is the visual/default calibration point: one source pixel per
-    // Power 11 maps one source pixel to each cell in the 15x9 grid.
+    // cell in the 15x9 grid.
     bool hoverMagnifierEnabled = false;
     int hoverMagnifierPower = 11;          // Range 1..100; 11 gives 1:1 sampling.
-    int hoverMagnifierColorFormat = 3;     // 0=RGB,1=BGR,2=HEX,3=#HEX,4=HSV,5=HSL
+    int hoverMagnifierColorFormat = 0;     // 0=#HEX, 1=HEX, 2=RGB, 3=HSL
     bool hoverMagnifierShowCoord = true;   // MagnifierContent bit 0x80
+    bool hoverMagnifierRelativeCoord = false;
 
     // LongShot warning suppression and startup behavior.
     bool longShotSuperLongWarningNoAsk = false;

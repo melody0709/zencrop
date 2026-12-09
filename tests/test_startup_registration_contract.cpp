@@ -903,8 +903,20 @@ void TestReadScreenshotMigrationsAndClampSplit() {
         "the legacy magnifier power 100 migrates to 11");
     Expect(loadScreenshot(L"\"includeCursor\": false").hoverMagnifierPower == 11,
         "a missing magnifier power keeps the calibrated default of 11");
-    Expect(loadScreenshot(L"\"hoverMagnifierColorFormat\": 0").hoverMagnifierColorFormat == 3,
-        "magnifier color format 0 migrates to 3");
+    Expect(loadScreenshot(L"\"hoverMagnifierColorFormat\": 0").hoverMagnifierColorFormat == 0,
+        "legacy magnifier color format 0 migrates to 0 (#HEX)");
+    Expect(loadScreenshot(L"\"hoverMagnifierColorFormat\": 2").hoverMagnifierColorFormat == 1,
+        "legacy magnifier color format 2 (HEX) migrates to 1");
+    Expect(loadScreenshot(L"\"hoverMagnifierColorFormat\": 3").hoverMagnifierColorFormat == 0,
+        "legacy magnifier color format 3 (#HEX) migrates to 0");
+    Expect(loadScreenshot(L"\"hoverMagnifierColorFormat\": 5").hoverMagnifierColorFormat == 3,
+        "legacy magnifier color format 5 (HSL) migrates to 3");
+    Expect(loadScreenshot(L"\"hoverMagnifierColorFormat\": 2,\n    \"hoverMagnifierFormatVersion\": 2")
+        .hoverMagnifierColorFormat == 2,
+        "versioned magnifier color format 2 (RGB) is preserved");
+    Expect(loadScreenshot(L"\"hoverMagnifierColorFormat\": 5,\n    \"hoverMagnifierFormatVersion\": 2")
+        .hoverMagnifierColorFormat == 3,
+        "versioned magnifier color format clamps above 3");
 
     // Bool tokens fall back per field: most to false, the alpha-loss warning to true.
     const ScreenshotSettings bools = loadScreenshot(
@@ -1096,8 +1108,9 @@ ScreenshotSettings MaximalScreenshot() {
     s.functionAreaAlwaysHide = L"E";
     s.hoverMagnifierEnabled = true;
     s.hoverMagnifierPower = 63;
-    s.hoverMagnifierColorFormat = 4;
+    s.hoverMagnifierColorFormat = 2;
     s.hoverMagnifierShowCoord = false;
+    s.hoverMagnifierRelativeCoord = true;
     s.longShotSuperLongWarningNoAsk = true;
     s.longShotMaxLengthWarningNoAsk = true;
     s.longShotMatchFailWarningNoAsk = true;

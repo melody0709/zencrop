@@ -1,11 +1,14 @@
 #include "HoverMagnifierWidget.h"
 #include "ScreenshotColorFormat.h"
+#include "ScreenshotColorPickerPolicy.h"
+#include "ScreenshotImageUtils.h"
 #include "ScreenshotPixelUtils.h"
 #include "ScreenshotUtils.h"
 #include <algorithm>
 #include <cmath>
-#include <cstdio>
-#include "core/WideFormatPrimitives.h"
+#include <cstring>
+#include <format>
+#include <gdiplus.h>
 #include "core/WideColorUtils.h"
 #include "core/GdiHandles.h"
 #include "core/Language.h"
@@ -25,14 +28,34 @@ void RegisterHoverMagnifierWindowClass() {
     wc.lpszClassName = kHoverMagnifierWindowClass;
     RegisterClassExW(&wc);
 }
+
+void BuildRoundedRectPath(Gdiplus::GraphicsPath& path, const Gdiplus::RectF& r, float radius) {
+    const float maxR = (std::min)(r.Width, r.Height) * 0.5f;
+    const float rad = (std::min)(radius, maxR);
+    if (rad <= 0.5f) {
+        path.AddRectangle(r);
+        return;
+    }
+    const float d = rad * 2.0f;
+    path.AddArc(r.X, r.Y, d, d, 180.0f, 90.0f);
+    path.AddArc(r.X + r.Width - d, r.Y, d, d, 270.0f, 90.0f);
+    path.AddArc(r.X + r.Width - d, r.Y + r.Height - d, d, d, 0.0f, 90.0f);
+    path.AddArc(r.X, r.Y + r.Height - d, d, d, 90.0f, 90.0f);
+    path.CloseFigure();
 }
+
+} // namespace
 
 HoverMagnifierWidget::~HoverMagnifierWidget() {
     DestroyLayeredWindow();
 }
 
 void HoverMagnifierWidget::SetPower(int power) {
-    m_power = (std::min)((std::max)(power, 1), 100);
+    const int clamped = (std::min)((std::max)(power, 1), 100);
+    if (clamped != m_power) {
+        m_power = clamped;
+        m_previewDirty = true;
+    }
 }
 
 void HoverMagnifierWidget::SetFormatIndex(int index) {
@@ -43,22 +66,34 @@ void HoverMagnifierWidget::SetShowCoord(bool show) {
     m_showCoord = show;
 }
 
+void HoverMagnifierWidget::SetRelativeCoord(bool relative) {
+    m_relativeCoord = relative;
+}
+
 void HoverMagnifierWidget::SetDpi(int dpi) {
-    int newDpi = (std::min)((std::max)(dpi, 96), 480);
-    if (newDpi != m_dpi) {
-        m_dpi = newDpi;
-        // Font sizes are derived from DPI; invalidate the cache so fonts are
-        // recreated at the new scale on the next Render.
-        m_fontCache.Clear();
-    } else {
-        m_dpi = newDpi;
+    m_dpi = (std::min)((std::max)(dpi, 96), 480);
+}
+
+void HoverMagnifierWidget::PrepareLayeredWindow(HWND owner) {
+    if (!owner || !IsWindow(owner)) {
+        return;
+    }
+    const int w = SurfaceWidth();
+    const int h = SurfaceHeight();
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (!EnsureLayeredWindow(owner) || !EnsureLayeredBitmap(w, h)) {
+        return;
+    }
+    if (!m_layeredShown && m_layeredPixels) {
+        std::memset(m_layeredPixels, 0, static_cast<size_t>(w) * static_cast<size_t>(h) * sizeof(DWORD));
     }
 }
 
 void HoverMagnifierWidget::SetVisible(bool visible) {
     m_visible = visible;
     if (!visible) {
-        m_hasColor = false;
         HideLayeredWindow();
     }
 }
@@ -67,14 +102,39 @@ bool HoverMagnifierWidget::IsVisible() const {
     return m_visible;
 }
 
+void HoverMagnifierWidget::ClearSample() {
+    m_hasColor = false;
+    m_gridValid = false;
+    m_previewDirty = true;
+}
+
+bool HoverMagnifierWidget::HasColor() const {
+    return m_hasColor;
+}
+
 int HoverMagnifierWidget::Scale(int logicalValue) const {
     if (logicalValue <= 0) return 0;
     return (std::max)(1, MulDiv(logicalValue, m_dpi, 96));
 }
 
-void HoverMagnifierWidget::OnMouseMove(POINT screenPt, const DWORD* pixels,
-                                       int width, int height,
-                                       RECT screenRect, RECT cropRect) {
+int HoverMagnifierWidget::CardHeight() const {
+    const int pad = Scale(kCardPadLogical);
+    const int gap = Scale(kGapLogical);
+    int h = pad + GridHeight();
+    if (m_showCoord) {
+        h += gap + Scale(kCoordRowLogical);
+    }
+    h += gap + Scale(kColorBarLogical);
+    h += gap + Scale(kHintRowLogical);
+    h += pad;
+    return h;
+}
+
+void HoverMagnifierWidget::UpdateColorSample(POINT screenPt, const DWORD* pixels,
+                                             int width, int height,
+                                             RECT screenRect, RECT cropRect) {
+    const bool pointChanged = !m_hasColor ||
+        m_currentPoint.x != screenPt.x || m_currentPoint.y != screenPt.y;
     m_currentPoint = screenPt;
     m_cropRect = cropRect;
 
@@ -83,41 +143,79 @@ void HoverMagnifierWidget::OnMouseMove(POINT screenPt, const DWORD* pixels,
         int srcY = screenPt.y - screenRect.top;
         srcX = (std::min)((std::max)(srcX, 0), width - 1);
         srcY = (std::min)((std::max)(srcY, 0), height - 1);
-        DWORD pixel = pixels[(size_t)srcY * width + srcX];
-        m_currentColor = PixelToColorRefLocal(pixel);
-        m_hasColor = true;
-
-        // 预采样 15×9 网格所有单元格的颜色，缓存到 m_gridSamples。
-        // 这样 Render() 不需要再访问 frozen pixels 指针（避免生命周期问题），
-        // 同时保证 OnMouseMove + Render 之间即使 cursor 没动，grid 也是最新的。
-        //
-        // 采样窗口随缩放强度反向变化：
-        //   sampleWindow = (kGridCols, kGridRows) × (kSampleScale / power)  [屏幕像素]
-        //
-        // kSampleScale 取 11.0，使默认 Power=11 时保持 1:1 采样。
-        // Power=11 gives a 15x9 source-pixel window: one source pixel per
-        // grid cell. Larger values zoom in.
-        constexpr double kSampleScale = 11.0;
-        double sampleW = (double)kGridCols * kSampleScale / m_power;
-        double sampleH = (double)kGridRows * kSampleScale / m_power;
-        for (int row = 0; row < kGridRows; row++) {
-            for (int col = 0; col < kGridCols; col++) {
-                double fx = srcX + (col - (kGridCols - 1) / 2.0) * sampleW / kGridCols;
-                double fy = srcY + (row - (kGridRows - 1) / 2.0) * sampleH / kGridRows;
-                int gx = (int)std::lround(fx);
-                int gy = (int)std::lround(fy);
-                gx = (std::min)((std::max)(gx, 0), width - 1);
-                gy = (std::min)((std::max)(gy, 0), height - 1);
-                m_gridSamples[row][col] = pixels[(size_t)gy * width + gx];
-            }
+        const DWORD pixel = pixels[static_cast<size_t>(srcY) * width + srcX];
+        const COLORREF nextColor = PixelToColorRefLocal(pixel);
+        if (pointChanged || nextColor != m_currentColor) {
+            m_previewDirty = true;
         }
+        m_currentColor = nextColor;
+        m_hasColor = true;
     } else {
         m_hasColor = false;
+        m_gridValid = false;
+        m_previewDirty = true;
     }
+}
+
+void HoverMagnifierWidget::UpdatePreview(const DWORD* pixels, int width, int height,
+                                         RECT screenRect) {
+    if (!m_hasColor || !pixels || width <= 0 || height <= 0) {
+        return;
+    }
+    if (!m_previewDirty && m_gridValid) {
+        return;
+    }
+
+    int srcX = m_currentPoint.x - screenRect.left;
+    int srcY = m_currentPoint.y - screenRect.top;
+    srcX = (std::min)((std::max)(srcX, 0), width - 1);
+    srcY = (std::min)((std::max)(srcY, 0), height - 1);
+
+    // Sample window scales inversely with power; Power=11 keeps 1:1 source-pixel sampling
+    // across the preserved 15x9 grid.
+    constexpr double kSampleScale = 11.0;
+    const double sampleW = static_cast<double>(kGridCols) * kSampleScale / m_power;
+    const double sampleH = static_cast<double>(kGridRows) * kSampleScale / m_power;
+    for (int row = 0; row < kGridRows; row++) {
+        for (int col = 0; col < kGridCols; col++) {
+            const double fx = srcX + (col - (kGridCols - 1) / 2.0) * sampleW / kGridCols;
+            const double fy = srcY + (row - (kGridRows - 1) / 2.0) * sampleH / kGridRows;
+            int gx = static_cast<int>(std::lround(fx));
+            int gy = static_cast<int>(std::lround(fy));
+            gx = (std::min)((std::max)(gx, 0), width - 1);
+            gy = (std::min)((std::max)(gy, 0), height - 1);
+            const DWORD src = pixels[static_cast<size_t>(gy) * width + gx];
+            m_gridSamples[row][col] = 0xFF000000u | (src & 0x00FFFFFFu);
+        }
+    }
+    m_gridValid = true;
+    m_previewDirty = false;
+}
+
+void HoverMagnifierWidget::OnMouseMove(POINT screenPt, const DWORD* pixels,
+                                       int width, int height,
+                                       RECT screenRect, RECT cropRect) {
+    UpdateColorSample(screenPt, pixels, width, height, screenRect, cropRect);
+    UpdatePreview(pixels, width, height, screenRect);
 }
 
 COLORREF HoverMagnifierWidget::CurrentColor() const {
     return m_currentColor;
+}
+
+std::wstring HoverMagnifierWidget::CurrentColorText() const {
+    if (!m_hasColor) {
+        return {};
+    }
+    return FormatHoverColorByIndex(
+        m_currentColor, m_formatIndex, m_currentPoint, m_cropRect);
+}
+
+RECT HoverMagnifierWidget::LastCardScreenRect() const {
+    if (!m_visible || !m_layeredShown) {
+        return {};
+    }
+    return m_lastCardScreenRect;
 }
 
 void HoverMagnifierWidget::SwitchFormat() {
@@ -125,78 +223,47 @@ void HoverMagnifierWidget::SwitchFormat() {
 }
 
 bool HoverMagnifierWidget::CopyColor(HWND owner) const {
-    // Return false without showing a toast when there is no active magnifier
-    // or sampled color.
-    if (!m_visible || !m_hasColor) return false;
-
-    std::wstring text = FormatHoverColorByIndex(
-        m_currentColor, m_formatIndex, m_currentPoint, m_cropRect);
+    const std::wstring text = CurrentColorText();
+    if (text.empty()) return false;
     return Screenshot::CopyTextToClipboard(owner, text);
 }
 
-POINT HoverMagnifierWidget::ComputePosition(POINT cursor, RECT screenRect) const {
-    const int panelW = PanelWidth();
-    const int panelH = PanelHeight();
-    const int offset = PanelOffset();
-
-    POINT pos = { cursor.x + offset, cursor.y + offset };
-    // Flip horizontally if the panel would overflow the screen.
-    if (pos.x + panelW > screenRect.right) {
-        pos.x = cursor.x - offset - panelW;
-    }
-    // Flip vertically if needed.
-    if (pos.y + panelH > screenRect.bottom) {
-        pos.y = cursor.y - offset - panelH;
-    }
-    // Clamp to screen.
-    pos.x = (std::min)((std::max)((int)pos.x, (int)screenRect.left), (int)(screenRect.right - panelW));
-    pos.y = (std::min)((std::max)((int)pos.y, (int)screenRect.top), (int)(screenRect.bottom - panelH));
-    return pos;
-}
-
-void HoverMagnifierWidget::Render(DWORD* pixels, int width, int height,
-                                  HDC textDc, RECT screenRect, RECT cropRect) {
-    if (!m_visible || !pixels || width <= 0 || height <= 0) {
-        return;
-    }
-
-    POINT origin = ComputePosition(m_currentPoint, screenRect);
-    // origin is in screen coords; convert to buffer coords for drawing.
-    POINT bufferOrigin = { origin.x - screenRect.left, origin.y - screenRect.top };
-
-    RenderAtOrigin(pixels, width, height, textDc, bufferOrigin, cropRect);
-}
-
-bool HoverMagnifierWidget::RenderLayeredWindow(HWND owner, RECT screenRect, RECT cropRect) {
+bool HoverMagnifierWidget::RenderLayeredWindow(HWND owner, RECT monitorBounds, RECT cropRect) {
     if (!m_visible) {
         HideLayeredWindow();
         return false;
     }
 
-    const int panelW = PanelWidth();
-    const int panelH = PanelHeight();
-    if (panelW <= 0 || panelH <= 0) {
+    const int surfW = SurfaceWidth();
+    const int surfH = SurfaceHeight();
+    if (surfW <= 0 || surfH <= 0) {
         HideLayeredWindow();
         return false;
     }
 
-    if (!EnsureLayeredWindow(owner) || !EnsureLayeredBitmap(panelW, panelH)) {
+    if (!EnsureLayeredWindow(owner) || !EnsureLayeredBitmap(surfW, surfH)) {
         HideLayeredWindow();
         return false;
     }
 
-    POINT origin = ComputePosition(m_currentPoint, screenRect);
-    RenderAtOrigin(m_layeredPixels, m_layeredWidth, m_layeredHeight,
-                   m_layeredDc, { 0, 0 }, cropRect);
+    m_cropRect = cropRect;
+    RenderCardSurface(m_layeredPixels, m_layeredWidth, m_layeredHeight);
+
+    const int shadow = ShadowMargin();
+    const int cardW = CardWidth();
+    const int cardH = CardHeight();
+    const POINT cardPos = ScreenshotComputeMagnifierPanelPos(
+        m_currentPoint, cardW, cardH, Scale(kCursorGapLogical), monitorBounds);
+    POINT origin = { cardPos.x - shadow, cardPos.y - shadow };
 
     zencrop::ScopedWindowDC hdcScreen(nullptr, GetDC(nullptr));
     if (!hdcScreen) return false;
 
     POINT ptSrc = { 0, 0 };
-    SIZE sizeWnd = { panelW, panelH };
+    SIZE sizeWnd = { surfW, surfH };
     BLENDFUNCTION blend = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
-    BOOL ok = UpdateLayeredWindow(m_layeredWindow, hdcScreen.get(), &origin, &sizeWnd,
-                                  m_layeredDc, &ptSrc, 0, &blend, ULW_ALPHA);
+    const BOOL ok = UpdateLayeredWindow(m_layeredWindow, hdcScreen.get(), &origin, &sizeWnd,
+                                        m_layeredDc, &ptSrc, 0, &blend, ULW_ALPHA);
     if (!ok) {
         return false;
     }
@@ -207,6 +274,12 @@ bool HoverMagnifierWidget::RenderLayeredWindow(HWND owner, RECT screenRect, RECT
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
         m_layeredShown = true;
     }
+    m_lastCardScreenRect = {
+        cardPos.x,
+        cardPos.y,
+        cardPos.x + cardW,
+        cardPos.y + cardH
+    };
 
     return true;
 }
@@ -216,13 +289,18 @@ void HoverMagnifierWidget::HideLayeredWindow() {
         ShowWindow(m_layeredWindow, SW_HIDE);
     }
     m_layeredShown = false;
+    m_lastCardScreenRect = {};
 }
 
 void HoverMagnifierWidget::DestroyLayeredWindow() {
     m_visible = false;
-    m_hasColor = false;
+    ClearSample();
     HideLayeredWindow();
     FreeLayeredBitmap();
+    m_chromeCache.pixels.clear();
+    m_chromeCache.pixels.shrink_to_fit();
+    m_chromeCache.width = 0;
+    m_chromeCache.height = 0;
     if (m_layeredWindow) {
         DestroyWindow(m_layeredWindow);
         m_layeredWindow = nullptr;
@@ -239,7 +317,7 @@ bool HoverMagnifierWidget::EnsureLayeredWindow(HWND owner) {
     m_layeredShown = false;
 
     RegisterHoverMagnifierWindowClass();
-    DWORD exStyle = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
+    const DWORD exStyle = WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW |
         WS_EX_NOACTIVATE | WS_EX_TRANSPARENT;
     m_layeredWindow = CreateWindowExW(
         exStyle,
@@ -248,8 +326,8 @@ bool HoverMagnifierWidget::EnsureLayeredWindow(HWND owner) {
         WS_POPUP,
         0,
         0,
-        PanelWidth(),
-        PanelHeight(),
+        SurfaceWidth(),
+        SurfaceHeight(),
         owner,
         nullptr,
         GetModuleHandleW(nullptr),
@@ -288,7 +366,7 @@ bool HoverMagnifierWidget::EnsureLayeredBitmap(int width, int height) {
         return false;
     }
 
-    m_layeredOldBitmap = (HBITMAP)SelectObject(m_layeredDc, m_layeredBitmap);
+    m_layeredOldBitmap = static_cast<HBITMAP>(SelectObject(m_layeredDc, m_layeredBitmap));
     m_layeredPixels = reinterpret_cast<DWORD*>(bits);
     m_layeredWidth = width;
     m_layeredHeight = height;
@@ -311,250 +389,265 @@ void HoverMagnifierWidget::FreeLayeredBitmap() {
     m_layeredHeight = 0;
 }
 
-void HoverMagnifierWidget::RenderAtOrigin(DWORD* pixels, int width, int height,
-                                          HDC textDc, POINT origin, RECT cropRect) {
-    if (!m_visible || !pixels || width <= 0 || height <= 0) {
+std::wstring HoverMagnifierWidget::FormatCoordText() const {
+    const bool hasSelection =
+        m_cropRect.right > m_cropRect.left && m_cropRect.bottom > m_cropRect.top;
+    if (m_relativeCoord && hasSelection) {
+        const long relX = m_currentPoint.x - m_cropRect.left;
+        const long relY = m_currentPoint.y - m_cropRect.top;
+        return std::format(L"( {} , {} )  {}",
+            relX, relY, S::IsChinese() ? L"\u76F8\u5BF9" : L"Rel");
+    }
+    return std::format(L"( {} , {} )",
+        static_cast<long>(m_currentPoint.x), static_cast<long>(m_currentPoint.y));
+}
+
+void HoverMagnifierWidget::EnsureChromeSprite(int width, int height) const {
+    const size_t expectedPixels = static_cast<size_t>(width) * static_cast<size_t>(height);
+    if (m_chromeCache.dpi == m_dpi &&
+        m_chromeCache.showCoord == m_showCoord &&
+        m_chromeCache.width == width &&
+        m_chromeCache.height == height &&
+        m_chromeCache.pixels.size() == expectedPixels) {
         return;
     }
 
-    m_cropRect = cropRect;
+    m_chromeCache.pixels.assign(expectedPixels, 0u);
+    m_chromeCache.dpi = m_dpi;
+    m_chromeCache.showCoord = m_showCoord;
+    m_chromeCache.width = width;
+    m_chromeCache.height = height;
 
-    DrawPanelBackground(pixels, width, height, origin);
-    DrawMagnifierGrid(pixels, width, height, origin);
-    DrawCenterCross(pixels, width, height, origin);
-    DrawCoordText(pixels, width, height, textDc, origin);
-    DrawColorText(pixels, width, height, textDc, origin);
-    DrawShortcutHints(pixels, width, height, textDc, origin);
-}
+    Gdiplus::Bitmap chromeBmp(
+        width, height, width * 4, PixelFormat32bppPARGB,
+        reinterpret_cast<BYTE*>(m_chromeCache.pixels.data()));
+    Gdiplus::Graphics g(&chromeBmp);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
 
-void HoverMagnifierWidget::DrawPanelBackground(DWORD* pixels, int width,
-                                               int height, POINT origin) const {
-    // Dark translucent panel with a 1px lighter border and rounded corners.
-    const DWORD bg = 0xFF181818;
-    const DWORD border = 0xFF3A3A3A;
+    const float shadow = static_cast<float>(ShadowMargin());
+    const float cardW = static_cast<float>(CardWidth());
+    const float cardH = static_cast<float>(CardHeight());
+    const float cardR = static_cast<float>(Scale(kCardRadiusLogical));
+    const Gdiplus::RectF cardRect(shadow, shadow, cardW, cardH);
 
-    const int panelW = PanelWidth();
-    const int panelH = PanelHeight();
-
-    RECT panel = { origin.x, origin.y,
-                   origin.x + panelW, origin.y + panelH };
-    panel = ClampRectToBitmapLocal(panel, width, height);
-    FillRectPixelsLocal(pixels, width, height, panel, bg);
-
-    // 1px border
-    StrokeRectPixelsLocal(pixels, width, height, panel, border, 1);
-}
-
-void HoverMagnifierWidget::DrawMagnifierGrid(DWORD* pixels, int width,
-                                             int height, POINT origin) const {
-    // 使用 OnMouseMove 预采样的 m_gridSamples，避免在 Render 阶段再次访问
-    // frozen pixels 指针（解决生命周期问题）。
-    const int panelW = PanelWidth();
-    const int gridW = panelW;
-    const int gridH = GridAreaHeight();
-    const int gridLeft = origin.x;
-    const int gridTop = origin.y;
-    auto gridX = [&](int col) { return gridLeft + MulDiv(col, gridW, kGridCols); };
-    auto gridY = [&](int row) { return gridTop + MulDiv(row, gridH, kGridRows); };
-
-    for (int row = 0; row < kGridRows; row++) {
-        for (int col = 0; col < kGridCols; col++) {
-            DWORD src = m_gridSamples[row][col];
-            // Force opaque for the grid cell display.
-            DWORD display = 0xFF000000 | (src & 0x00FFFFFF);
-
-            RECT cellRect = { gridX(col), gridY(row),
-                              gridX(col + 1), gridY(row + 1) };
-            cellRect = ClampRectToBitmapLocal(cellRect, width, height);
-            FillRectPixelsLocal(pixels, width, height, cellRect, display);
-        }
+    // 1. Soft multi-step drop shadow (cached once per DPI / showCoord).
+    const int shadowSteps = (std::max)(2, ShadowMargin());
+    const float shadowOffsetY = static_cast<float>((std::max)(1, Scale(2)));
+    for (int step = shadowSteps; step >= 1; --step) {
+        const float progress = static_cast<float>(shadowSteps - step + 1) /
+                               static_cast<float>(shadowSteps);
+        const BYTE alpha = static_cast<BYTE>(
+            std::clamp(std::lround(32.0f * std::pow(progress, 1.55f)), 1L, 48L));
+        const float expand = static_cast<float>(step);
+        Gdiplus::RectF sRect(
+            cardRect.X - expand,
+            cardRect.Y - expand + shadowOffsetY,
+            cardRect.Width + expand * 2.0f,
+            cardRect.Height + expand * 2.0f);
+        Gdiplus::GraphicsPath sPath;
+        BuildRoundedRectPath(sPath, sRect, cardR + expand * 0.65f);
+        Gdiplus::Pen sPen(Gdiplus::Color(alpha, 0, 0, 0), 1.25f);
+        g.DrawPath(&sPen, &sPath);
     }
 
-    // Thin, subtle grid lines between cells.
-    const DWORD gridLine = 0xFF3A3A3A;
-    for (int col = 0; col <= kGridCols; col++) {
-        int x = gridX(col);
-        for (int y = gridTop; y < gridTop + gridH; y++) {
-            if (x >= 0 && x < width && y >= 0 && y < height) {
-                pixels[(size_t)y * width + x] = gridLine;
+    // 2. Rounded deep-dark card background & crisp outer hairline border.
+    Gdiplus::GraphicsPath cardPath;
+    BuildRoundedRectPath(cardPath, cardRect, cardR);
+    Gdiplus::SolidBrush cardBrush(Gdiplus::Color(248, 20, 21, 24));
+    g.FillPath(&cardBrush, &cardPath);
+    Gdiplus::Pen cardBorderPen(Gdiplus::Color(60, 255, 255, 255), 1.0f);
+    g.DrawPath(&cardBorderPen, &cardPath);
+}
+
+void HoverMagnifierWidget::RenderCardSurface(DWORD* pixels, int width, int height) const {
+    if (!pixels || width <= 0 || height <= 0) {
+        return;
+    }
+
+    EnsureChromeSprite(width, height);
+    std::memcpy(pixels, m_chromeCache.pixels.data(),
+                static_cast<size_t>(width) * static_cast<size_t>(height) * sizeof(DWORD));
+
+    Gdiplus::Bitmap surface(
+        width, height, width * 4, PixelFormat32bppPARGB, reinterpret_cast<BYTE*>(pixels));
+    Gdiplus::Graphics g(&surface);
+    g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    g.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
+    g.SetCompositingMode(Gdiplus::CompositingModeSourceOver);
+
+    const float shadow = static_cast<float>(ShadowMargin());
+    const float cardW = static_cast<float>(CardWidth());
+    const float cardH = static_cast<float>(CardHeight());
+    const Gdiplus::RectF cardRect(shadow, shadow, cardW, cardH);
+
+    // 3. Zoomed 15x9 pixel grid (nearest-neighbor into rounded clip rect, single grid pass).
+    const float pad = static_cast<float>(Scale(kCardPadLogical));
+    const int cellPx = CellSize();
+    const float gridW = static_cast<float>(GridWidth());
+    const float gridH = static_cast<float>(GridHeight());
+    const Gdiplus::RectF gridRect(cardRect.X + pad, cardRect.Y + pad, gridW, gridH);
+    const float gridR = static_cast<float>(Scale(kGridRadiusLogical));
+
+    Gdiplus::GraphicsPath gridPath;
+    BuildRoundedRectPath(gridPath, gridRect, gridR);
+    {
+        const Gdiplus::GraphicsState saved = g.Save();
+        g.SetClip(&gridPath);
+
+        if (m_gridValid) {
+            Gdiplus::Bitmap sampleBmp(
+                kGridCols, kGridRows, kGridCols * 4, PixelFormat32bppPARGB,
+                reinterpret_cast<BYTE*>(const_cast<DWORD*>(&m_gridSamples[0][0])));
+            g.SetInterpolationMode(Gdiplus::InterpolationModeNearestNeighbor);
+            g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeHalf);
+            g.DrawImage(&sampleBmp, gridRect);
+        } else {
+            Gdiplus::SolidBrush fallbackBrush(Gdiplus::Color(255, 20, 21, 24));
+            g.FillRectangle(&fallbackBrush, gridRect);
+        }
+
+        // ZenCrop signature translucent blue center-row / center-column highlight band
+        // (leaves the center sampled pixel untouched so its true color stays visible).
+        g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+        g.SetPixelOffsetMode(Gdiplus::PixelOffsetModeDefault);
+        const int centerCol = kGridCols / 2;
+        const int centerRow = kGridRows / 2;
+        const float cx = gridRect.X + static_cast<float>(centerCol * cellPx);
+        const float cy = gridRect.Y + static_cast<float>(centerRow * cellPx);
+        const float cSize = static_cast<float>(cellPx);
+
+        Gdiplus::SolidBrush crossBandBrush(Gdiplus::Color(132, 106, 175, 255));
+        g.FillRectangle(&crossBandBrush, gridRect.X, cy, cx - gridRect.X, cSize);
+        g.FillRectangle(&crossBandBrush, cx + cSize, cy, (gridRect.X + gridW) - (cx + cSize), cSize);
+        g.FillRectangle(&crossBandBrush, cx, gridRect.Y, cSize, cy - gridRect.Y);
+        g.FillRectangle(&crossBandBrush, cx, cy + cSize, cSize, (gridRect.Y + gridH) - (cy + cSize));
+
+        // Single clean grid overlay (1px lines between cells, drawn once over pixels + cross band).
+        Gdiplus::Pen gridPen(Gdiplus::Color(120, 58, 58, 62), 1.0f);
+        for (int col = 1; col < kGridCols; ++col) {
+            const float x = gridRect.X + static_cast<float>(col * cellPx);
+            g.DrawLine(&gridPen, x, gridRect.Y, x, gridRect.Y + gridH);
+        }
+        for (int row = 1; row < kGridRows; ++row) {
+            const float y = gridRect.Y + static_cast<float>(row * cellPx);
+            g.DrawLine(&gridPen, gridRect.X, y, gridRect.X + gridW, y);
+        }
+
+        // Symmetrical 1px pixel-aligned dual-ring center pixel frame:
+        // outer dark sits right on the flanking cell gridlines; inner white sits 1px inside.
+        Gdiplus::Pen outerPen(Gdiplus::Color(245, 16, 16, 18), 1.0f);
+        Gdiplus::Pen innerPen(Gdiplus::Color(255, 255, 255, 255), 1.0f);
+        g.DrawRectangle(&outerPen, cx, cy, cSize, cSize);
+        if (cSize >= 4.0f) {
+            g.DrawRectangle(&innerPen, cx + 1.0f, cy + 1.0f, cSize - 2.0f, cSize - 2.0f);
+        }
+
+        g.Restore(saved);
+    }
+
+    // Crisp subtle border around pixel preview.
+    Gdiplus::Pen previewBorderPen(Gdiplus::Color(115, 210, 214, 222), 1.0f);
+    g.DrawPath(&previewBorderPen, &gridPath);
+
+    // 4. Text rows below preview.
+    const float gap = static_cast<float>(Scale(kGapLogical));
+    float cursorY = gridRect.Y + gridH + gap;
+
+    Gdiplus::StringFormat centerFormat;
+    centerFormat.SetAlignment(Gdiplus::StringAlignmentCenter);
+    centerFormat.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+    centerFormat.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+    centerFormat.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+
+    Gdiplus::FontFamily yaHeiFamily(L"Microsoft YaHei UI");
+    Gdiplus::FontFamily segoeFamily(L"Segoe UI");
+    Gdiplus::FontFamily consolasFamily(L"Consolas");
+    const Gdiplus::FontFamily* uiFamily = yaHeiFamily.IsAvailable()
+        ? &yaHeiFamily
+        : (segoeFamily.IsAvailable() ? &segoeFamily : Gdiplus::FontFamily::GenericSansSerif());
+    const Gdiplus::FontFamily* monoFamily = consolasFamily.IsAvailable()
+        ? &consolasFamily
+        : uiFamily;
+
+    // 4a. Collapsible coordinate row in vibrant green "( x , y )" style.
+    if (m_showCoord) {
+        const float coordH = static_cast<float>(Scale(kCoordRowLogical));
+        const Gdiplus::RectF coordRect(gridRect.X, cursorY, gridW, coordH);
+        const std::wstring coordText = FormatCoordText();
+        Gdiplus::Font coordFont(uiFamily, static_cast<float>(Scale(12)),
+                                Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush coordBrush(Gdiplus::Color(255, 86, 214, 90));
+        g.DrawString(coordText.c_str(), -1, &coordFont, coordRect, &centerFormat, &coordBrush);
+        cursorY += coordH + gap;
+    }
+
+    // 4b. Classic ZenCrop color row: crisp bordered square swatch + white color text, centered as a group.
+    const float barH = static_cast<float>(Scale(kColorBarLogical));
+    const BYTE cr = static_cast<BYTE>(WideUnpackR(static_cast<unsigned int>(m_currentColor)));
+    const BYTE cg = static_cast<BYTE>(WideUnpackG(static_cast<unsigned int>(m_currentColor)));
+    const BYTE cb = static_cast<BYTE>(WideUnpackB(static_cast<unsigned int>(m_currentColor)));
+
+    if (m_hasColor) {
+        const std::wstring colorText = FormatHoverColorByIndex(
+            m_currentColor, m_formatIndex, m_currentPoint, m_cropRect);
+        const float swatchSize = static_cast<float>(Scale(14));
+        const float swatchGap = static_cast<float>(Scale(7));
+        const float maxTextW = (std::max)(1.0f, gridW - swatchSize - swatchGap - static_cast<float>(Scale(4)));
+
+        Gdiplus::StringFormat measureFmt(Gdiplus::StringFormat::GenericTypographic());
+        measureFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap | Gdiplus::StringFormatFlagsMeasureTrailingSpaces);
+
+        float fontPx = static_cast<float>(Scale(13));
+        Gdiplus::RectF measuredBounds;
+        {
+            Gdiplus::Font probeFont(monoFamily, fontPx, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+            g.MeasureString(colorText.c_str(), -1, &probeFont, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &measuredBounds);
+            if (measuredBounds.Width > maxTextW) {
+                const float minFontPx = static_cast<float>(Scale(10));
+                fontPx = (std::max)(minFontPx, fontPx * (maxTextW / measuredBounds.Width));
+                Gdiplus::Font shrunkFont(monoFamily, fontPx, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+                g.MeasureString(colorText.c_str(), -1, &shrunkFont, Gdiplus::PointF(0.0f, 0.0f), &measureFmt, &measuredBounds);
             }
         }
+
+        const float textW = (std::min)(measuredBounds.Width + static_cast<float>(Scale(2)), maxTextW);
+        const float groupW = swatchSize + swatchGap + textW;
+        const float groupX = gridRect.X + (std::max)(0.0f, (gridW - groupW) * 0.5f);
+        const float swatchY = cursorY + (barH - swatchSize) * 0.5f;
+
+        // Crisp square swatch with white inner border (ensures dark colors like #070708 stay clear).
+        g.SetSmoothingMode(Gdiplus::SmoothingModeNone);
+        const Gdiplus::RectF swatchRect(std::floor(groupX), std::floor(swatchY), swatchSize, swatchSize);
+        Gdiplus::SolidBrush swatchBrush(Gdiplus::Color(255, cr, cg, cb));
+        g.FillRectangle(&swatchBrush, swatchRect);
+        Gdiplus::Pen swatchBorderPen(Gdiplus::Color(230, 240, 242, 246), 1.0f);
+        g.DrawRectangle(&swatchBorderPen, swatchRect);
+        g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+
+        Gdiplus::StringFormat leftCenterFmt;
+        leftCenterFmt.SetAlignment(Gdiplus::StringAlignmentNear);
+        leftCenterFmt.SetLineAlignment(Gdiplus::StringAlignmentCenter);
+        leftCenterFmt.SetFormatFlags(Gdiplus::StringFormatFlagsNoWrap);
+        leftCenterFmt.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
+
+        Gdiplus::Font colorFont(monoFamily, fontPx, Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+        Gdiplus::SolidBrush colorTextBrush(Gdiplus::Color(255, 242, 244, 248));
+        const Gdiplus::RectF textRect(
+            swatchRect.X + swatchSize + swatchGap, cursorY,
+            (std::max)(1.0f, gridRect.X + gridW - (swatchRect.X + swatchSize + swatchGap)), barH);
+        g.DrawString(colorText.c_str(), -1, &colorFont, textRect, &leftCenterFmt, &colorTextBrush);
     }
-    for (int row = 0; row <= kGridRows; row++) {
-        int y = gridY(row);
-        for (int x = gridLeft; x < gridLeft + gridW; x++) {
-            if (x >= 0 && x < width && y >= 0 && y < height) {
-                pixels[(size_t)y * width + x] = gridLine;
-            }
-        }
-    }
-}
+    cursorY += barH + gap;
 
-void HoverMagnifierWidget::DrawCenterCross(DWORD* pixels, int width,
-                                           int height, POINT origin) const {
-    // Highlight the center row and column, plus a small box around the center
-    // cell. ZenCrop uses bright blue #2D8CFF for clear contrast.
-    const int panelW = PanelWidth();
-    const int gridW = panelW;
-    const int gridH = GridAreaHeight();
-    const int gridLeft = origin.x;
-    const int gridTop = origin.y;
-    auto gridX = [&](int col) { return gridLeft + MulDiv(col, gridW, kGridCols); };
-    auto gridY = [&](int row) { return gridTop + MulDiv(row, gridH, kGridRows); };
-
-    int centerCol = kGridCols / 2;
-    int centerRow = kGridRows / 2;
-    int cx0 = gridX(centerCol);
-    int cx1 = gridX(centerCol + 1);
-    int cy0 = gridY(centerRow);
-    int cy1 = gridY(centerRow + 1);
-
-    // Tint the center row and column, then box the center cell.
-    const DWORD crossFill = 0xFF6AAFFF;
-    const DWORD crossBorder = 0xFF1F7FE8;
-    RECT rowLeft = { gridLeft, cy0, cx0, cy1 };
-    RECT rowRight = { cx1, cy0, gridLeft + gridW, cy1 };
-    RECT colTop = { cx0, gridTop, cx1, cy0 };
-    RECT colBottom = { cx0, cy1, cx1, gridTop + gridH };
-    FillRectAlphaPixelsLocal(pixels, width, height, rowLeft, crossFill, 132);
-    FillRectAlphaPixelsLocal(pixels, width, height, rowRight, crossFill, 132);
-    FillRectAlphaPixelsLocal(pixels, width, height, colTop, crossFill, 132);
-    FillRectAlphaPixelsLocal(pixels, width, height, colBottom, crossFill, 132);
-
-    const DWORD gridLine = 0xFF3A3A3A;
-    for (int col = 0; col <= kGridCols; col++) {
-        int x = gridX(col);
-        for (int y = gridTop; y < gridTop + gridH; y++) {
-            if (x >= 0 && x < width && y >= 0 && y < height) {
-                pixels[(size_t)y * width + x] = gridLine;
-            }
-        }
-    }
-    for (int row = 0; row <= kGridRows; row++) {
-        int y = gridY(row);
-        for (int x = gridLeft; x < gridLeft + gridW; x++) {
-            if (x >= 0 && x < width && y >= 0 && y < height) {
-                pixels[(size_t)y * width + x] = gridLine;
-            }
-        }
-    }
-    // Center cell highlight border (与十字线同色，突出中心像素)
-    RECT centerCell = { cx0, cy0, cx1, cy1 };
-    StrokeRectPixelsLocal(pixels, width, height, centerCell, crossBorder,
-                          (std::max)(Scale(1), 2));
-}
-
-void HoverMagnifierWidget::DrawColorText(DWORD* pixels, int width, int height,
-                                         HDC textDc, POINT origin) const {
-    if (!textDc || !m_hasColor) return;
-
-    std::wstring text = FormatHoverColorByIndex(
-        m_currentColor, m_formatIndex, m_currentPoint, m_cropRect);
-
-    const int fontSize = Scale(14);
-    HFONT hFont = m_fontCache.Get(-fontSize, FW_NORMAL);
-    if (!hFont) return;
-
-    HFONT oldFont = (HFONT)SelectObject(textDc, hFont);
-    SIZE textSize = {};
-    GetTextExtentPoint32W(textDc, text.c_str(), (int)text.size(), &textSize);
-
-    // 色块 + 间距 + 文字 作为一组，在面板宽度上水平居中。
-    // 色块、间距和文字作为一组在面板宽度上水平居中。
-    const int panelW = PanelWidth();
-    const int gridAreaH = GridAreaHeight();
-    const int swatchSize = (std::max)(Scale(18), (int)textSize.cy - Scale(2));
-    const int swatchTextGap = Scale(6);
-    const int groupW = swatchSize + swatchTextGap + textSize.cx;
-    const int groupX = origin.x + (panelW - groupW) / 2;
-    const int textY = origin.y + gridAreaH + Scale(26);
-    const int textH = textSize.cy + Scale(3);
-
-    // Background strip spanning the full panel width.
-    RECT bgRect = { origin.x, textY, origin.x + panelW, textY + textH };
-    bgRect = ClampRectToBitmapLocal(bgRect, width, height);
-    FillRectPixelsLocal(pixels, width, height, bgRect, 0xFF181818);
-
-    // Color swatch (CenterColorBlock 等价).
-    RECT swatch = { groupX, textY + Scale(1),
-                    groupX + swatchSize, textY + Scale(1) + swatchSize };
-    swatch = ClampRectToBitmapLocal(swatch, width, height);
-    DWORD swatchColor = 0xFF000000 |
-        ((DWORD)WideUnpackR(static_cast<unsigned int>(m_currentColor)) << 16) |
-        ((DWORD)WideUnpackG(static_cast<unsigned int>(m_currentColor)) << 8) |
-        (DWORD)WideUnpackB(static_cast<unsigned int>(m_currentColor));
-    FillRectPixelsLocal(pixels, width, height, swatch, swatchColor);
-
-    // Color text — 居中显示在色块右侧.
-    SetTextColor(textDc, RGB(255, 255, 255));
-    SetBkMode(textDc, TRANSPARENT);
-    RECT textRect = { groupX + swatchSize + swatchTextGap, textY + Scale(1),
-                      groupX + swatchSize + swatchTextGap + textSize.cx,
-                      textY + Scale(1) + textSize.cy };
-    DrawTextW(textDc, text.c_str(), -1, &textRect, DT_LEFT | DT_TOP | DT_NOCLIP);
-
-    SelectObject(textDc, oldFont);
-}
-
-void HoverMagnifierWidget::DrawCoordText(DWORD* pixels, int width, int height,
-                                         HDC textDc, POINT origin) const {
-    if (!textDc || !m_showCoord) return;
-
-    wchar_t text[128] = {};
-    // OWN-112: pure point label (WideStringUtils).
-    std::wstring pointLbl = WideFormatPointLabel((long)m_currentPoint.x, (long)m_currentPoint.y);
-    wcscpy_s(text, pointLbl.c_str());
-
-    const int fontSize = Scale(12);
-    HFONT hFont = m_fontCache.Get(-fontSize, FW_NORMAL);
-    if (!hFont) return;
-
-    HFONT oldFont = (HFONT)SelectObject(textDc, hFont);
-
-    const int panelW = PanelWidth();
-    const int lineH = Scale(20);
-    const int textY = origin.y + GridAreaHeight() + Scale(2);
-
-    RECT bgRect = { origin.x, textY - Scale(2), origin.x + panelW,
-                    textY + lineH + Scale(2) };
-    bgRect = ClampRectToBitmapLocal(bgRect, width, height);
-    FillRectPixelsLocal(pixels, width, height, bgRect, 0xFF181818);
-
-    SetTextColor(textDc, RGB(255, 255, 255));
-    SetBkMode(textDc, TRANSPARENT);
-
-    RECT textRect = { origin.x, textY, origin.x + panelW, textY + lineH };
-    DrawTextW(textDc, text, -1, &textRect,
-        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
-
-    SelectObject(textDc, oldFont);
-}
-
-void HoverMagnifierWidget::DrawShortcutHints(DWORD* pixels, int width, int height,
-                                             HDC textDc, POINT origin) const {
-    if (!textDc) return;
-
-    const int fontSize = Scale(12);
-    HFONT hFont = m_fontCache.Get(-fontSize, FW_NORMAL);
-    if (!hFont) return;
-
-    HFONT oldFont = (HFONT)SelectObject(textDc, hFont);
-
-    const int panelW = PanelWidth();
-    const int lineH = Scale(20);
-    const int firstY = origin.y + PanelHeight() - lineH - Scale(8);
-
-    RECT bgRect = { origin.x, firstY - Scale(2), origin.x + panelW,
-                    firstY + lineH + Scale(2) };
-    bgRect = ClampRectToBitmapLocal(bgRect, width, height);
-    FillRectPixelsLocal(pixels, width, height, bgRect, 0xFF181818);
-
-    SetTextColor(textDc, RGB(255, 255, 255));
-    SetBkMode(textDc, TRANSPARENT);
-
-    RECT copyRect = { origin.x, firstY, origin.x + panelW, firstY + lineH };
-    DrawTextW(textDc, S::IsChinese() ? L"C: \u590D\u5236\u989C\u8272\u503C" : L"C: Copy color value",
-        -1, &copyRect, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOCLIP);
-
-    SelectObject(textDc, oldFont);
+    // 4c. Compact bilingual shortcut hint strip.
+    const float hintH = static_cast<float>(Scale(kHintRowLogical));
+    const Gdiplus::RectF hintRect(gridRect.X, cursorY, gridW, hintH);
+    const wchar_t* hintText = S::IsChinese()
+        ? L"C \u590D\u5236 \u00B7 Shift \u5207\u683C\u5F0F"
+        : L"C Copy \u00B7 Shift Format";
+    Gdiplus::Font hintFont(uiFamily, static_cast<float>(Scale(11)),
+                           Gdiplus::FontStyleRegular, Gdiplus::UnitPixel);
+    Gdiplus::SolidBrush hintBrush(Gdiplus::Color(205, 168, 174, 184));
+    g.DrawString(hintText, -1, &hintFont, hintRect, &centerFormat, &hintBrush);
 }

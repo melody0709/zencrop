@@ -83,3 +83,13 @@ constexpr bool ScreenshotIsRepeatSelectionShortcut(
 {
     return virtualKey == 'R' && !ctrl && !shift && !alt;
 }
+
+// Toggle hover magnifier coordinate display mode (global vs selection-relative): Shift+P.
+constexpr bool ScreenshotIsToggleColorCoordModeShortcut(
+    unsigned int virtualKey,
+    bool ctrl,
+    bool shift,
+    bool alt)
+{
+    return virtualKey == 'P' && shift && !ctrl && !alt;
+}

@@ -137,8 +137,9 @@ struct ScreenshotEditorCropPrefs {
 struct ScreenshotEditorHoverMagnifierPrefs {
     bool enabled = false;
     int power = 11;
-    int colorFormat = 3;
+    int colorFormat = 0;
     bool showCoord = true;
+    bool relativeCoord = false;
     // OWN-88: M-key user toggle (legacy write authority).
     bool userEnabled = true;
 };
@@ -612,6 +613,11 @@ inline bool ScreenshotEditorIsHoverMagnifierEnabled(const ScreenshotEditorState&
 inline bool ScreenshotEditorIsHoverMagnifierUserEnabled(const ScreenshotEditorState& state)
 {
     return state.hoverMagnifierPrefs.userEnabled;
+}
+
+inline bool ScreenshotEditorIsHoverMagnifierRelativeCoord(const ScreenshotEditorState& state)
+{
+    return state.hoverMagnifierPrefs.relativeCoord;
 }
 
 // OWN-88: dual-write last hover-magnifier cache (point/rect/tick; no POINT/RECT).

@@ -27,6 +27,7 @@ struct ScreenshotHintContext {
     bool browserFallback = false;
     bool colorPickerEnabled = false;
     bool colorPickerUserEnabled = true;
+    bool colorPickerShowCoord = true;
     bool annotationSelected = false;
     bool drawingBrokenLinePath = false;
     bool keepAspectRatio = false;

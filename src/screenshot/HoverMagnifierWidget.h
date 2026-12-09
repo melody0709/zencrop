@@ -1,20 +1,18 @@
 #pragma once
 #include <windows.h>
 #include <string>
-#include "screenshot/ScreenshotFontCache.h"
+#include <vector>
 
 // HoverMagnifierWidget
 //
-// A small floating panel shows a
-// zoomed pixel grid sampled from the frozen screen capture, the current color
-// value, and the cursor coordinates. Press C to copy the color, M to toggle
-// visibility, and Ctrl+Shift+C to cycle the color format.
+// Floating color picker / pixel magnifier panel rendered into an owned layered
+// tool window (32bpp PARGB, rounded card with soft shadow, uniform 15x9 pixel
+// grid, adaptive center crosshair, collapsible global/relative coordinate row,
+// full-width sampled color bar with automatic contrast text, and shortcut hint).
 //
-// Rendering can target either the overlay's DWORD pixel buffer or an owned
-// layered tool window. Text is drawn through the active backing HDC.
-//
-// DPI scaling: panel size, fonts, and spacing are scaled from the current
-// screenshot overlay DPI so the panel stays consistent across monitors.
+// Sampling is decoupled from preview rendering so hidden-outside-selection
+// states can keep a 1px color sample fresh for 'C' copy without resampling the
+// 15x9 grid, and format/coordinate toggles can repaint without resampling.
 class HoverMagnifierWidget {
 public:
     HoverMagnifierWidget() = default;
@@ -24,61 +22,81 @@ public:
     void SetPower(int power);
     void SetFormatIndex(int index);
     void SetShowCoord(bool show);
+    void SetRelativeCoord(bool relative);
     // Set the current overlay DPI. Render and positioning use this value for
     // all logical-to-device pixel scaling.
     void SetDpi(int dpi);
 
-    // ---- Visibility ----
+    // ---- Visibility & Lifecycle ----
+    void PrepareLayeredWindow(HWND owner);
     void SetVisible(bool visible);
     bool IsVisible() const;
+    void ClearSample();
+    bool HasColor() const;
 
     // ---- State update ----
-    //   screenPt    - cursor position in screen coords (already ClientToScreen'd)
-    //   pixels      - frozen screen pixel buffer (32bpp BGRA, DWORD per pixel)
-    //   width/height- dimensions of `pixels`
-    //   screenRect  - virtual screen rect (matches `pixels` origin)
-    //   cropRect    - active smart/crop rect in screen coords
+    // Update only the center 1px color sample (fast path for hidden background sampling).
+    void UpdateColorSample(POINT screenPt, const DWORD* pixels, int width, int height,
+                           RECT screenRect, RECT cropRect);
+
+    // Rebuild the 15x9 zoomed pixel grid when dirty.
+    void UpdatePreview(const DWORD* pixels, int width, int height, RECT screenRect);
+
+    // Convenience: update both center sample and 15x9 preview grid.
     void OnMouseMove(POINT screenPt, const DWORD* pixels, int width, int height,
                      RECT screenRect, RECT cropRect);
 
     // ---- Rendering ----
-    // Draws the magnifier panel into the overlay pixel buffer. `textDc` is the
-    // backing HDC of the overlay DIB.
-    void Render(DWORD* pixels, int width, int height, HDC textDc,
-                RECT screenRect, RECT cropRect);
-
-    // Draws the panel into an owned layered tool window, aligned to the current
-    // cursor and screen rect. A separate top-level window avoids repainting the
-    // main screenshot overlay.
-    bool RenderLayeredWindow(HWND owner, RECT screenRect, RECT cropRect);
+    // Draws the panel into an owned layered tool window, positioned within
+    // `monitorBounds` (the active monitor's rect) relative to `m_currentPoint`.
+    bool RenderLayeredWindow(HWND owner, RECT monitorBounds, RECT cropRect);
     void HideLayeredWindow();
     void DestroyLayeredWindow();
 
     // ---- Actions ----
-    // Copy current color to clipboard. Returns false (no toast) if the
-    // magnifier is not visible or no color has been sampled yet.
+    // Copy current color to clipboard. Returns false if no color has been sampled.
     bool CopyColor(HWND owner) const;
 
-    // Cycle to the next color format preset.
+    // Cycle to the next color format preset (0..3).
     void SwitchFormat();
 
-    // Current sampled color (only meaningful after OnMouseMove).
+    // Current sampled color (only meaningful when HasColor() is true).
     COLORREF CurrentColor() const;
 
+    // Current formatted color string (empty when HasColor() is false).
+    std::wstring CurrentColorText() const;
+
+    // Screen-coordinate bounding rect of the visible card (empty when hidden).
+    RECT LastCardScreenRect() const;
+
 private:
-    // Grid dimensions balance useful context with a compact panel.
+    // Preserved 15x9 aspect ratio with uniform square cells at every DPI.
     static constexpr int kGridCols = 15;
     static constexpr int kGridRows = 9;
 
+    static constexpr int kCellSizeLogical = 12;      // 15*12=180, 9*12=108
+    static constexpr int kCardPadLogical = 5;
+    static constexpr int kCardRadiusLogical = 8;
+    static constexpr int kGridRadiusLogical = 5;
+    static constexpr int kGapLogical = 4;
+    static constexpr int kCoordRowLogical = 20;
+    static constexpr int kColorBarLogical = 24;
+    static constexpr int kHintRowLogical = 18;
+    static constexpr int kShadowMarginLogical = 8;
+    static constexpr int kCursorGapLogical = 16;
+
     bool m_visible = false;
     int m_power = 11;
-    int m_formatIndex = 3;
+    int m_formatIndex = 0;
     bool m_showCoord = true;
+    bool m_relativeCoord = false;
     int m_dpi = 96;
 
     POINT m_currentPoint = {};        // screen coords
     COLORREF m_currentColor = RGB(0, 0, 0);
     bool m_hasColor = false;
+    bool m_gridValid = false;
+    bool m_previewDirty = true;
     RECT m_cropRect = {};
 
     HWND m_layeredWindow = nullptr;
@@ -90,43 +108,38 @@ private:
     int m_layeredHeight = 0;
     bool m_layeredShown = false;
 
-    // Pre-sampled grid cache filled by OnMouseMove and read by Render, so the
-    // renderer never depends on the lifetime of the frozen-pixel pointer.
+    // Pre-sampled 15x9 grid cache (opaque 0xFFRRGGBB pixels).
     DWORD m_gridSamples[kGridRows][kGridCols] = {};
 
-    // PERF-1: font cache keyed by (device-pixel height, weight). Persists
-    // across Render calls for the widget's lifetime; cleared automatically
-    // when the widget is destroyed.
-    mutable ScreenshotFontCache m_fontCache;
+    // Screen rect of the currently displayed card (for hint-panel avoidance).
+    RECT m_lastCardScreenRect = {};
 
-    // Logical pixel baseline at 96 DPI. Render scales these to device pixels.
-    // The visible ZenCrop panel keeps only the coordinates, color value, and
-    // copy hint areas in a compact vertical layout.
-    static constexpr int kPanelWidthLogical = 166;
-    static constexpr int kPanelHeightLogical = 186;
-    static constexpr int kPanelOffsetLogical = 16;     // cursor-to-panel gap
-    static constexpr int kGridAreaHeightLogical = 110; // top area for the zoom grid
+    // Static chrome cache (shadow + rounded dark card + borders), rebuilt only
+    // when DPI, showCoord, or surface dimensions change.
+    struct ChromeSpriteCache {
+        int dpi = 0;
+        bool showCoord = true;
+        int width = 0;
+        int height = 0;
+        std::vector<DWORD> pixels;
+    };
+    mutable ChromeSpriteCache m_chromeCache;
 
-    // DPI scaling helper.
+    void EnsureChromeSprite(int width, int height) const;
+
     int Scale(int logicalValue) const;
-    int PanelWidth() const { return Scale(kPanelWidthLogical); }
-    int PanelHeight() const { return Scale(kPanelHeightLogical); }
-    int PanelOffset() const { return Scale(kPanelOffsetLogical); }
-    int GridAreaHeight() const { return Scale(kGridAreaHeightLogical); }
+    int CellSize() const { return Scale(kCellSizeLogical); }
+    int GridWidth() const { return kGridCols * CellSize(); }
+    int GridHeight() const { return kGridRows * CellSize(); }
+    int CardWidth() const { return GridWidth() + Scale(kCardPadLogical) * 2; }
+    int CardHeight() const;
+    int ShadowMargin() const { return Scale(kShadowMarginLogical); }
+    int SurfaceWidth() const { return CardWidth() + ShadowMargin() * 2; }
+    int SurfaceHeight() const { return CardHeight() + ShadowMargin() * 2; }
 
-    POINT ComputePosition(POINT cursor, RECT screenRect) const;
     bool EnsureLayeredWindow(HWND owner);
     bool EnsureLayeredBitmap(int width, int height);
     void FreeLayeredBitmap();
-    void RenderAtOrigin(DWORD* pixels, int width, int height, HDC textDc,
-                        POINT origin, RECT cropRect);
-    void DrawPanelBackground(DWORD* pixels, int width, int height, POINT origin) const;
-    void DrawMagnifierGrid(DWORD* pixels, int width, int height, POINT origin) const;
-    void DrawCenterCross(DWORD* pixels, int width, int height, POINT origin) const;
-    void DrawColorText(DWORD* pixels, int width, int height, HDC textDc,
-                       POINT origin) const;
-    void DrawCoordText(DWORD* pixels, int width, int height, HDC textDc,
-                       POINT origin) const;
-    void DrawShortcutHints(DWORD* pixels, int width, int height, HDC textDc,
-                           POINT origin) const;
+    std::wstring FormatCoordText() const;
+    void RenderCardSurface(DWORD* pixels, int width, int height) const;
 };

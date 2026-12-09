@@ -222,11 +222,13 @@ void OverlayWindow::LoadScreenshotToolSettings() {
     ScreenshotRgbToHsvLocal(color, m_editorState.colorPicker.hue, m_editorState.colorPicker.saturation, m_editorState.colorPicker.value);
     m_editorState.hoverMagnifierPrefs.enabled = settings.hoverMagnifierEnabled;
     m_editorState.hoverMagnifierPrefs.power = (std::min)((std::max)(settings.hoverMagnifierPower, 1), 100);
-    m_editorState.hoverMagnifierPrefs.colorFormat = (std::min)((std::max)(settings.hoverMagnifierColorFormat, 0), 5);
+    m_editorState.hoverMagnifierPrefs.colorFormat = (std::min)((std::max)(settings.hoverMagnifierColorFormat, 0), 3);
     m_editorState.hoverMagnifierPrefs.showCoord = settings.hoverMagnifierShowCoord;
+    m_editorState.hoverMagnifierPrefs.relativeCoord = settings.hoverMagnifierRelativeCoord;
     m_hoverMagnifier.SetPower(m_editorState.hoverMagnifierPrefs.power);
     m_hoverMagnifier.SetFormatIndex(m_editorState.hoverMagnifierPrefs.colorFormat);
     m_hoverMagnifier.SetShowCoord(m_editorState.hoverMagnifierPrefs.showCoord);
+    m_hoverMagnifier.SetRelativeCoord(m_editorState.hoverMagnifierPrefs.relativeCoord);
     // S-B-12: toolSettingsDirty sole on m_editorState.
     ScreenshotEditorSyncToolSettingsDirty(m_editorState, false);
     // S-B-31: project Host-owned annotation count + history into pure state.
@@ -324,6 +326,7 @@ void OverlayWindow::SaveScreenshotToolSettings() {
     settings.hoverMagnifierPower = m_editorState.hoverMagnifierPrefs.power;
     settings.hoverMagnifierColorFormat = m_editorState.hoverMagnifierPrefs.colorFormat;
     settings.hoverMagnifierShowCoord = m_editorState.hoverMagnifierPrefs.showCoord;
+    settings.hoverMagnifierRelativeCoord = m_editorState.hoverMagnifierPrefs.relativeCoord;
     settings.screenshotSyncToolColors = m_editorState.toolStyle.syncToolColors;
     settings.screenshotShowCropGuides = m_editorState.cropPrefs.showCropGuides;
 

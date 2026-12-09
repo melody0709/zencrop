@@ -2735,6 +2735,7 @@ ScreenshotHintContext BuildScreenshotHintContextFromHostLocal(
     ctx.browserFallback = browserWindowFallback;
     ctx.colorPickerEnabled = ScreenshotEditorIsHoverMagnifierEnabled(editorState);
     ctx.colorPickerUserEnabled = ScreenshotEditorIsHoverMagnifierUserEnabled(editorState);
+    ctx.colorPickerShowCoord = ScreenshotEditorHoverMagnifierPrefsOf(editorState).showCoord;
     ctx.annotationSelected = ScreenshotEditorHasSelection(editorState) ||
         (annotationDocument.activeItem() != nullptr);
     ctx.drawingBrokenLinePath = ScreenshotEditorIsDrawingBrokenLinePath(editorState);
@@ -2789,6 +2790,14 @@ bool OverlayWindow::EvaluateScreenshotHintHoverState(
     }
     if (!IsRectEmpty(&m_screenshotHintToastRectLocal)) {
         avoidRectsLocal.push_back(m_screenshotHintToastRectLocal);
+    }
+    const RECT magScreen = m_hoverMagnifier.LastCardScreenRect();
+    if (!IsRectEmpty(&magScreen)) {
+        RECT magLocal = magScreen;
+        OffsetRect(&magLocal,
+            -ScreenshotEditorScreenRectLeft(m_editorState),
+            -ScreenshotEditorScreenRectTop(m_editorState));
+        avoidRectsLocal.push_back(magLocal);
     }
     const ScreenshotHintMetrics metrics = ScreenshotHintMetricsForDpi(m_screenshotHintDpi);
     const RECT bitmapBounds = { 0, 0, m_bitmapWidth, m_bitmapHeight };
@@ -2932,6 +2941,7 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.browserFallback == ctx.browserFallback &&
         cache.colorPickerEnabled == ctx.colorPickerEnabled &&
         cache.colorPickerUserEnabled == ctx.colorPickerUserEnabled &&
+        cache.colorPickerShowCoord == ctx.colorPickerShowCoord &&
         cache.annotationSelected == ctx.annotationSelected &&
         cache.drawingBrokenLinePath == ctx.drawingBrokenLinePath &&
         cache.keepAspectRatio == ctx.keepAspectRatio &&
@@ -3081,6 +3091,7 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.browserFallback = ctx.browserFallback;
         cache.colorPickerEnabled = ctx.colorPickerEnabled;
         cache.colorPickerUserEnabled = ctx.colorPickerUserEnabled;
+        cache.colorPickerShowCoord = ctx.colorPickerShowCoord;
         cache.annotationSelected = ctx.annotationSelected;
         cache.drawingBrokenLinePath = ctx.drawingBrokenLinePath;
         cache.keepAspectRatio = ctx.keepAspectRatio;
@@ -3117,6 +3128,14 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         avoidRectsLocal.push_back(toastLocal);
     } else {
         m_screenshotHintToastRectLocal = {};
+    }
+    const RECT magScreen = m_hoverMagnifier.LastCardScreenRect();
+    if (!IsRectEmpty(&magScreen)) {
+        RECT magLocal = magScreen;
+        OffsetRect(&magLocal,
+            -ScreenshotEditorScreenRectLeft(m_editorState),
+            -ScreenshotEditorScreenRectTop(m_editorState));
+        avoidRectsLocal.push_back(magLocal);
     }
     const POINT cursorLocal = {
         cursorScreen.x - ScreenshotEditorScreenRectLeft(m_editorState),
@@ -3320,6 +3339,7 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.browserFallback = ctx.browserFallback;
         cache.colorPickerEnabled = ctx.colorPickerEnabled;
         cache.colorPickerUserEnabled = ctx.colorPickerUserEnabled;
+        cache.colorPickerShowCoord = ctx.colorPickerShowCoord;
         cache.annotationSelected = ctx.annotationSelected;
         cache.drawingBrokenLinePath = ctx.drawingBrokenLinePath;
         cache.keepAspectRatio = ctx.keepAspectRatio;

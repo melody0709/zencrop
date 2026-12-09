@@ -532,19 +532,21 @@ OverlayWindow::~OverlayWindow() {
 void OverlayWindow::Show() {
     if (m_window) {
         ImmAssociateContextEx(m_window, nullptr, 0);
+        POINT initialCursorPt = {};
+        bool hasInitialCursor = false;
         if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
-            POINT cursorPt = {};
-            if (GetCursorPos(&cursorPt)) {
+            if (GetCursorPos(&initialCursorPt)) {
+                hasInitialCursor = true;
                 const bool movedSinceInit =
-                    cursorPt.x != ScreenshotEditorCropCurrentX(m_editorState) ||
-                    cursorPt.y != ScreenshotEditorCropCurrentY(m_editorState);
+                    initialCursorPt.x != ScreenshotEditorCropCurrentX(m_editorState) ||
+                    initialCursorPt.y != ScreenshotEditorCropCurrentY(m_editorState);
                 ScreenshotEditorSyncCropDragSession(
                     m_editorState,
                     ScreenshotEditorIsCropDragging(m_editorState),
                     ScreenshotEditorCropStartX(m_editorState),
                     ScreenshotEditorCropStartY(m_editorState),
-                    cursorPt.x,
-                    cursorPt.y,
+                    initialCursorPt.x,
+                    initialCursorPt.y,
                     ScreenshotEditorCropClickStartX(m_editorState),
                     ScreenshotEditorCropClickStartY(m_editorState),
                     ScreenshotEditorAdjustActionOrdinal(m_editorState),
@@ -554,6 +556,12 @@ void OverlayWindow::Show() {
                     UpdateOverlay();
                 }
             }
+            if (ScreenshotEditorIsHoverMagnifierEnabled(m_editorState)) {
+                if (hasInitialCursor) {
+                    m_hoverMagnifier.SetDpi(GetScreenPointDpiLocal(initialCursorPt));
+                }
+                m_hoverMagnifier.PrepareLayeredWindow(m_window);
+            }
         }
         SetWindowPos(m_window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         ShowWindow(m_window, SW_SHOW);
@@ -561,6 +569,15 @@ void OverlayWindow::Show() {
         SetFocus(m_window);
         SetCapture(m_window);
         SetCursor(LoadCursorW(nullptr, IDC_CROSS));
+        if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+            m_state == OverlayState::Hover && hasInitialCursor) {
+            UpdateHoverMagnifierForPoint(initialCursorPt, ResolveActiveMagnifierRect(), true, true);
+            HMONITOR hintMonitor = nullptr;
+            bool hintObscured = false;
+            if (EvaluateScreenshotHintHoverState(initialCursorPt, hintMonitor, hintObscured)) {
+                UpdateOverlay();
+            }
+        }
     }
 }
 
@@ -688,15 +705,291 @@ void OverlayWindow::ResetSmartHoverAnimationState() {
     ScreenshotEditorSetNeedFullRedraw(m_editorState, true);
 }
 
-void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRect, bool allow, bool force) {
-    if (!ScreenshotEditorIsScreenshotMode(m_editorState) || !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) ||
-        !ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState) || !allow ||
+RECT OverlayWindow::ResolveMagnifierMonitorBounds(POINT pt) const {
+    if (HMONITOR hmon = MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST)) {
+        MONITORINFO mi = { sizeof(mi) };
+        if (GetMonitorInfoW(hmon, &mi)) {
+            return mi.rcMonitor;
+        }
+    }
+    return ScreenshotEditorScreenRect(m_editorState);
+}
+
+RECT OverlayWindow::ResolveActiveMagnifierRect() const {
+    if (m_state == OverlayState::Adjust) {
+        return ScreenshotEditorCropRect(m_editorState);
+    }
+    if (m_state == OverlayState::DragCreate) {
+        return ScreenshotEditorCropDragRect(m_editorState);
+    }
+    if (m_state == OverlayState::Hover && ScreenshotEditorHasSmartRect(m_editorState)) {
+        return ScreenshotEditorSmartRect(m_editorState);
+    }
+    return {};
+}
+
+bool OverlayWindow::IsPointOverScreenshotToolbarUi(POINT pt) const {
+    if (!ScreenshotEditorIsScreenshotMode(m_editorState) || m_state != OverlayState::Adjust) {
+        return false;
+    }
+    ScreenshotToolbarCommand tbCmd = ScreenshotToolbarCommand::Confirm;
+    if (HitTestScreenshotToolbar(pt, tbCmd)) {
+        return true;
+    }
+    const POINT ptLocal = {
+        pt.x - ScreenshotEditorScreenRectLeft(m_editorState),
+        pt.y - ScreenshotEditorScreenRectTop(m_editorState)
+    };
+    for (const RECT& avoidRc : m_screenshotToolbarAvoidRectsLocal) {
+        if (PtInRect(&avoidRc, ptLocal)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool OverlayWindow::IsShiftColorFormatTapEligible() const {
+    if (!ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) ||
+        !ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState) ||
         ScreenshotEditorIsHoldingRefresh(m_editorState) ||
-        IsRectEmpty(&activeRect) || !PtInRect(&activeRect, pt)) {
+        IsEditingScreenshotText() ||
+        m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending() ||
+        ScreenshotEditorHasDrawingTool(m_editorState) ||
+        ScreenshotEditorIsDrawingAnnotation(m_editorState)) {
+        return false;
+    }
+    if (m_state == OverlayState::Hover) {
+        return true;
+    }
+    if (m_state == OverlayState::Adjust) {
+        return static_cast<AdjustAction>(ScreenshotEditorAdjustActionOrdinal(m_editorState)) == AdjustAction::None;
+    }
+    return false;
+}
+
+bool OverlayWindow::NudgePhysicalCursor(int dx, int dy) {
+    if (dx == 0 && dy == 0) {
+        return true;
+    }
+    POINT cur = {};
+    if (!GetPhysicalCursorPos(&cur) && !GetCursorPos(&cur)) {
+        return false;
+    }
+    const RECT screen = ScreenshotEditorScreenRect(m_editorState);
+    const long maxX = (std::max)(screen.left, screen.right - 1);
+    const long maxY = (std::max)(screen.top, screen.bottom - 1);
+    const int targetX = static_cast<int>((std::clamp)(cur.x + static_cast<long>(dx), screen.left, maxX));
+    const int targetY = static_cast<int>((std::clamp)(cur.y + static_cast<long>(dy), screen.top, maxY));
+
+    if (!SetPhysicalCursorPos(targetX, targetY)) {
+        SetCursorPos(targetX, targetY);
+    }
+    POINT actualPt = { targetX, targetY };
+    if (!GetPhysicalCursorPos(&actualPt)) {
+        GetCursorPos(&actualPt);
+    }
+    m_hasPendingNudgePoint = true;
+    m_pendingNudgePoint = actualPt;
+
+    if (m_state == OverlayState::DragCreate && ScreenshotEditorIsCropDragging(m_editorState)) {
+        const RECT bounds = ScreenshotEditorCropBounds(m_editorState);
+        POINT clamped = actualPt;
+        if (clamped.x < bounds.left) clamped.x = bounds.left;
+        if (clamped.x > bounds.right) clamped.x = bounds.right;
+        if (clamped.y < bounds.top) clamped.y = bounds.top;
+        if (clamped.y > bounds.bottom) clamped.y = bounds.bottom;
+        ScreenshotEditorSyncCropDragSession(
+            m_editorState,
+            true,
+            ScreenshotEditorCropStartX(m_editorState),
+            ScreenshotEditorCropStartY(m_editorState),
+            clamped.x,
+            clamped.y,
+            ScreenshotEditorCropClickStartX(m_editorState),
+            ScreenshotEditorCropClickStartY(m_editorState),
+            ScreenshotEditorAdjustActionOrdinal(m_editorState),
+            ScreenshotEditorLastSmartPointX(m_editorState),
+            ScreenshotEditorLastSmartPointY(m_editorState));
+        UpdateHoverMagnifierForPoint(clamped, ScreenshotEditorCropDragRect(m_editorState), true, true);
+        UpdateOverlay();
+        return true;
+    }
+
+    ScreenshotEditorSyncCropDragSession(
+        m_editorState,
+        ScreenshotEditorIsCropDragging(m_editorState),
+        ScreenshotEditorCropStartX(m_editorState),
+        ScreenshotEditorCropStartY(m_editorState),
+        actualPt.x,
+        actualPt.y,
+        ScreenshotEditorCropClickStartX(m_editorState),
+        ScreenshotEditorCropClickStartY(m_editorState),
+        ScreenshotEditorAdjustActionOrdinal(m_editorState),
+        ScreenshotEditorLastSmartPointX(m_editorState),
+        ScreenshotEditorLastSmartPointY(m_editorState));
+
+    if (m_state == OverlayState::Hover) {
+        UpdateHoveredWindow(actualPt);
+        PumpRectAnimationFrame(false);
+        UpdateHoverMagnifierForPoint(actualPt, ResolveActiveMagnifierRect(), true, true);
+        if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
+            HMONITOR hintMonitor = nullptr;
+            bool hintObscured = false;
+            if (EvaluateScreenshotHintHoverState(actualPt, hintMonitor, hintObscured)) {
+                UpdateOverlay();
+            } else if (ScreenshotEditorIsShowCropGuides(m_editorState)) {
+                UpdateHoverCrosshairIncremental(actualPt);
+            }
+        }
+        return true;
+    }
+
+    if (m_state == OverlayState::Adjust) {
+        const AdjustAction adjustAction =
+            static_cast<AdjustAction>(ScreenshotEditorAdjustActionOrdinal(m_editorState));
+        if (adjustAction != AdjustAction::None) {
+            RECT cropAdj = ApplyAdjustActionToRectLocal(
+                ScreenshotEditorAdjustStartRect(m_editorState),
+                adjustAction,
+                ScreenshotEditorAdjustAnchor(m_editorState), actualPt, MinCropSize);
+            ScreenshotEditorSyncCropRect(
+                m_editorState, cropAdj.left, cropAdj.top, cropAdj.right, cropAdj.bottom);
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+                ScreenshotEditorIsKeepAspectRatio(m_editorState) &&
+                ScreenshotEditorAspectRatio(m_editorState) > 0.0) {
+                RECT cropAspect = ApplyAspectRatioToRectLocal(
+                    ScreenshotEditorCropRect(m_editorState),
+                    adjustAction,
+                    ScreenshotEditorAspectRatio(m_editorState),
+                    ScreenshotEditorCropBounds(m_editorState), MinCropSize);
+                ScreenshotEditorSyncCropRect(
+                    m_editorState, cropAspect.left, cropAspect.top, cropAspect.right, cropAspect.bottom);
+            }
+            ClampCropRect();
+            const RECT cropNow = ScreenshotEditorCropRect(m_editorState);
+            const POINT samplePt = ScreenshotResolveMagnifierSamplePoint(
+                OverlayState::Adjust, adjustAction, cropNow, actualPt);
+            UpdateHoverMagnifierForPoint(samplePt, cropNow, true, true);
+            UpdateOverlay();
+        } else {
+            UpdateCursorForPoint(actualPt);
+            UpdateHoverMagnifierForPoint(actualPt, ScreenshotEditorCropRect(m_editorState), true, true);
+            if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
+                HMONITOR hintMonitor = nullptr;
+                bool hintObscured = false;
+                if (EvaluateScreenshotHintHoverState(actualPt, hintMonitor, hintObscured)) {
+                    UpdateOverlay();
+                }
+            }
+        }
+        return true;
+    }
+    return true;
+}
+
+void OverlayWindow::CycleHoverMagnifierColorFormat() {
+    if (!ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState)) {
+        return;
+    }
+    m_editorState.hoverMagnifierPrefs.colorFormat =
+        GetNextHoverColorFormat(m_editorState.hoverMagnifierPrefs.colorFormat);
+    m_hoverMagnifier.SetFormatIndex(
+        ScreenshotEditorHoverMagnifierPrefsOf(m_editorState).colorFormat);
+    ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
+    FlushScreenshotToolSettingsIfDirty();
+
+    POINT curPt = { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) };
+    if (GetPhysicalCursorPos(&curPt) || GetCursorPos(&curPt)) {
+        UpdateHoverMagnifierForPoint(curPt, ResolveActiveMagnifierRect(), true, true);
+    }
+}
+
+void OverlayWindow::ToggleHoverMagnifierCoordMode() {
+    if (!ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState)) {
+        return;
+    }
+    m_editorState.hoverMagnifierPrefs.relativeCoord =
+        !ScreenshotEditorIsHoverMagnifierRelativeCoord(m_editorState);
+    m_hoverMagnifier.SetRelativeCoord(m_editorState.hoverMagnifierPrefs.relativeCoord);
+    ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
+    FlushScreenshotToolSettingsIfDirty();
+
+    POINT curPt = { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) };
+    if (GetPhysicalCursorPos(&curPt) || GetCursorPos(&curPt)) {
+        UpdateHoverMagnifierForPoint(curPt, ResolveActiveMagnifierRect(), true, true);
+    }
+    if (m_state == OverlayState::Adjust) {
+        const bool zh = S::IsChinese();
+        ShowToast(m_editorState.hoverMagnifierPrefs.relativeCoord
+            ? (zh ? L"\u5750\u6807\u6A21\u5F0F\uFF1A\u76F8\u5BF9\u9009\u533A" : L"Coords: Relative to selection")
+            : (zh ? L"\u5750\u6807\u6A21\u5F0F\uFF1A\u5168\u5C40\u5C4F\u5E55" : L"Coords: Global screen"));
+        UpdateOverlay();
+    }
+}
+
+void OverlayWindow::ToggleHoverMagnifierVisibility() {
+    if (!ScreenshotEditorIsScreenshotMode(m_editorState) ||
+        !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState)) {
+        return;
+    }
+    m_editorState.hoverMagnifierPrefs.userEnabled =
+        !ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
+    if (!ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState)) {
+        ResetHoverMagnifierRefreshCache();
+        m_hoverMagnifier.SetVisible(false);
+        m_hoverMagnifier.ClearSample();
+    } else {
+        POINT curPt = { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) };
+        GetCursorPos(&curPt);
+        UpdateHoverMagnifierForPoint(curPt, ResolveActiveMagnifierRect(), true, true);
+    }
+    UpdateOverlay();
+}
+
+void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRect, bool allow, bool force) {
+    ScreenshotColorPickerVisibilityInput visIn;
+    visIn.screenshotMode = ScreenshotEditorIsScreenshotMode(m_editorState);
+    visIn.prefEnabled = ScreenshotEditorIsHoverMagnifierEnabled(m_editorState);
+    visIn.userEnabled = ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
+    visIn.holdingRefresh = ScreenshotEditorIsHoldingRefresh(m_editorState);
+    visIn.inPlaceOcrActive = m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending();
+    visIn.drawingSuppressed = !allow ||
+        ScreenshotEditorHasDrawingTool(m_editorState) ||
+        ScreenshotEditorIsDrawingAnnotation(m_editorState) ||
+        IsEditingScreenshotText();
+    visIn.cursorOverToolbar = IsPointOverScreenshotToolbarUi(pt);
+    visIn.state = m_state;
+    visIn.adjustDragging =
+        (m_state == OverlayState::Adjust &&
+         static_cast<AdjustAction>(ScreenshotEditorAdjustActionOrdinal(m_editorState)) != AdjustAction::None);
+    visIn.activeRect = activeRect;
+    visIn.samplePoint = pt;
+
+    const ScreenshotColorPickerVisibility vis = ScreenshotEvaluateColorPickerVisibility(visIn);
+    const DWORD* srcPixels = m_runtime.FrozenPixelCount() > 0
+        ? reinterpret_cast<const DWORD*>(m_runtime.FrozenPixelData())
+        : reinterpret_cast<const DWORD*>(m_pixels);
+
+    if (!vis.sampleBackground || !srcPixels || m_bitmapWidth <= 0 || m_bitmapHeight <= 0) {
         ResetHoverMagnifierRefreshCache();
         if (m_hoverMagnifier.IsVisible()) {
             m_hoverMagnifier.SetVisible(false);
         }
+        m_hoverMagnifier.ClearSample();
+        return;
+    }
+
+    if (!vis.showPanel) {
+        ResetHoverMagnifierRefreshCache();
+        if (m_hoverMagnifier.IsVisible()) {
+            m_hoverMagnifier.SetVisible(false);
+        }
+        m_hoverMagnifier.UpdateColorSample(
+            pt, srcPixels, m_bitmapWidth, m_bitmapHeight,
+            ScreenshotEditorScreenRect(m_editorState), activeRect);
         return;
     }
 
@@ -706,7 +999,8 @@ void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRec
     } else {
         SetScreenshotOverlayDpi(GetScreenPointDpiLocal(pt));
     }
-    m_hoverMagnifier.SetDpi(GetScreenshotOverlayDpiLocal());
+    // Always scale the floating magnifier card to the DPI of the monitor under the cursor.
+    m_hoverMagnifier.SetDpi(GetScreenPointDpiLocal(pt));
 
     if (!force && m_hoverMagnifier.IsVisible()) {
         // OWN-88: pure last-hover cache is read authority on refresh gate.
@@ -750,23 +1044,13 @@ void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRec
             static_cast<unsigned int>(GetTickCount()));
     }
 
-    const DWORD* srcPixels = m_runtime.FrozenPixelCount() > 0
-        ? reinterpret_cast<const DWORD*>(m_runtime.FrozenPixelData())
-        : reinterpret_cast<const DWORD*>(m_pixels);
-    if (!srcPixels || m_bitmapWidth <= 0 || m_bitmapHeight <= 0) {
-        ResetHoverMagnifierRefreshCache();
-        if (m_hoverMagnifier.IsVisible()) {
-            m_hoverMagnifier.SetVisible(false);
-        }
-        return;
-    }
-
     if (!m_hoverMagnifier.IsVisible()) {
         m_hoverMagnifier.SetVisible(true);
     }
     m_hoverMagnifier.OnMouseMove(pt, srcPixels, m_bitmapWidth, m_bitmapHeight,
                                  ScreenshotEditorScreenRect(m_editorState), activeRect);
-    if (m_hoverMagnifier.RenderLayeredWindow(m_window, ScreenshotEditorScreenRect(m_editorState), activeRect)) {
+    const RECT monitorBounds = ResolveMagnifierMonitorBounds(pt);
+    if (m_hoverMagnifier.RenderLayeredWindow(m_window, monitorBounds, activeRect)) {
         // S-B-17: last hover-magnifier cache sole on m_editorState.
         ScreenshotEditorSyncLastHoverMagnifierCache(
             m_editorState,
@@ -824,9 +1108,6 @@ void OverlayWindow::ClearSmartHoverSelection(POINT suppressPoint) {
         m_editorState, suppressPoint.x, suppressPoint.y);
     ResetSmartHoverAnimationState();
     ResetHoverMagnifierRefreshCache();
-    if (m_state == OverlayState::Hover && m_hoverMagnifier.IsVisible()) {
-        m_hoverMagnifier.SetVisible(false);
-    }
 }
 
 void OverlayWindow::ApplySmartDetectionResult(const SmartDetectorThread::Result& result) {
@@ -937,11 +1218,7 @@ void OverlayWindow::ApplySmartDetectionResult(const SmartDetectorThread::Result&
         bool smartRectChanged = (ScreenshotEditorHasSmartRect(m_editorState) != oldHasSmartRect) ||
             (ScreenshotEditorHasSmartRect(m_editorState) && !EqualRect(&newSmartRect, &oldSmartRect));
         if (ScreenshotEditorIsScreenshotMode(m_editorState) && m_state == OverlayState::Hover) {
-            const bool allowMagnifier =
-                ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
-                ScreenshotEditorHasSmartRect(m_editorState) &&
-                ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
-            UpdateHoverMagnifierForPoint(currentPt, newSmartRect, allowMagnifier, false);
+            UpdateHoverMagnifierForPoint(currentPt, ResolveActiveMagnifierRect(), true, false);
         }
         if (smartRectChanged || fallbackChanged) {
             if (!fallbackChanged && ScreenshotEditorHasSmartRect(m_editorState) && oldHasSmartRect) {
@@ -2202,6 +2479,8 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         break;
 
     case WM_LBUTTONDOWN: {
+        m_shiftTapState.Disarm();
+        m_hasPendingNudgePoint = false;
         if (m_state == OverlayState::Hover && m_detectorThread) m_detectorThread->EndSession();
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ClientToScreen(hwnd, &pt);
@@ -2279,10 +2558,6 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScreenshotEditorHasHoveredWindow(m_editorState));
             }
 
-            if (m_hoverMagnifier.IsVisible()) {
-                ResetHoverMagnifierRefreshCache();
-                m_hoverMagnifier.SetVisible(false);
-            }
             ResetSmartHoverAnimationState();
             m_state = OverlayState::DragCreate;
             // S-B-20: crop-drag session sole on m_editorState.
@@ -2298,6 +2573,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 ScreenshotEditorAdjustActionOrdinal(m_editorState),
                 ScreenshotEditorLastSmartPointX(m_editorState),
                 ScreenshotEditorLastSmartPointY(m_editorState));
+            UpdateHoverMagnifierForPoint(pt, ScreenshotEditorCropDragRect(m_editorState), true, false);
             UpdateOverlay();
         } else if (m_state == OverlayState::Adjust) {
             if (m_inPlaceOcr.IsActive()) {
@@ -2412,6 +2688,14 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     case WM_MOUSEMOVE: {
         POINT pt = { GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam) };
         ClientToScreen(hwnd, &pt);
+        if (m_hasPendingNudgePoint) {
+            const bool isSyntheticDuplicate =
+                (pt.x == m_pendingNudgePoint.x && pt.y == m_pendingNudgePoint.y);
+            m_hasPendingNudgePoint = false;
+            if (isSyntheticDuplicate) {
+                return 0;
+            }
+        }
         // S-B-20: crop-drag session sole on m_editorState.
         ScreenshotEditorSyncCropDragSession(
             m_editorState,
@@ -2430,11 +2714,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             UpdateHoveredWindow(pt);
             PumpRectAnimationFrame(false);
             if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
-                const bool allowMagnifier =
-                    ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
-                    ScreenshotEditorHasSmartRect(m_editorState) &&
-                    ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
-                UpdateHoverMagnifierForPoint(pt, ScreenshotEditorSmartRect(m_editorState), allowMagnifier, false);
+                UpdateHoverMagnifierForPoint(pt, ResolveActiveMagnifierRect(), true, false);
             }
             if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
                 HMONITOR hintMonitor = nullptr;
@@ -2468,6 +2748,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScreenshotEditorAdjustActionOrdinal(m_editorState),
                     ScreenshotEditorLastSmartPointX(m_editorState),
                     ScreenshotEditorLastSmartPointY(m_editorState));
+                UpdateHoverMagnifierForPoint(pt, ScreenshotEditorCropDragRect(m_editorState), true, false);
                 UpdateOverlay();
             }
         } else if (m_state == OverlayState::Adjust) {
@@ -2509,16 +2790,12 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         m_editorState, cropAspect.left, cropAspect.top, cropAspect.right, cropAspect.bottom);
                 }
                 ClampCropRect();
-                const bool hoverMagnifierSuppressed =
-                    ScreenshotEditorHasDrawingTool(m_editorState) ||
-                    ScreenshotEditorIsDrawingAnnotation(m_editorState) ||
-                    IsEditingScreenshotText();
-                const bool allowMagnifier =
-                    ScreenshotEditorIsScreenshotMode(m_editorState) &&
-                    ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
-                    !hoverMagnifierSuppressed &&
-                    ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
-                UpdateHoverMagnifierForPoint(pt, ScreenshotEditorCropRect(m_editorState), allowMagnifier);
+                const RECT cropNow = ScreenshotEditorCropRect(m_editorState);
+                const POINT samplePt = ScreenshotResolveMagnifierSamplePoint(
+                    OverlayState::Adjust,
+                    static_cast<AdjustAction>(ScreenshotEditorAdjustActionOrdinal(m_editorState)),
+                    cropNow, pt);
+                UpdateHoverMagnifierForPoint(samplePt, cropNow, true, false);
                 UpdateOverlay();
             } else {
                 UpdateCursorForPoint(pt);
@@ -2616,6 +2893,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     ScreenshotEditorCloseTertiaryPanel(m_editorState);
                         needsOverlayUpdate = true;
                     }
+                    UpdateHoverMagnifierForPoint(pt, ScreenshotEditorCropRect(m_editorState), true, false);
                     HMONITOR hintMonitor = nullptr;
                     bool hintObscured = false;
                     POINT hintCursor = {};
@@ -2647,16 +2925,6 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                         UpdateOverlay();
                     }
                 }
-                const bool hoverMagnifierSuppressed =
-                    ScreenshotEditorHasDrawingTool(m_editorState) ||
-                    ScreenshotEditorIsDrawingAnnotation(m_editorState) ||
-                    IsEditingScreenshotText();
-                const bool allowMagnifier =
-                    ScreenshotEditorIsScreenshotMode(m_editorState) &&
-                    ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
-                    !hoverMagnifierSuppressed &&
-                    ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
-                UpdateHoverMagnifierForPoint(pt, ScreenshotEditorCropRect(m_editorState), allowMagnifier, false);
             }
         }
         return 0;
@@ -2698,6 +2966,9 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 ScheduleQrDetection();
                 UpdateCursorForPoint({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
                 UpdateOverlay();
+                UpdateHoverMagnifierForPoint(
+                    { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) },
+                    ScreenshotEditorCropRect(m_editorState), true, true);
             } else if (isClick) {
                 // S-B-28: cropRect sole on m_editorState.
                 ScreenshotEditorSyncCropRect(
@@ -2714,6 +2985,9 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 ScheduleQrDetection();
                 UpdateCursorForPoint({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
                 UpdateOverlay();
+                UpdateHoverMagnifierForPoint(
+                    { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) },
+                    ScreenshotEditorCropRect(m_editorState), true, true);
             } else {
                 // S-B-28: cropRect sole on m_editorState.
                 ScreenshotEditorSyncCropRect(
@@ -2728,6 +3002,9 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     m_state = OverlayState::Hover;
                     SetCursor(LoadCursorW(nullptr, IDC_CROSS));
                     UpdateOverlay();
+                    UpdateHoverMagnifierForPoint(
+                        { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) },
+                        ResolveActiveMagnifierRect(), true, true);
                 } else {
                     m_state = OverlayState::Adjust;
                     if (ScreenshotEditorIsScreenshotMode(m_editorState) && ScreenshotEditorIsKeepAspectRatio(m_editorState)) {
@@ -2737,6 +3014,9 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScheduleQrDetection();
                     UpdateCursorForPoint({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
                     UpdateOverlay();
+                    UpdateHoverMagnifierForPoint(
+                        { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) },
+                        ScreenshotEditorCropRect(m_editorState), true, true);
                 }
             }
         } else if (m_state == OverlayState::Adjust && m_inPlaceOcr.IsDragging()) {
@@ -2768,6 +3048,10 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             ScheduleQrDetection();
             ReleaseCapture();
             SetCapture(hwnd);
+            POINT curPt = {};
+            if (GetCursorPos(&curPt)) {
+                UpdateHoverMagnifierForPoint(curPt, ScreenshotEditorCropRect(m_editorState), true, true);
+            }
         }
         return 0;
     }
@@ -2833,6 +3117,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     }
 
     case WM_RBUTTONDOWN:
+        m_shiftTapState.Disarm();
         if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
             m_state == OverlayState::Adjust &&
             ScreenshotEditorIsDrawingBrokenLinePath(m_editorState)) {
@@ -2878,21 +3163,29 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
 
     case WM_KEYDOWN: {
         if (ScreenshotEditorIsScreenshotMode(m_editorState) && IsEditingScreenshotText()) {
+            m_shiftTapState.Disarm();
             HandleScreenshotTextKeyDown(wParam);
             return 0;
         }
         const bool ctrl = (GetAsyncKeyState(VK_CONTROL) & 0x8000) != 0;
         const bool shift = (GetAsyncKeyState(VK_SHIFT) & 0x8000) != 0;
         const bool alt = (GetAsyncKeyState(VK_MENU) & 0x8000) != 0;
+        const bool isRepeat = (lParam & (static_cast<LPARAM>(1) << 30)) != 0;
+        const unsigned int vk = static_cast<unsigned int>(wParam);
+
+        m_shiftTapState.OnKeyDown(vk, isRepeat, ctrl, alt, IsShiftColorFormatTapEligible());
 
         if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
-            ScreenshotIsToggleShortcutHintsShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+            ScreenshotIsToggleShortcutHintsShortcut(vk, ctrl, shift, alt)) {
             m_screenshotHintUserHidden = !m_screenshotHintUserHidden;
             UpdateOverlay();
             return 0;
         }
 
         if (wParam == VK_ESCAPE) {
+            m_cursorNudgeState.Reset();
+            m_shiftTapState.Disarm();
+            m_hasPendingNudgePoint = false;
             if (m_state == OverlayState::Adjust && (m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending())) {
                 m_inPlaceOcr.Deactivate(true);
                 return 0;
@@ -2951,6 +3244,10 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 m_state = OverlayState::Hover;
                 SetCursor(LoadCursorW(nullptr, IDC_CROSS));
                 UpdateOverlay();
+                POINT curPt = {};
+                if (GetCursorPos(&curPt)) {
+                    UpdateHoverMagnifierForPoint(curPt, ResolveActiveMagnifierRect(), true, true);
+                }
             } else if (m_state == OverlayState::Adjust) {
                 m_state = OverlayState::Hover;
                 // S-B-28: cropRect sole on m_editorState.
@@ -2974,7 +3271,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScreenshotEditorLastSmartPointX(m_editorState),
                     ScreenshotEditorLastSmartPointY(m_editorState));
                 ResetSmartHoverAnimationState();
-                // Hide the hover magnifier when leaving Adjust state.
+                // Reset M-key toggle when returning to Hover so the next pass starts fresh.
                 if (m_hoverMagnifier.IsVisible()) {
                     ResetHoverMagnifierRefreshCache();
                     m_hoverMagnifier.SetVisible(false);
@@ -2992,6 +3289,10 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     FreeBitmap();
                 }
                 UpdateOverlay();
+                POINT curPt = {};
+                if (GetCursorPos(&curPt)) {
+                    UpdateHoverMagnifierForPoint(curPt, ResolveActiveMagnifierRect(), true, true);
+                }
             } else if (m_state == OverlayState::Hover) {
                 if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
                     ResetHoverMagnifierRefreshCache();
@@ -3028,21 +3329,49 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                    m_state == OverlayState::Adjust && ScreenshotEditorIsDrawingBrokenLinePath(m_editorState)) {
             CommitScreenshotBrokenLinePath();
             return 0;
-        } else if (ScreenshotEditorIsScreenshotMode(m_editorState) && ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) && !ctrl && !shift && wParam == 'C') {
-            const bool copiedColor =
-                m_hoverMagnifier.IsVisible() && m_hoverMagnifier.CopyColor(m_window);
-            ClearSmartHoverSelection({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
-            if (m_state == OverlayState::Hover && copiedColor) {
+        } else if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+                   ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
+                   (m_state == OverlayState::Hover || m_state == OverlayState::Adjust) &&
+                   ScreenshotIsToggleColorCoordModeShortcut(vk, ctrl, shift, alt)) {
+            ToggleHoverMagnifierCoordMode();
+            return 0;
+        } else if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+                   ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
+                   (m_state == OverlayState::Hover || m_state == OverlayState::Adjust) &&
+                   !ctrl && !shift && !alt && wParam == 'M') {
+            ToggleHoverMagnifierVisibility();
+            return 0;
+        } else if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+                   ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
+                   !ctrl && !shift && !alt && wParam == 'C') {
+            const bool copyAllowed =
+                ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState) &&
+                !ScreenshotEditorIsHoldingRefresh(m_editorState) &&
+                !m_inPlaceOcr.IsActive() &&
+                !ScreenshotEditorHasDrawingTool(m_editorState) &&
+                !ScreenshotEditorIsDrawingAnnotation(m_editorState) &&
+                m_hoverMagnifier.HasColor();
+            const std::wstring copiedText = copyAllowed ? m_hoverMagnifier.CurrentColorText() : L"";
+            const bool copiedColor = copyAllowed && !copiedText.empty() && m_hoverMagnifier.CopyColor(m_window);
+            if (!copiedColor) {
+                return 0;
+            }
+            const std::wstring toastText = S::IsChinese()
+                ? (L"\u5DF2\u590D\u5236 " + copiedText)
+                : (L"Copied " + copiedText);
+            if (m_state == OverlayState::Hover) {
+                ClearSmartHoverSelection({ ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) });
                 ResetHoverMagnifierRefreshCache();
                 m_hoverMagnifier.DestroyLayeredWindow();
                 ReleaseCapture();
                 DestroyWindow(hwnd);
+                ShowAppCopyToast(toastText);
                 return 0;
             }
-            if (m_state == OverlayState::Adjust && copiedColor) {
-                ShowToast(S::IsChinese() ? L"\u5df2\u590d\u5236\u989c\u8272\u503c" : L"Color Copied");
+            if (m_state == OverlayState::Adjust) {
+                ShowToast(toastText);
+                UpdateOverlay();
             }
-            UpdateOverlay();
             return 0;
         } else if (m_state == OverlayState::Adjust) {
             // Shift+C invokes "Detect Text And Copy".
@@ -3051,8 +3380,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             // is clicked. OCR crop mode (m_enableSilentOcrCopy): same shortcut
             // → silent copy (no result window / history). Other crop modes
             // ignore Shift+C so reparent/thumbnail/viewport stay unaffected.
-            if (ScreenshotIsCopyOcrShortcut(
-                    static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+            if (ScreenshotIsCopyOcrShortcut(vk, ctrl, shift, alt)) {
                 if (ScreenshotEditorIsScreenshotMode(m_editorState)) {
                     HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::CopyOcrText, {});
                     return 0;
@@ -3063,13 +3391,13 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 }
             }
             if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
-                ScreenshotIsPinShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                ScreenshotIsPinShortcut(vk, ctrl, shift, alt)) {
                 HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::Pin, {});
                 return 0;
             }
 
             if (ScreenshotEditorIsScreenshotMode(m_editorState) && m_inPlaceOcr.IsActive()) {
-                if (m_inPlaceOcr.OnKeyDown(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                if (m_inPlaceOcr.OnKeyDown(vk, ctrl, shift, alt)) {
                     return 0;
                 }
             }
@@ -3097,55 +3425,25 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     UpdateOverlay();
                     return 0;
                 }
-                if (ScreenshotIsUndoShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                if (ScreenshotIsUndoShortcut(vk, ctrl, shift, alt)) {
                     HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::Undo, {});
                     return 0;
                 }
-                if (ScreenshotIsRedoShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                if (ScreenshotIsRedoShortcut(vk, ctrl, shift, alt)) {
                     HandleScreenshotToolbarCommand(ScreenshotToolbarCommand::Redo, {});
                     return 0;
                 }
-            }
-
-            // Ctrl+Shift+C cycles the color format.
-            // Must be checked before the bare C and ctrl+C handlers below.
-            if (ScreenshotEditorIsScreenshotMode(m_editorState) && ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) && ctrl && shift && wParam == 'C') {
-                // Dual-write: legacy write authority, then pure mirror, pure read for widget.
-                m_editorState.hoverMagnifierPrefs.colorFormat = GetNextHoverColorFormat(m_editorState.hoverMagnifierPrefs.colorFormat);
-                m_hoverMagnifier.SetFormatIndex(
-                    ScreenshotEditorHoverMagnifierPrefsOf(m_editorState).colorFormat);
-                ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
-                if (m_hoverMagnifier.IsVisible()) {
-                    UpdateHoverMagnifierForPoint(
-                        { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) },
-                        ScreenshotEditorCropRect(m_editorState), true);
+                if (!ctrl && !shift && !alt && !m_inPlaceOcr.IsActive() &&
+                    ScreenshotCursorNudgeState::IsWasdKey(vk)) {
+                    const auto nudge = m_cursorNudgeState.OnKeyDown(vk, /*allowArrows=*/false, /*allowWasd=*/true);
+                    if (nudge.handled) {
+                        NudgePhysicalCursor(nudge.dx, nudge.dy);
+                        return 0;
+                    }
                 }
-                UpdateOverlay();
-                return 0;
             }
 
-            // M toggles magnifier visibility.
-            // Toggles the user-enabled flag so WM_MOUSEMOVE won't immediately
-            // re-show the magnifier after the user hides it.
-            if (ScreenshotEditorIsScreenshotMode(m_editorState) && ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) && !ctrl && !shift && wParam == 'M') {
-                m_editorState.hoverMagnifierPrefs.userEnabled = !ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
-                if (!ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState) && m_hoverMagnifier.IsVisible()) {
-                    ResetHoverMagnifierRefreshCache();
-                    m_hoverMagnifier.SetVisible(false);
-                } else if (ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState)) {
-                    const bool hoverMagnifierSuppressed =
-                        ScreenshotEditorHasDrawingTool(m_editorState) ||
-                        ScreenshotEditorIsDrawingAnnotation(m_editorState) ||
-                        IsEditingScreenshotText();
-                    UpdateHoverMagnifierForPoint(
-                        { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) },
-                        ScreenshotEditorCropRect(m_editorState), !hoverMagnifierSuppressed);
-                }
-                UpdateOverlay();
-                return 0;
-            }
-
-            if (ScreenshotEditorIsScreenshotMode(m_editorState) && ctrl && wParam == 'C') {
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) && ctrl && !shift && !alt && wParam == 'C') {
                 RunScreenshotCommand(ScreenshotToolbarCommand::Copy);
                 return 0;
             }
@@ -3192,9 +3490,51 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     m_editorState, cropKb.left, cropKb.top, cropKb.right, cropKb.bottom);
                 ClampCropRect();
                 ScheduleQrDetection();
+                POINT curPt = {};
+                if (GetCursorPos(&curPt)) {
+                    UpdateHoverMagnifierForPoint(curPt, ScreenshotEditorCropRect(m_editorState), true, true);
+                }
                 UpdateOverlay();
             }
+        } else if (m_state == OverlayState::DragCreate) {
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
+                ScreenshotEditorIsCropDragging(m_editorState)) {
+                if (!ctrl && !shift && !alt && ScreenshotCursorNudgeState::IsWasdKey(vk)) {
+                    const auto nudge = m_cursorNudgeState.OnKeyDown(vk, /*allowArrows=*/false, /*allowWasd=*/true);
+                    if (nudge.handled) {
+                        NudgePhysicalCursor(nudge.dx, nudge.dy);
+                        return 0;
+                    }
+                }
+                if (ScreenshotCursorNudgeState::IsArrowKey(vk)) {
+                    POINT startPt = { ScreenshotEditorCropStartX(m_editorState), ScreenshotEditorCropStartY(m_editorState) };
+                    POINT curPt = { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) };
+                    if (ScreenshotApplyDragCreateArrowAdjust(
+                            startPt, curPt, vk, ctrl, shift, ScreenshotEditorCropBounds(m_editorState), 1)) {
+                        ScreenshotEditorSyncCropDragSession(
+                            m_editorState,
+                            true,
+                            startPt.x, startPt.y,
+                            curPt.x, curPt.y,
+                            ScreenshotEditorCropClickStartX(m_editorState),
+                            ScreenshotEditorCropClickStartY(m_editorState),
+                            ScreenshotEditorAdjustActionOrdinal(m_editorState),
+                            ScreenshotEditorLastSmartPointX(m_editorState),
+                            ScreenshotEditorLastSmartPointY(m_editorState));
+                        UpdateHoverMagnifierForPoint(curPt, ScreenshotEditorCropDragRect(m_editorState), true, true);
+                        UpdateOverlay();
+                        return 0;
+                    }
+                }
+            }
         } else if (m_state == OverlayState::Hover) {
+            if (ScreenshotEditorIsScreenshotMode(m_editorState) && !ctrl && !shift && !alt) {
+                const auto nudge = m_cursorNudgeState.OnKeyDown(vk, /*allowArrows=*/true, /*allowWasd=*/true);
+                if (nudge.handled) {
+                    NudgePhysicalCursor(nudge.dx, nudge.dy);
+                    return 0;
+                }
+            }
             if (ScreenshotEditorIsScreenshotMode(m_editorState) && !ctrl && !shift && !alt && wParam == 'G') {
                 m_editorState.cropPrefs.showCropGuides = !m_editorState.cropPrefs.showCropGuides;
                 ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
@@ -3203,10 +3543,20 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                 return 0;
             }
             if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
-                ScreenshotIsRepeatSelectionShortcut(static_cast<unsigned int>(wParam), ctrl, shift, alt)) {
+                ScreenshotIsRepeatSelectionShortcut(vk, ctrl, shift, alt)) {
                 ApplyRepeatLastSelectionShortcut();
                 return 0;
             }
+        }
+        return 0;
+    }
+
+    case WM_KEYUP: {
+        const unsigned int vk = static_cast<unsigned int>(wParam);
+        m_cursorNudgeState.OnKeyUp(vk);
+        if (m_shiftTapState.OnKeyUp(vk, IsShiftColorFormatTapEligible())) {
+            CycleHoverMagnifierColorFormat();
+            return 0;
         }
         return 0;
     }
@@ -3245,6 +3595,9 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     }
 
     case WM_KILLFOCUS:
+        m_cursorNudgeState.Reset();
+        m_shiftTapState.Disarm();
+        m_hasPendingNudgePoint = false;
         if (ScreenshotEditorIsHoldingRefresh(m_editorState)) {
     ScreenshotEditorSetHoldingRefresh(m_editorState, false);
             KillTimer(hwnd, ScreenshotRefreshTimerId);
@@ -3255,6 +3608,9 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
         break;
 
     case WM_DESTROY:
+        m_cursorNudgeState.Reset();
+        m_shiftTapState.Disarm();
+        m_hasPendingNudgePoint = false;
         ResetHoverMagnifierRefreshCache();
         m_hoverMagnifier.DestroyLayeredWindow();
         m_inPlaceOcr.Deactivate(false);

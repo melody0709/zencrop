@@ -3,26 +3,61 @@
 #include "core/WideFormatPrimitives.h"
 #include "core/WideFormatNumbers.h"
 #include "core/WideColorUtils.h"
-#include <cstdio>
-#include <cctype>
 #include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <format>
 
-// Six built-in color format presets.
+// Four CSS-friendly built-in color format presets: #HEX -> HEX -> RGB -> HSL.
 // Supported placeholders:
 //   %Re %Gr %Bl  - red / green / blue (0..255)
 //   %Al          - alpha (always 255 for screen pixels)
 //   %Hu %Sb %Va  - HSV hue (0..359) / saturation (0..100) / value (0..100)
+//   %Hh %Hs %Hl  - HSL hue (0..359) / saturation (0.0%..100.0%) / lightness (0.0%..100.0%)
 //   %Mx %My      - mouse x / y (screen coords)
 //   %Rx %Ry %Rw %Rh - rect left / top / width / height
-const HoverColorFormat kHoverColorFormats[6] = {
-    { L"RGB",  L"RGB(%Re, %Gr, %Bl)" },
-    { L"BGR",  L"BGR(%Bl, %Gr, %Re)" },
-    { L"HEX",  L"%Rex%Grx%Blx" },
-    { L"#HEX", L"#%Rex%Grx%Blx" },
-    { L"HSV",  L"HSV(%Hu, %Sb, %Va)" },
-    { L"HSL",  L"HSL(%Hu, %Sb, %Va)" },
+const HoverColorFormat kHoverColorFormats[4] = {
+    { L"#HEX", L"#%ReX%GrX%BlX" },
+    { L"HEX",  L"%ReX%GrX%BlX" },
+    { L"RGB",  L"rgb(%Re, %Gr, %Bl)" },
+    { L"HSL",  L"hsl(%Hh, %Hs, %Hl)" },
 };
-const int kHoverColorFormatCount = 6;
+const int kHoverColorFormatCount = 4;
+
+void ScreenshotRgbToHsl(COLORREF color, int& hueDeg, double& satPct, double& lightPct) {
+    const double r = static_cast<double>(WideUnpackR(static_cast<unsigned int>(color))) / 255.0;
+    const double g = static_cast<double>(WideUnpackG(static_cast<unsigned int>(color))) / 255.0;
+    const double b = static_cast<double>(WideUnpackB(static_cast<unsigned int>(color))) / 255.0;
+    const double cmax = (std::max)({ r, g, b });
+    const double cmin = (std::min)({ r, g, b });
+    const double delta = cmax - cmin;
+
+    const double l = (cmax + cmin) * 0.5;
+    double s = 0.0;
+    double h = 0.0;
+    if (delta > 1e-9) {
+        const double denom = 1.0 - std::abs(2.0 * l - 1.0);
+        s = denom > 1e-9 ? (delta / denom) : 0.0;
+        if (cmax == r) {
+            h = 60.0 * std::fmod((g - b) / delta, 6.0);
+        } else if (cmax == g) {
+            h = 60.0 * (((b - r) / delta) + 2.0);
+        } else {
+            h = 60.0 * (((r - g) / delta) + 4.0);
+        }
+        if (h < 0.0) {
+            h += 360.0;
+        }
+    }
+
+    int roundedHue = static_cast<int>(std::lround(h)) % 360;
+    if (roundedHue < 0) {
+        roundedHue += 360;
+    }
+    hueDeg = roundedHue;
+    satPct = std::clamp(s * 100.0, 0.0, 100.0);
+    lightPct = std::clamp(l * 100.0, 0.0, 100.0);
+}
 
 std::wstring HoverColorToHex(COLORREF c) {
     // OWN-80: pure color hex format (WideStringUtils); COLORREF == 0x00BBGGRR.
@@ -87,7 +122,25 @@ bool ResolvePlaceholder(const std::wstring& key, COLORREF color,
         if (key == L"Sb") { out = s; return true; }
         out = v; return true;
     }
+    if (key == L"Hh") {
+        int h = 0;
+        double s = 0.0, l = 0.0;
+        ScreenshotRgbToHsl(color, h, s, l);
+        out = h;
+        return true;
+    }
     return false;
+}
+
+bool ResolveFormattedPlaceholder(const std::wstring& key, COLORREF color, std::wstring& out) {
+    if (key != L"Hs" && key != L"Hl") {
+        return false;
+    }
+    int h = 0;
+    double s = 0.0, l = 0.0;
+    ScreenshotRgbToHsl(color, h, s, l);
+    out = std::format(L"{:.1f}%", key == L"Hs" ? s : l);
+    return true;
 }
 
 } // namespace
@@ -107,6 +160,12 @@ std::wstring FormatHoverColorText(COLORREF color,
         }
         // Potential placeholder: '%' + 2-char key.
         std::wstring key = tmpl.substr(i + 1, 2);
+        std::wstring formattedText;
+        if (ResolveFormattedPlaceholder(key, color, formattedText)) {
+            result += formattedText;
+            i += 3;
+            continue;
+        }
         int value = 0;
         if (!ResolvePlaceholder(key, color, mousePos, screenshotRect, value)) {
             result += tmpl[i];

@@ -7,6 +7,7 @@
 #include "screenshot/ScreenshotAnnotationLegacy.h"
 #include "screenshot/ScreenshotOverlayRuntime.h"
 #include "screenshot/HoverMagnifierWidget.h"
+#include "screenshot/ScreenshotColorPickerPolicy.h"
 #include "screenshot/AutoMosaicSessionController.h"
 #include "screenshot/InPlaceOcrOverlay.h"
 #include "screenshot/ScreenshotFontCache.h"
@@ -41,6 +42,7 @@ struct ScreenshotShortcutHintSpriteCache {
     bool browserFallback = false;
     bool colorPickerEnabled = false;
     bool colorPickerUserEnabled = true;
+    bool colorPickerShowCoord = true;
     bool annotationSelected = false;
     bool drawingBrokenLinePath = false;
     bool keepAspectRatio = false;
@@ -262,6 +264,10 @@ private:
     // will not auto-show the magnifier even if the cursor is inside the crop.
     // Reset to true on ESC / Adjust-state exit so the next session starts fresh.
     HoverMagnifierWidget m_hoverMagnifier;
+    ScreenshotCursorNudgeState m_cursorNudgeState;
+    ScreenshotShiftTapState m_shiftTapState;
+    bool m_hasPendingNudgePoint = false;
+    POINT m_pendingNudgePoint = {};
     // S-B-17: last hover-magnifier cache sole on m_editorState.
     // Toast (non-modal transient text, e.g. "Color Copied").
     // S-B-11: toastText sole on m_editorState.
@@ -337,6 +343,14 @@ private:
     void UpdateCursorForPoint(POINT pt);
     void UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRect, bool allow, bool force = true);
     void ResetHoverMagnifierRefreshCache();
+    RECT ResolveMagnifierMonitorBounds(POINT pt) const;
+    RECT ResolveActiveMagnifierRect() const;
+    bool IsPointOverScreenshotToolbarUi(POINT pt) const;
+    bool IsShiftColorFormatTapEligible() const;
+    bool NudgePhysicalCursor(int dx, int dy);
+    void CycleHoverMagnifierColorFormat();
+    void ToggleHoverMagnifierCoordMode();
+    void ToggleHoverMagnifierVisibility();
     void ResetSmartHoverAnimationState();
     void ClearSmartHoverSelection(POINT suppressPoint);
     void DrawCropLabel(int cropLeft, int cropTop, int cropRight, int cropBottom);
