@@ -87,13 +87,11 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
             rows.push_back({ S::IsChinese() ? L"复现上次选区" : L"Repeat selection", { L"R" } });
         }
         rows.push_back({ S::IsChinese() ? L"辅助线开关" : L"Toggle crop guides", { L"G" } });
-        if (context.colorPickerEnabled && context.colorPickerUserEnabled) {
+        if (context.colorPickerEnabled) {
             rows.push_back({ S::IsChinese() ? L"复制颜色" : L"Copy color", { L"C" } });
             rows.push_back({ S::IsChinese() ? L"切换颜色格式" : L"Switch color format", { L"Shift" } });
         }
-        if (context.colorPickerEnabled) {
-            rows.push_back({ S::IsChinese() ? L"开关取色器" : L"Toggle color picker", { L"M" } });
-        }
+        rows.push_back({ S::IsChinese() ? L"开关取色器" : L"Toggle color picker", { L"M" } });
         rows.push_back({ S::IsChinese() ? L"取消" : L"Cancel", { L"Esc" } });
         if (context.browserFallback) {
             rows.push_back({ S::IsChinese() ? L"网页选框不可用" : L"Webpage selection unavailable", {} });
@@ -136,7 +134,7 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
         if (context.annotationSelected) {
             rows.push_back({ S::IsChinese() ? L"删除所选" : L"Delete selected", { L"Delete" } });
         }
-        if (context.colorPickerEnabled && context.colorPickerUserEnabled) {
+        if (context.colorPickerEnabled) {
             rows.push_back({ S::IsChinese() ? L"复制颜色" : L"Copy color", { L"C" } });
             rows.push_back({ S::IsChinese() ? L"移动光标" : L"Move cursor", { L"WASD" } });
             rows.push_back({ S::IsChinese() ? L"切换颜色格式" : L"Switch color format", { L"Shift" } });
@@ -144,9 +142,7 @@ std::vector<ScreenshotHintRow> ScreenshotBuildHintRows(const ScreenshotHintConte
                 rows.push_back({ S::IsChinese() ? L"切换坐标模式" : L"Toggle coord mode", { L"Shift+P" } });
             }
         }
-        if (context.colorPickerEnabled) {
-            rows.push_back({ S::IsChinese() ? L"开关取色器" : L"Toggle color picker", { L"M" } });
-        }
+        rows.push_back({ S::IsChinese() ? L"开关取色器" : L"Toggle color picker", { L"M" } });
         return rows;
 
     case ScreenshotHintStage::InPlaceOcr:

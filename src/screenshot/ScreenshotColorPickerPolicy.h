@@ -204,7 +204,6 @@ struct ScreenshotShiftTapState {
 struct ScreenshotColorPickerVisibilityInput {
     bool screenshotMode = false;
     bool prefEnabled = false;
-    bool userEnabled = true;
     bool holdingRefresh = false;
     bool inPlaceOcrActive = false;
     bool drawingSuppressed = false;
@@ -224,7 +223,7 @@ inline constexpr int kScreenshotColorPickerAdjustTolerancePx = 4;
 
 inline ScreenshotColorPickerVisibility ScreenshotEvaluateColorPickerVisibility(
     const ScreenshotColorPickerVisibilityInput& input) noexcept {
-    if (!input.screenshotMode || !input.prefEnabled || !input.userEnabled ||
+    if (!input.screenshotMode || !input.prefEnabled ||
         input.holdingRefresh || input.inPlaceOcrActive || input.drawingSuppressed) {
         return {};
     }

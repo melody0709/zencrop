@@ -2734,7 +2734,6 @@ ScreenshotHintContext BuildScreenshotHintContextFromHostLocal(
     ctx.hasSmartRect = ScreenshotEditorHasSmartRect(editorState);
     ctx.browserFallback = browserWindowFallback;
     ctx.colorPickerEnabled = ScreenshotEditorIsHoverMagnifierEnabled(editorState);
-    ctx.colorPickerUserEnabled = ScreenshotEditorIsHoverMagnifierUserEnabled(editorState);
     ctx.colorPickerShowCoord = ScreenshotEditorHoverMagnifierPrefsOf(editorState).showCoord;
     ctx.annotationSelected = ScreenshotEditorHasSelection(editorState) ||
         (annotationDocument.activeItem() != nullptr);
@@ -2940,7 +2939,6 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.hasSmartRect == ctx.hasSmartRect &&
         cache.browserFallback == ctx.browserFallback &&
         cache.colorPickerEnabled == ctx.colorPickerEnabled &&
-        cache.colorPickerUserEnabled == ctx.colorPickerUserEnabled &&
         cache.colorPickerShowCoord == ctx.colorPickerShowCoord &&
         cache.annotationSelected == ctx.annotationSelected &&
         cache.drawingBrokenLinePath == ctx.drawingBrokenLinePath &&
@@ -3090,7 +3088,6 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.hasSmartRect = ctx.hasSmartRect;
         cache.browserFallback = ctx.browserFallback;
         cache.colorPickerEnabled = ctx.colorPickerEnabled;
-        cache.colorPickerUserEnabled = ctx.colorPickerUserEnabled;
         cache.colorPickerShowCoord = ctx.colorPickerShowCoord;
         cache.annotationSelected = ctx.annotationSelected;
         cache.drawingBrokenLinePath = ctx.drawingBrokenLinePath;
@@ -3338,7 +3335,6 @@ void OverlayWindow::DrawScreenshotShortcutHintPanel() {
         cache.hasSmartRect = ctx.hasSmartRect;
         cache.browserFallback = ctx.browserFallback;
         cache.colorPickerEnabled = ctx.colorPickerEnabled;
-        cache.colorPickerUserEnabled = ctx.colorPickerUserEnabled;
         cache.colorPickerShowCoord = ctx.colorPickerShowCoord;
         cache.annotationSelected = ctx.annotationSelected;
         cache.drawingBrokenLinePath = ctx.drawingBrokenLinePath;

@@ -84,7 +84,6 @@ ScreenshotToolbarToolSessionAction ScreenshotApplyToolbarToolSession(
         ScreenshotEditorSelectToolWithHistory(
             state, ScreenshotToolbarCommand::Confirm, undoAvailable, redoAvailable);
         ScreenshotEditorCloseAllToolbarPanels(state);
-        state.hoverMagnifierPrefs.userEnabled = true;
         return ScreenshotToolbarToolSessionAction::ToolDeactivated;
     }
 

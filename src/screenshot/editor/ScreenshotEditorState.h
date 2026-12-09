@@ -140,8 +140,6 @@ struct ScreenshotEditorHoverMagnifierPrefs {
     int colorFormat = 0;
     bool showCoord = true;
     bool relativeCoord = false;
-    // OWN-88: M-key user toggle (legacy write authority).
-    bool userEnabled = true;
 };
 
 // Dual-write color palette indices (Stage 2 S-B OWN-68).
@@ -607,12 +605,6 @@ inline const ScreenshotEditorHoverMagnifierPrefs& ScreenshotEditorHoverMagnifier
 inline bool ScreenshotEditorIsHoverMagnifierEnabled(const ScreenshotEditorState& state)
 {
     return state.hoverMagnifierPrefs.enabled;
-}
-
-// OWN-88: M-key user toggle pure read (legacy write authority).
-inline bool ScreenshotEditorIsHoverMagnifierUserEnabled(const ScreenshotEditorState& state)
-{
-    return state.hoverMagnifierPrefs.userEnabled;
 }
 
 inline bool ScreenshotEditorIsHoverMagnifierRelativeCoord(const ScreenshotEditorState& state)

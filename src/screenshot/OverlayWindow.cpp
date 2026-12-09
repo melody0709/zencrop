@@ -751,7 +751,6 @@ bool OverlayWindow::IsPointOverScreenshotToolbarUi(POINT pt) const {
 bool OverlayWindow::IsShiftColorFormatTapEligible() const {
     if (!ScreenshotEditorIsScreenshotMode(m_editorState) ||
         !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) ||
-        !ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState) ||
         ScreenshotEditorIsHoldingRefresh(m_editorState) ||
         IsEditingScreenshotText() ||
         m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending() ||
@@ -932,19 +931,35 @@ void OverlayWindow::ToggleHoverMagnifierCoordMode() {
 
 void OverlayWindow::ToggleHoverMagnifierVisibility() {
     if (!ScreenshotEditorIsScreenshotMode(m_editorState) ||
-        !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState)) {
+        (m_state != OverlayState::Hover && m_state != OverlayState::Adjust) ||
+        ScreenshotEditorIsHoldingRefresh(m_editorState) ||
+        m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending() ||
+        ScreenshotEditorHasDrawingTool(m_editorState) ||
+        ScreenshotEditorIsDrawingAnnotation(m_editorState)) {
         return;
     }
-    m_editorState.hoverMagnifierPrefs.userEnabled =
-        !ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
-    if (!ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState)) {
+    m_editorState.hoverMagnifierPrefs.enabled =
+        !ScreenshotEditorIsHoverMagnifierEnabled(m_editorState);
+    ScreenshotEditorSyncToolSettingsDirty(m_editorState, true);
+    FlushScreenshotToolSettingsIfDirty();
+    if (!ScreenshotEditorIsHoverMagnifierEnabled(m_editorState)) {
         ResetHoverMagnifierRefreshCache();
         m_hoverMagnifier.SetVisible(false);
         m_hoverMagnifier.ClearSample();
     } else {
         POINT curPt = { ScreenshotEditorCropCurrentX(m_editorState), ScreenshotEditorCropCurrentY(m_editorState) };
-        GetCursorPos(&curPt);
+        if (!GetPhysicalCursorPos(&curPt)) {
+            GetCursorPos(&curPt);
+        }
+        m_hoverMagnifier.SetDpi(GetScreenPointDpiLocal(curPt));
+        m_hoverMagnifier.PrepareLayeredWindow(m_window);
         UpdateHoverMagnifierForPoint(curPt, ResolveActiveMagnifierRect(), true, true);
+    }
+    if (m_state == OverlayState::Adjust) {
+        const bool zh = S::IsChinese();
+        ShowToast(m_editorState.hoverMagnifierPrefs.enabled
+            ? (zh ? L"\u5DF2\u5F00\u542F\u53D6\u8272\u5668" : L"Color picker ON")
+            : (zh ? L"\u5DF2\u5173\u95ED\u53D6\u8272\u5668" : L"Color picker OFF"));
     }
     UpdateOverlay();
 }
@@ -953,7 +968,6 @@ void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRec
     ScreenshotColorPickerVisibilityInput visIn;
     visIn.screenshotMode = ScreenshotEditorIsScreenshotMode(m_editorState);
     visIn.prefEnabled = ScreenshotEditorIsHoverMagnifierEnabled(m_editorState);
-    visIn.userEnabled = ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState);
     visIn.holdingRefresh = ScreenshotEditorIsHoldingRefresh(m_editorState);
     visIn.inPlaceOcrActive = m_inPlaceOcr.IsActive() || m_inPlaceOcr.IsPending();
     visIn.drawingSuppressed = !allow ||
@@ -3271,12 +3285,11 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                     ScreenshotEditorLastSmartPointX(m_editorState),
                     ScreenshotEditorLastSmartPointY(m_editorState));
                 ResetSmartHoverAnimationState();
-                // Reset M-key toggle when returning to Hover so the next pass starts fresh.
+                // Hide the magnifier window before returning to Hover; UpdateHoverMagnifierForPoint re-syncs it.
                 if (m_hoverMagnifier.IsVisible()) {
                     ResetHoverMagnifierRefreshCache();
                     m_hoverMagnifier.SetVisible(false);
                 }
-                m_editorState.hoverMagnifierPrefs.userEnabled = true;
                 m_screenshotToolbarAvoidRectsLocal.clear();
                 m_cropLabelRectLocal = {};
                 m_inPlaceOcr.Deactivate(false);
@@ -3336,16 +3349,18 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
             ToggleHoverMagnifierCoordMode();
             return 0;
         } else if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
-                   ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
                    (m_state == OverlayState::Hover || m_state == OverlayState::Adjust) &&
-                   !ctrl && !shift && !alt && wParam == 'M') {
+                   !ScreenshotEditorIsHoldingRefresh(m_editorState) &&
+                   !m_inPlaceOcr.IsActive() && !m_inPlaceOcr.IsPending() &&
+                   !ScreenshotEditorHasDrawingTool(m_editorState) &&
+                   !ScreenshotEditorIsDrawingAnnotation(m_editorState) &&
+                   !ctrl && !shift && !alt && !isRepeat && wParam == 'M') {
             ToggleHoverMagnifierVisibility();
             return 0;
         } else if (ScreenshotEditorIsScreenshotMode(m_editorState) &&
                    ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
                    !ctrl && !shift && !alt && wParam == 'C') {
             const bool copyAllowed =
-                ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState) &&
                 !ScreenshotEditorIsHoldingRefresh(m_editorState) &&
                 !m_inPlaceOcr.IsActive() &&
                 !ScreenshotEditorHasDrawingTool(m_editorState) &&
@@ -3713,8 +3728,7 @@ void OverlayWindow::ApplyRepeatLastSelectionShortcut() {
     POINT curPt = {};
     GetCursorPos(&curPt);
     UpdateCursorForPoint(curPt);
-    if (ScreenshotEditorIsHoverMagnifierEnabled(m_editorState) &&
-        ScreenshotEditorIsHoverMagnifierUserEnabled(m_editorState)) {
+    if (ScreenshotEditorIsHoverMagnifierEnabled(m_editorState)) {
         const bool suppressed = ScreenshotEditorHasDrawingTool(m_editorState) ||
                                 ScreenshotEditorIsDrawingAnnotation(m_editorState) ||
                                 IsEditingScreenshotText();

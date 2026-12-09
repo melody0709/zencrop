@@ -465,8 +465,8 @@ int main() {
         toolSession, ScreenshotToolbarCommand::ToolArrow, false, true);
     Expect(deactivated == ScreenshotToolbarToolSessionAction::ToolDeactivated &&
                ScreenshotEditorIsActiveTool(toolSession, ScreenshotToolbarCommand::Confirm) &&
-               ScreenshotEditorIsHoverMagnifierUserEnabled(toolSession),
-        "repeated tool deactivates session");
+               !ScreenshotEditorIsHoverMagnifierEnabled(toolSession),
+        "repeated tool deactivates session without overriding color picker pref");
     const auto watermarkActivated = ScreenshotApplyToolbarToolSession(
         toolSession, ScreenshotToolbarCommand::ToolWatermark, false, true);
     Expect(watermarkActivated == ScreenshotToolbarToolSessionAction::WatermarkActivated,
@@ -994,9 +994,9 @@ int main() {
     Expect(ScreenshotEditorAnnotationOriginalTextFontSize(geom) == 27.0, "geom font");
     Expect(ScreenshotEditorAnnotationRotateStartMouseAngle(geom) == 12.25, "geom rot start");
 
-    // OWN-88: hoverMagnifier userEnabled + last-hover cache dual-write.
+    // OWN-88: hoverMagnifier prefs + last-hover cache dual-write.
     ScreenshotEditorState hover88;
-    Expect(ScreenshotEditorIsHoverMagnifierUserEnabled(hover88), "default user enabled");
+    Expect(!ScreenshotEditorIsHoverMagnifierEnabled(hover88), "default color picker off");
     Expect(ScreenshotEditorLastHoverMagnifierPointX(hover88) == -1, "default last hover x");
     Expect(ScreenshotEditorLastHoverMagnifierUpdateTick(hover88) == 0u, "default last hover tick");
     ScreenshotEditorCropPrefs crop88;
@@ -1009,10 +1009,10 @@ int main() {
     mag88.power = 15;
     mag88.colorFormat = 2;
     mag88.showCoord = false;
-    mag88.userEnabled = false;
+    mag88.relativeCoord = true;
     ScreenshotEditorSyncHoverMagnifierPrefs(hover88, mag88);
     Expect(ScreenshotEditorIsHoverMagnifierEnabled(hover88), "mag enabled");
-    Expect(!ScreenshotEditorIsHoverMagnifierUserEnabled(hover88), "user disabled");
+    Expect(ScreenshotEditorIsHoverMagnifierRelativeCoord(hover88), "mag relative coord");
     ScreenshotEditorSyncLastHoverMagnifierCache(
         hover88,
         100, 200,
@@ -1381,13 +1381,17 @@ int main() {
             ScreenshotHintContext noTarget;
             noTarget.stage = ScreenshotHintStage::Hover;
             const auto r0 = ScreenshotBuildHintRows(noTarget);
-            Expect(r0.size() == 4, "hover no target has 4 rows");
+            Expect(r0.size() == 5, "hover no target has 5 rows (includes M toggle)");
             Expect(hasLabel(r0, L"Select area") && hasLabel(r0, L"Move cursor") &&
-                   hasLabel(r0, L"Toggle crop guides") && hasLabel(r0, L"Cancel"),
+                   hasLabel(r0, L"Toggle crop guides") && hasLabel(r0, L"Toggle color picker") &&
+                   hasLabel(r0, L"Cancel"),
                    "hover no target rows");
             const auto* moveRow = findRow(r0, L"Move cursor");
             Expect(moveRow != nullptr && hasChip(moveRow, L"WASD / Arrows"),
                 "hover move cursor shows WASD / Arrows");
+            const auto* toggleOffHoverRow = findRow(r0, L"Toggle color picker");
+            Expect(toggleOffHoverRow != nullptr && hasChip(toggleOffHoverRow, L"M"),
+                "hover shows M toggle even when color picker disabled");
             Expect(!hasLabel(r0, L"Repeat selection"), "hover without last selection omits repeat");
             Expect(!hasLabel(r0, L"Select window"), "hover no target omits select window");
             Expect(!hasLabel(r0, L"Switch element level"), "hover no target omits wheel");
@@ -1396,18 +1400,17 @@ int main() {
             repeatCtx.hasLastSelection = true;
             const auto rRepeat = ScreenshotBuildHintRows(repeatCtx);
             const auto* repeatRow = findRow(rRepeat, L"Repeat selection");
-            Expect(rRepeat.size() == 5 && repeatRow != nullptr && hasChip(repeatRow, L"R"),
+            Expect(rRepeat.size() == 6 && repeatRow != nullptr && hasChip(repeatRow, L"R"),
                 "hover hasLastSelection adds Repeat selection [R]");
 
             ScreenshotHintContext winOnly = noTarget;
             winOnly.hasHoveredWindow = true;
             const auto rWin = ScreenshotBuildHintRows(winOnly);
-            Expect(rWin.size() == 5 && hasLabel(rWin, L"Select window"), "hover window has select window");
+            Expect(rWin.size() == 6 && hasLabel(rWin, L"Select window"), "hover window has select window");
             Expect(!hasLabel(rWin, L"Switch element level"), "hover window without smart rect omits wheel");
 
             ScreenshotHintContext pickerNoSmart = noTarget;
             pickerNoSmart.colorPickerEnabled = true;
-            pickerNoSmart.colorPickerUserEnabled = true;
             const auto rPickerNoSmart = ScreenshotBuildHintRows(pickerNoSmart);
             Expect(hasLabel(rPickerNoSmart, L"Copy color") &&
                    hasLabel(rPickerNoSmart, L"Switch color format") &&
@@ -1417,7 +1420,6 @@ int main() {
             ScreenshotHintContext smart = winOnly;
             smart.hasSmartRect = true;
             smart.colorPickerEnabled = true;
-            smart.colorPickerUserEnabled = true;
             const auto rSmart = ScreenshotBuildHintRows(smart);
             Expect(rSmart.size() == 9, "hover smart + color picker has 9 rows");
             Expect(hasLabel(rSmart, L"Switch element level"), "hover smart shows wheel");
@@ -1430,12 +1432,12 @@ int main() {
                 "hover toggle color picker uses M");
 
             ScreenshotHintContext pickerHidden = smart;
-            pickerHidden.colorPickerUserEnabled = false;
+            pickerHidden.colorPickerEnabled = false;
             const auto rPickerHidden = ScreenshotBuildHintRows(pickerHidden);
             Expect(!hasLabel(rPickerHidden, L"Copy color") &&
                    !hasLabel(rPickerHidden, L"Switch color format") &&
                    hasLabel(rPickerHidden, L"Toggle color picker"),
-                   "hover picker user hidden removes C/Shift and keeps M");
+                   "hover picker disabled removes C/Shift and keeps M");
 
             ScreenshotHintContext fallback = smart;
             fallback.browserFallback = true;
@@ -1464,7 +1466,8 @@ int main() {
             ScreenshotHintContext adjBase;
             adjBase.stage = ScreenshotHintStage::Adjust;
             const auto rBase = ScreenshotBuildHintRows(adjBase);
-            Expect(rBase.size() == 8, "adjust base has 8 rows");
+            Expect(rBase.size() == 9 && hasLabel(rBase, L"Toggle color picker"),
+                "adjust base has 9 rows (includes M toggle)");
             const auto* copyConfirmRow = findRow(rBase, L"Confirm and copy");
             Expect(copyConfirmRow && copyConfirmRow->chips.size() == 1 &&
                    hasChip(copyConfirmRow, L"Enter / Double-click"), "adjust combined Enter/Double-click pill");
@@ -1485,7 +1488,6 @@ int main() {
 
             ScreenshotHintContext adjPicker = adjBase;
             adjPicker.colorPickerEnabled = true;
-            adjPicker.colorPickerUserEnabled = true;
             adjPicker.colorPickerShowCoord = true;
             const auto rPicker = ScreenshotBuildHintRows(adjPicker);
             Expect(rPicker.size() == 13, "adjust + picker = 13 rows");
@@ -1508,12 +1510,12 @@ int main() {
                    "adjust omits coord mode hint when showCoord is false");
 
             ScreenshotHintContext adjPickerMuted = adjPicker;
-            adjPickerMuted.colorPickerUserEnabled = false;
+            adjPickerMuted.colorPickerEnabled = false;
             const auto rPickerMuted = ScreenshotBuildHintRows(adjPickerMuted);
             Expect(rPickerMuted.size() == 9 && !hasLabel(rPickerMuted, L"Copy color") &&
                    !hasLabel(rPickerMuted, L"Switch color format") &&
                    hasLabel(rPickerMuted, L"Toggle color picker"),
-                   "adjust M hide omits C/Shift/WASD/Shift+P and keeps toggle row");
+                   "adjust picker disabled omits C/Shift/WASD/Shift+P and keeps toggle row");
 
             ScreenshotHintContext adjSel = adjPicker;
             adjSel.annotationSelected = true;
@@ -1711,7 +1713,6 @@ int main() {
             ScreenshotHintContext fullAdj;
             fullAdj.stage = ScreenshotHintStage::Adjust;
             fullAdj.colorPickerEnabled = true;
-            fullAdj.colorPickerUserEnabled = true;
             fullAdj.annotationSelected = true;
             fullAdj.undoRedoShortcutEnabled = true;
             verifyRowsValidAndUnique(ScreenshotBuildHintRows(fullAdj), "en adjust unique non-empty");
@@ -1833,11 +1834,14 @@ int main() {
             // Visibility matrix across Hover, DragCreate, Adjust (tolerance, background sample, toolbar)
             ScreenshotColorPickerVisibilityInput visIn;
             visIn.screenshotMode = true;
-            visIn.prefEnabled = true;
-            visIn.userEnabled = true;
+            visIn.prefEnabled = false;
             visIn.state = OverlayState::Hover;
-            visIn.activeRect = {}; // no smart rect!
             visIn.samplePoint = { 50, 50 };
+            auto vOff = ScreenshotEvaluateColorPickerVisibility(visIn);
+            Expect(!vOff.showPanel && !vOff.sampleBackground, "Disabled pref hides magnifier and stops sampling");
+
+            visIn.prefEnabled = true;
+            visIn.activeRect = {}; // no smart rect!
             auto vHover = ScreenshotEvaluateColorPickerVisibility(visIn);
             Expect(vHover.showPanel && vHover.sampleBackground, "Hover shows magnifier even without smartRect");
 
