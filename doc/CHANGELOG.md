@@ -1,5 +1,25 @@
 # Changelog
 
+## V3.7.4 (2026-12-09)
+
+- **流式实时翻译输出**（`AsyncHttpTransport.*`、`TranslationSseParser.*`、`OpenAICompatibleTranslationEngine.*`、`preview.js`）：
+  - OpenAI Chat Completions / Responses API、Gemini SSE、Ollama NDJSON 以及内置免 Key 的哔哩哔哩 **Index-Translate** 均支持流式输出，翻译结果窗与简约浮窗实时逐段刷新。
+  - 修复流式首包启动延迟、UTF-8 BOM 解析偏移、Responses `response.completed` 多段回填与 Gemini JSON 数组响应解析；遇到反代返回 `text/html` 错误页时在响应头阶段立即中止并归类为 `SchemaMismatch`；优化 WebView2 预览流式增高时的底部自动跟随与上滚锁定判定。
+- **划词简约纯译文浮窗**（`MinimalTranslationOverlayWindow.*`、`SelectionTranslationController.*`、`SelectionTextAcquirer.*`）：
+  - 在 **设置 → 翻译** 新增 **划词使用简约纯译文浮窗**、**简约浮窗失焦自动隐藏** 与可选全局开关热键。浮窗采用无按钮零焦点打断（`WS_EX_NOACTIVATE`）设计，支持**多段划词并存对比**。
+  - 交互操作：单击延迟复制译文、双击展开完整结果窗、左键拖拽固定位置、右键/中键/`Esc` 关闭、`Ctrl+滚轮`（兼容精密触控板高分辨率滚轮）与 `Ctrl++/- /0` 实时缩放字号并持久化；关闭浮窗前自动落盘待执行的单击复制并优先摘除全局钩子避免卡顿。
+  - **多段取词与截图兼容性修复**：简约模式直接走浏览器扩展 DOM / UIA 纯文本快路径，避免不必要的二次校验与模拟复制剪贴板竞争，解决已有浮窗时连续划词偶发提示「取词期间窗口或焦点发生变化」的问题；移除全局 `Ctrl+C` 钩子劫持，并在截图遮罩等其他 ZenCrop 窗口处于前台时自动放行钩子且保持 `SWP_NOZORDER` 层级，确保截图模式下的 `Ctrl+C` 复制图片始终优先。
+- **内置离线英汉词典与有道网页翻译**（`OfflineDictionaryStore.*`、`MachineTranslationEngine.cpp`、`assets/dict/ecdict.csv.gz`）：
+  - 新增基于 MIT 协议 **ECDICT**（[skywind3000/ECDICT](https://github.com/skywind3000/ECDICT)，附带 `scripts/build_ecdict_asset.ps1` 构建脚本与 `assets/dict/LICENSE.txt`）的高频词库，默认开启「单英文词优先使用离线词典秒查」，毫秒级返回音标与词性释义，未命中时自动无缝回退至当前翻译服务商。
+  - 新增 **Youdao Web** 网页词典/翻译内置服务商，支持直接查询单词与短语。
+- **源文预处理、编程命名芯片、语音朗读、替换原文与本地网关发现**：
+  - **译前清洗**（`TranslationSourcePreprocessor.*`）：设置页支持独立开关「自动合并 PDF/OCR 断行」「自动拆分驼峰/下划线」「剥离代码注释符号」「剥离 Markdown 符号」，保护完整 URL 不被误拆并保留 `:` 邻接标识符。
+  - **编程命名快捷复制**（`TranslationNamingFormatter.*`）：英文译文自动呈现 `camelCase` / `snake_case` / `PascalCase` / `UPPER_SNAKE` / `kebab-case` 快捷复制芯片。
+  - **本地 SAPI 朗读与原位替换**（`TranslationSpeechPlayer.*`、`SelectionReplacementController.*`）：完整结果窗新增本地 SAPI 语音朗读与「替换原文」按钮（支持多行/结构化原文对齐、粘贴前前台窗口复核、剪贴板快照重试保护与失败安全回滚）。
+  - **本地 LLM 网关一键发现**（`LocalGatewayDiscovery.*`、`TranslationProviderSettingsPage.cpp`）：服务商设置页支持一键扫描发现本机 Ollama / LM Studio / vLLM 等 OpenAI 兼容服务，支持切换/编辑/取消时协作式快速中断。
+- **翻译设置与契约加固**：修复翻译设置页新增复选框与简约浮窗配置的保存/读取回退、空配置升级兼容与非 2xx 错误信息透出；新增 `test_translation_enhancements_contract` 覆盖流式解析、离线词典、预处理、命名芯片、简约浮窗生命周期/Z 序与设置编解码回归测试。
+- **验收状态**：自动化测试与架构/i18n/布局守卫已通过；多 DPI / 双屏 / 负坐标屏下的简约浮窗定位与缩放、真实 SAPI 多语种语音包切换、外部编辑器原位替换、以及真实网页连续多段划词与截图模式混用矩阵仍待实机手工签收。
+
 ## V3.7.3 (2026-12-07)
 
 - **以 LF 行尾重新打包发布 v3.7.2 的内容**。v3.7.2 的 MSI 与便携包内 WebView2 预览、浏览器配套扩展和 OCR 模板等文本资产被以 CRLF 行尾打包，会使 OCR 预览的静态契约匹配失败；v3.7.3 的安装包统一使用 LF 行尾重新生成。功能与 v3.7.2 相同：内置免 Key 的哔哩哔哩 Index-Translate 翻译预设。

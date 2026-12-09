@@ -84,6 +84,11 @@ struct SelectionTargetSnapshot {
     HotkeyConfig triggerHotkey;
     bool copyFallbackEnabled = true;
     bool copyShortcutConflict = false;
+    // When true (minimal pure-text overlay mode), accept authoritative DOM/UIA
+    // plain text + geometry directly instead of synthesizing Ctrl+C solely to
+    // upgrade to rich HTML formatting. Clipboard fallback still runs when
+    // DOM/UIA selection is unavailable.
+    bool preferPlainText = false;
     uint64_t generation = 0;
     ULONGLONG deadlineTick = 0;
 };

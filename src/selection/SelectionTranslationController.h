@@ -2,6 +2,7 @@
 
 #include "SelectionTextAcquirer.h"
 #include "SelectionTranslationToastWindow.h"
+#include "translation/MinimalTranslationOverlayWindow.h"
 #include "translation/TranslationCoordinator.h"
 
 #include <windows.h>
@@ -28,11 +29,13 @@ public:
     SelectionTranslationController& operator=(const SelectionTranslationController&) = delete;
 
     void Start(const HotkeyConfig& triggerHotkey);
+    void ToggleMinimalOverlayMode();
     void HandleAcquisitionResult(
         uint64_t generation, SelectionAcquisitionResult* result);
     void HandleTranslationResult(
         uint64_t generation, translation::TranslationResult* result);
-    void NotifyHotkeyRegistrationFailed(const HotkeyConfig& hotkey);
+    void NotifyHotkeyRegistrationFailed(
+        const HotkeyConfig& hotkey, bool isMinimalToggle = false);
     void CleanupInvalid();
     void Shutdown();
 
@@ -42,8 +45,13 @@ private:
     bool shuttingDown_ = false;
     std::unique_ptr<SelectionTextAcquirer> acquirer_;
     translation::TranslationCoordinator translation_;
+    translation::MinimalTranslationOverlayManager minimalOverlays_;
     SelectionTranslationToastWindow toast_;
     DashboardPreviewSelectionFn dashboardPreviewSelection_;
+    HWND lastCapturedTopLevel_ = nullptr;
+    HWND lastCapturedFocus_ = nullptr;
+    DWORD lastCapturedProcessId_ = 0;
+    uint64_t lastCapturedGeneration_ = 0;
 
     bool CaptureTarget(
         const HotkeyConfig& triggerHotkey,
@@ -54,7 +62,8 @@ private:
                             POINT anchor);
     void ShowAcquisitionError(const SelectionAcquisitionResult& result);
     void ShowClipboardDispositionWarning(
-        ClipboardDisposition disposition, POINT anchor);
+        ClipboardDisposition disposition, POINT anchor,
+        const RECT* explicitAvoid = nullptr);
     void StartAcquiredSelection(SelectionAcquisitionResult result);
     void OpenManualEntry(const SelectionAcquisitionResult& result);
 };

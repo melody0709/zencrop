@@ -19,6 +19,11 @@ public:
     std::shared_ptr<AsyncHttpRequest> Translate(
         const TranslationRequest& request,
         Callback callback) override;
+    bool SupportsStreaming() const override;
+    std::shared_ptr<AsyncHttpRequest> TranslateStreaming(
+        const TranslationRequest& request,
+        ProgressCallback onProgress,
+        Callback callback) override;
     std::shared_ptr<AsyncHttpRequest> TestConnection(
         Callback callback) override;
     std::wstring Name() const override;
@@ -31,7 +36,8 @@ private:
     std::shared_ptr<AsyncHttpRequest> IssueTranslate(
         const TranslationRequest& request,
         Callback callback,
-        const TranslationBudget* budgetOverride);
+        const TranslationBudget* budgetOverride,
+        ProgressCallback onProgress = {});
 
     TranslationSettings settings_;
     std::shared_ptr<IAsyncHttpTransport> transport_;

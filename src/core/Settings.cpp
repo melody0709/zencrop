@@ -1087,6 +1087,7 @@ const HotkeyField<HotkeySettings> kHotkeyOwnedHotkeys[] = {
     { L"screenshotDelay", &HotkeySettings::screenshotDelay },
     { L"pinClipboard", &HotkeySettings::pinClipboard },
     { L"toggleAllPinsClickThrough", &HotkeySettings::toggleAllPinsClickThrough },
+    { L"toggleMinimalTranslation", &HotkeySettings::toggleMinimalTranslation },
 };
 
 const SectionTable<HotkeySettings> kHotkeyTable = {
@@ -1099,14 +1100,23 @@ static void ReadHotkeySection(const std::wstring& section, HotkeySettings& setti
     ReadSectionFields(kHotkeyTable, section, settings);
 }
 
-// The settings window owns these twelve fields; the provider manager owns the
-// rest of the translation section and writes it through the codec.
+// The settings window owns these translation fields; the provider manager owns
+// the rest of the translation section and writes it through the codec.
 const BoolField<TranslationSettings> kTranslationOwnedBools[] = {
     { L"enabled", &TranslationSettings::enabled },
     { L"selectionCopyFallbackEnabled",
       &TranslationSettings::selectionCopyFallbackEnabled },
     { L"showSourceText", &TranslationSettings::showSourceText },
     { L"preserveParagraphs", &TranslationSettings::preserveParagraphs },
+    { L"streamingEnabled", &TranslationSettings::streamingEnabled },
+    { L"preprocessFlattenNewlines", &TranslationSettings::preprocessFlattenNewlines },
+    { L"preprocessSplitIdentifiers", &TranslationSettings::preprocessSplitIdentifiers },
+    { L"preprocessStripCodeComments", &TranslationSettings::preprocessStripCodeComments },
+    { L"preprocessStripMarkdown", &TranslationSettings::preprocessStripMarkdown },
+    { L"showNamingChips", &TranslationSettings::showNamingChips },
+    { L"minimalOverlayMode", &TranslationSettings::minimalOverlayMode },
+    { L"minimalOverlayAutoHideOnBlur", &TranslationSettings::minimalOverlayAutoHideOnBlur },
+    { L"offlineDictionaryQuickLookup", &TranslationSettings::offlineDictionaryQuickLookup },
     { L"resultOnTop", &TranslationSettings::resultOnTop },
     { L"showWindowBorder", &TranslationSettings::showWindowBorder },
 };
@@ -1615,6 +1625,101 @@ void UpdateOcrResultOnTop(bool resultOnTop) {
     UpdateOcrSettingsField(L"resultOnTop", WideJsonBoolLiteral(resultOnTop));
 }
 
+static std::wstring BuildFreshTranslationSectionJson(const TranslationSettings& ts) {
+    const int clampedFont = (std::clamp)(
+        ts.minimalOverlayFontDip, kMinimalOverlayFontDipMin, kMinimalOverlayFontDipMax);
+    return L"{\n    \"schemaVersion\": " +
+        std::to_wstring(kTranslationSettingsSchemaVersion) +
+        L",\n    \"enabled\": " +
+        std::wstring(WideJsonBoolLiteral(ts.enabled)) +
+        L",\n    \"selectionCopyFallbackEnabled\": " +
+        std::wstring(WideJsonBoolLiteral(ts.selectionCopyFallbackEnabled)) +
+        L",\n    \"sourceLanguage\": \"" + EscapeJsonString(ts.sourceLanguage) +
+        L"\",\n    \"targetLanguage\": \"" + EscapeJsonString(ts.targetLanguage) +
+        L"\",\n    \"ocrRoute\": \"" + EscapeJsonString(ts.ocrRoute) +
+        L"\",\n    \"activeProviderId\": \"" + EscapeJsonString(ts.activeProviderId) +
+        L"\",\n    \"activePromptId\": \"" + EscapeJsonString(ts.activePromptId) +
+        L"\",\n    \"showSourceText\": " + WideJsonBoolLiteral(ts.showSourceText) +
+        L",\n    \"preserveParagraphs\": " + WideJsonBoolLiteral(ts.preserveParagraphs) +
+        L",\n    \"streamingEnabled\": " + WideJsonBoolLiteral(ts.streamingEnabled) +
+        L",\n    \"preprocessFlattenNewlines\": " + WideJsonBoolLiteral(ts.preprocessFlattenNewlines) +
+        L",\n    \"preprocessSplitIdentifiers\": " + WideJsonBoolLiteral(ts.preprocessSplitIdentifiers) +
+        L",\n    \"preprocessStripCodeComments\": " + WideJsonBoolLiteral(ts.preprocessStripCodeComments) +
+        L",\n    \"preprocessStripMarkdown\": " + WideJsonBoolLiteral(ts.preprocessStripMarkdown) +
+        L",\n    \"showNamingChips\": " + WideJsonBoolLiteral(ts.showNamingChips) +
+        L",\n    \"minimalOverlayMode\": " + WideJsonBoolLiteral(ts.minimalOverlayMode) +
+        L",\n    \"minimalOverlayAutoHideOnBlur\": " + WideJsonBoolLiteral(ts.minimalOverlayAutoHideOnBlur) +
+        L",\n    \"minimalOverlayFontDip\": " + std::to_wstring(clampedFont) +
+        L",\n    \"offlineDictionaryQuickLookup\": " + WideJsonBoolLiteral(ts.offlineDictionaryQuickLookup) +
+        L",\n    \"resultOnTop\": " + WideJsonBoolLiteral(ts.resultOnTop) +
+        L",\n    \"showWindowBorder\": " + WideJsonBoolLiteral(ts.showWindowBorder) +
+        L",\n    \"sourceFontSize\": " + std::to_wstring(ts.sourceFontSize) +
+        L",\n    \"providerProfiles\": []" +
+        L",\n    \"customPromptProfiles\": []" +
+        L"\n  }";
+}
+
+static bool IsUnsupportedTranslationSchemaSection(const std::wstring& section) {
+    if (section.empty()) return false;
+    const std::wstring schemaVerStr = FindJsonValue(section, L"schemaVersion");
+    const int schemaVer = WideParseJsonIntToken(schemaVerStr, 0);
+    return schemaVer > kTranslationSettingsSchemaVersion;
+}
+
+void UpdateMinimalOverlayFontDip(int fontDip) {
+    const int clamped = (std::clamp)(fontDip, kMinimalOverlayFontDipMin, kMinimalOverlayFontDipMax);
+    std::lock_guard<std::mutex> settingsLock(SettingsWriteMutex());
+    const std::wstring path = GetSettingsFilePath();
+    const std::wstring json = ReadFileToString(path);
+    std::wstring section = FindTopLevelJsonValue(json, L"translation");
+    if (IsUnsupportedTranslationSchemaSection(section)) return;
+    if (!section.starts_with(L'{') || !section.ends_with(L'}')) {
+        // Fresh install: match LoadTranslationSettings() defaults (enabled = true),
+        // never copying uninitialized GetSharedSettings().translation (enabled = false).
+        TranslationSettings fresh;
+        fresh.enabled = true;
+        fresh.minimalOverlayFontDip = clamped;
+        section = BuildFreshTranslationSectionJson(fresh);
+    } else if (!ReplaceTopLevelJsonField(section, L"minimalOverlayFontDip", std::to_wstring(clamped))) {
+        return;
+    }
+    SettingsSections sections;
+    sections.translation = L"  \"translation\": " + section;
+    if (WriteStringToFile(path, AssembleSettingsJson(json, sections))) {
+        GetSharedSettings().translation.minimalOverlayFontDip = clamped;
+    }
+}
+
+bool UpdateMinimalOverlayMode(bool enabled, std::wstring* error) {
+    std::lock_guard<std::mutex> settingsLock(SettingsWriteMutex());
+    const std::wstring path = GetSettingsFilePath();
+    const std::wstring json = ReadFileToString(path);
+    std::wstring section = FindTopLevelJsonValue(json, L"translation");
+    if (IsUnsupportedTranslationSchemaSection(section)) {
+        if (error) *error = L"The translation settings use a newer unsupported schema.";
+        return false;
+    }
+    if (!section.starts_with(L'{') || !section.ends_with(L'}')) {
+        // Fresh install: match LoadTranslationSettings() defaults (enabled = true),
+        // never copying uninitialized GetSharedSettings().translation (enabled = false).
+        TranslationSettings fresh;
+        fresh.enabled = true;
+        fresh.minimalOverlayMode = enabled;
+        section = BuildFreshTranslationSectionJson(fresh);
+    } else if (!ReplaceTopLevelJsonField(section, L"minimalOverlayMode", WideJsonBoolLiteral(enabled))) {
+        if (error) *error = L"Failed to update minimalOverlayMode field.";
+        return false;
+    }
+    SettingsSections sections;
+    sections.translation = L"  \"translation\": " + section;
+    if (!WriteStringToFile(path, AssembleSettingsJson(json, sections))) {
+        if (error) *error = L"Failed to write settings.json.";
+        return false;
+    }
+    GetSharedSettings().translation.minimalOverlayMode = enabled;
+    return true;
+}
+
 
 static ScreenshotFormat ParseScreenshotFormat(const std::wstring& value) {
     if (value == L"jpg" || value == L"jpeg") return ScreenshotFormat::Jpeg;
@@ -1998,6 +2103,19 @@ SettingsCommitResult CommitSettingsPatch(
     if (currentTranslation.activePromptId.empty()) currentTranslation.activePromptId = kDefaultTranslationPromptId;
     currentTranslation.showSourceText = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"showSourceText"), true);
     currentTranslation.preserveParagraphs = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"preserveParagraphs"), true);
+    currentTranslation.streamingEnabled = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"streamingEnabled"), true);
+    currentTranslation.preprocessFlattenNewlines = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"preprocessFlattenNewlines"), false);
+    currentTranslation.preprocessSplitIdentifiers = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"preprocessSplitIdentifiers"), false);
+    currentTranslation.preprocessStripCodeComments = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"preprocessStripCodeComments"), false);
+    currentTranslation.preprocessStripMarkdown = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"preprocessStripMarkdown"), false);
+    currentTranslation.showNamingChips = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"showNamingChips"), true);
+    currentTranslation.minimalOverlayMode = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"minimalOverlayMode"), false);
+    currentTranslation.minimalOverlayAutoHideOnBlur = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"minimalOverlayAutoHideOnBlur"), false);
+    currentTranslation.minimalOverlayFontDip = (std::clamp)(
+        WideParseJsonIntToken(FindTopLevelJsonFieldValue(translationSection, L"minimalOverlayFontDip"),
+                              GetSharedSettings().translation.minimalOverlayFontDip),
+        kMinimalOverlayFontDipMin, kMinimalOverlayFontDipMax);
+    currentTranslation.offlineDictionaryQuickLookup = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"offlineDictionaryQuickLookup"), true);
     currentTranslation.resultOnTop = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"resultOnTop"), false);
     currentTranslation.showWindowBorder = WideParseJsonBoolToken(FindTopLevelJsonFieldValue(translationSection, L"showWindowBorder"), false);
     currentTranslation.sourceFontSize = WideParseJsonIntToken(FindTopLevelJsonFieldValue(translationSection, L"sourceFontSize"), 14);
@@ -2073,23 +2191,7 @@ SettingsCommitResult CommitSettingsPatch(
         // Update translation section if needed
         if (translationSectionChanged) {
             if (translationSection.empty()) {
-                translationSection = L"{\n    \"schemaVersion\": " +
-                    std::to_wstring(kTranslationSettingsSchemaVersion) +
-                    L",\n    \"enabled\": " +
-                    std::wstring(WideJsonBoolLiteral(currentTranslation.enabled)) +
-                    L",\n    \"selectionCopyFallbackEnabled\": " +
-                    std::wstring(WideJsonBoolLiteral(currentTranslation.selectionCopyFallbackEnabled)) +
-                    L",\n    \"sourceLanguage\": \"" + EscapeJsonString(currentTranslation.sourceLanguage) +
-                    L"\",\n    \"targetLanguage\": \"" + EscapeJsonString(currentTranslation.targetLanguage) +
-                    L"\",\n    \"ocrRoute\": \"" + EscapeJsonString(currentTranslation.ocrRoute) +
-                    L"\",\n    \"activeProviderId\": \"" + EscapeJsonString(currentTranslation.activeProviderId) +
-                    L"\",\n    \"activePromptId\": \"" + EscapeJsonString(currentTranslation.activePromptId) +
-                    L"\",\n    \"showSourceText\": " + WideJsonBoolLiteral(currentTranslation.showSourceText) +
-                    L",\n    \"preserveParagraphs\": " + WideJsonBoolLiteral(currentTranslation.preserveParagraphs) +
-                    L",\n    \"resultOnTop\": " + WideJsonBoolLiteral(currentTranslation.resultOnTop) +
-                    L",\n    \"showWindowBorder\": " + WideJsonBoolLiteral(currentTranslation.showWindowBorder) +
-                    L",\n    \"sourceFontSize\": " + std::to_wstring(currentTranslation.sourceFontSize) +
-                    L"\n  }";
+                translationSection = BuildFreshTranslationSectionJson(currentTranslation);
             } else {
                 ReplaceTopLevelJsonField(translationSection, L"enabled", WideJsonBoolLiteral(currentTranslation.enabled));
                 ReplaceTopLevelJsonField(translationSection, L"selectionCopyFallbackEnabled", WideJsonBoolLiteral(currentTranslation.selectionCopyFallbackEnabled));
@@ -2100,6 +2202,15 @@ SettingsCommitResult CommitSettingsPatch(
                 ReplaceTopLevelJsonField(translationSection, L"activePromptId", L"\"" + EscapeJsonString(currentTranslation.activePromptId) + L"\"");
                 ReplaceTopLevelJsonField(translationSection, L"showSourceText", WideJsonBoolLiteral(currentTranslation.showSourceText));
                 ReplaceTopLevelJsonField(translationSection, L"preserveParagraphs", WideJsonBoolLiteral(currentTranslation.preserveParagraphs));
+                ReplaceTopLevelJsonField(translationSection, L"streamingEnabled", WideJsonBoolLiteral(currentTranslation.streamingEnabled));
+                ReplaceTopLevelJsonField(translationSection, L"preprocessFlattenNewlines", WideJsonBoolLiteral(currentTranslation.preprocessFlattenNewlines));
+                ReplaceTopLevelJsonField(translationSection, L"preprocessSplitIdentifiers", WideJsonBoolLiteral(currentTranslation.preprocessSplitIdentifiers));
+                ReplaceTopLevelJsonField(translationSection, L"preprocessStripCodeComments", WideJsonBoolLiteral(currentTranslation.preprocessStripCodeComments));
+                ReplaceTopLevelJsonField(translationSection, L"preprocessStripMarkdown", WideJsonBoolLiteral(currentTranslation.preprocessStripMarkdown));
+                ReplaceTopLevelJsonField(translationSection, L"showNamingChips", WideJsonBoolLiteral(currentTranslation.showNamingChips));
+                ReplaceTopLevelJsonField(translationSection, L"minimalOverlayMode", WideJsonBoolLiteral(currentTranslation.minimalOverlayMode));
+                ReplaceTopLevelJsonField(translationSection, L"minimalOverlayAutoHideOnBlur", WideJsonBoolLiteral(currentTranslation.minimalOverlayAutoHideOnBlur));
+                ReplaceTopLevelJsonField(translationSection, L"offlineDictionaryQuickLookup", WideJsonBoolLiteral(currentTranslation.offlineDictionaryQuickLookup));
                 ReplaceTopLevelJsonField(translationSection, L"resultOnTop", WideJsonBoolLiteral(currentTranslation.resultOnTop));
                 ReplaceTopLevelJsonField(translationSection, L"showWindowBorder", WideJsonBoolLiteral(currentTranslation.showWindowBorder));
                 ReplaceTopLevelJsonField(translationSection, L"sourceFontSize", std::to_wstring(currentTranslation.sourceFontSize));

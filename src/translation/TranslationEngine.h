@@ -13,11 +13,21 @@ namespace translation {
 class ITranslationEngine {
 public:
     using Callback = std::function<void(TranslationResult)>;
+    using ProgressCallback = std::function<void(
+        const std::wstring& requestId,
+        const std::wstring& cumulativeText)>;
     virtual ~ITranslationEngine() = default;
 
     virtual std::shared_ptr<AsyncHttpRequest> Translate(
         const TranslationRequest& request,
         Callback callback) = 0;
+    virtual bool SupportsStreaming() const { return false; }
+    virtual std::shared_ptr<AsyncHttpRequest> TranslateStreaming(
+        const TranslationRequest& request,
+        ProgressCallback /*onProgress*/,
+        Callback callback) {
+        return Translate(request, std::move(callback));
+    }
     virtual std::shared_ptr<AsyncHttpRequest> TestConnection(
         Callback callback) = 0;
     virtual std::wstring Name() const = 0;

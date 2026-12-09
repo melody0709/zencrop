@@ -555,6 +555,7 @@ void OverlayWindow::Show() {
                 }
             }
         }
+        SetWindowPos(m_window, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE);
         ShowWindow(m_window, SW_SHOW);
         SetForegroundWindow(m_window);
         SetFocus(m_window);

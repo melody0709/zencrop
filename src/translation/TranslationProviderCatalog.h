@@ -22,6 +22,8 @@ enum class MachineTranslationProtocol {
     MicrosoftCommunity,
     GoogleCommunity,
     DeepLX,
+    OfflineDictionary,
+    YoudaoWeb,
 };
 
 enum class ProviderMaturity {

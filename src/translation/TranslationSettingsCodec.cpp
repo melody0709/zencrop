@@ -702,6 +702,18 @@ bool ParseTranslationSection(
             value, "targetLanguage", L"auto"), false);
         settings.showSourceText = BoolOr(value, "showSourceText", true);
         settings.preserveParagraphs = BoolOr(value, "preserveParagraphs", true);
+        settings.streamingEnabled = BoolOr(value, "streamingEnabled", true);
+        settings.preprocessFlattenNewlines = BoolOr(value, "preprocessFlattenNewlines", false);
+        settings.preprocessSplitIdentifiers = BoolOr(value, "preprocessSplitIdentifiers", false);
+        settings.preprocessStripCodeComments = BoolOr(value, "preprocessStripCodeComments", false);
+        settings.preprocessStripMarkdown = BoolOr(value, "preprocessStripMarkdown", false);
+        settings.showNamingChips = BoolOr(value, "showNamingChips", true);
+        settings.minimalOverlayMode = BoolOr(value, "minimalOverlayMode", false);
+        settings.minimalOverlayAutoHideOnBlur = BoolOr(value, "minimalOverlayAutoHideOnBlur", false);
+        settings.minimalOverlayFontDip = (std::clamp)(
+            IntOr(value, "minimalOverlayFontDip", 14),
+            kMinimalOverlayFontDipMin, kMinimalOverlayFontDipMax);
+        settings.offlineDictionaryQuickLookup = BoolOr(value, "offlineDictionaryQuickLookup", true);
         settings.resultOnTop = BoolOr(value, "resultOnTop", false);
         settings.showWindowBorder = BoolOr(value, "showWindowBorder", false);
         settings.sourceFontSize = (std::clamp)(
@@ -928,10 +940,20 @@ bool ParseTranslationSection(
                 settings.targetLanguage = L"auto";
             }
         }
-        if (settings.providerProfiles.empty()) {
-            settings.activeProviderId = kDefaultTranslationProviderId;
-        }
+        const bool hadNoStoredProfiles = settings.providerProfiles.empty();
         EnsureDefaultTranslationProfiles(settings);
+        if (hadNoStoredProfiles) {
+            const bool activeMatchesBuiltIn = std::any_of(
+                settings.providerProfiles.begin(), settings.providerProfiles.end(),
+                [&](const TranslationProviderProfile& p) {
+                    return p.id == settings.activeProviderId &&
+                           (!settings.enabled || p.enabled);
+                });
+            if (!activeMatchesBuiltIn) {
+                settings.activeProviderId = SelectFallbackProviderId(
+                    settings.providerProfiles, settings.enabled);
+            }
+        }
         settings.schemaVersion = kTranslationSettingsSchemaVersion;
         settings.schemaSupported = true;
         return true;
@@ -956,6 +978,16 @@ std::wstring SerializeTranslationSection(const TranslationSettings& settings) {
         {"customPromptProfiles", json::array()},
         {"showSourceText", settings.showSourceText},
         {"preserveParagraphs", settings.preserveParagraphs},
+        {"streamingEnabled", settings.streamingEnabled},
+        {"preprocessFlattenNewlines", settings.preprocessFlattenNewlines},
+        {"preprocessSplitIdentifiers", settings.preprocessSplitIdentifiers},
+        {"preprocessStripCodeComments", settings.preprocessStripCodeComments},
+        {"preprocessStripMarkdown", settings.preprocessStripMarkdown},
+        {"showNamingChips", settings.showNamingChips},
+        {"minimalOverlayMode", settings.minimalOverlayMode},
+        {"minimalOverlayAutoHideOnBlur", settings.minimalOverlayAutoHideOnBlur},
+        {"minimalOverlayFontDip", settings.minimalOverlayFontDip},
+        {"offlineDictionaryQuickLookup", settings.offlineDictionaryQuickLookup},
         {"resultOnTop", settings.resultOnTop},
         {"showWindowBorder", settings.showWindowBorder},
         {"sourceFontSize", settings.sourceFontSize},
@@ -998,6 +1030,8 @@ bool NormalizeTranslationSettingsForPersistence(
         settings.targetLanguage, false);
     settings.sourceFontSize = (std::clamp)(settings.sourceFontSize,
         kTranslationSourceFontSizeMin, kTranslationSourceFontSizeMax);
+    settings.minimalOverlayFontDip = (std::clamp)(settings.minimalOverlayFontDip,
+        kMinimalOverlayFontDipMin, kMinimalOverlayFontDipMax);
     if (!std::isfinite(settings.sourcePreviewZoomFactor)) {
         settings.sourcePreviewZoomFactor = 1.0;
     }

@@ -157,6 +157,24 @@ TranslationSettings ReadPage(HWND page, PageState& state) {
         IsDlgButtonChecked(page, IDC_TRANSLATE_ON_TOP) == BST_CHECKED;
     settings.showWindowBorder =
         IsDlgButtonChecked(page, IDC_TRANSLATE_WINDOW_BORDER) == BST_CHECKED;
+    settings.streamingEnabled =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_STREAMING) == BST_CHECKED;
+    settings.showNamingChips =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_NAMING_CHIPS) == BST_CHECKED;
+    settings.minimalOverlayMode =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_MINIMAL_OVERLAY) == BST_CHECKED;
+    settings.minimalOverlayAutoHideOnBlur =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_MINIMAL_AUTOHIDE) == BST_CHECKED;
+    settings.preprocessFlattenNewlines =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_PREPROCESS_NEWLINES) == BST_CHECKED;
+    settings.preprocessSplitIdentifiers =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_PREPROCESS_IDENTIFIERS) == BST_CHECKED;
+    settings.preprocessStripCodeComments =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_PREPROCESS_COMMENTS) == BST_CHECKED;
+    settings.preprocessStripMarkdown =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_PREPROCESS_MARKDOWN) == BST_CHECKED;
+    settings.offlineDictionaryQuickLookup =
+        IsDlgButtonChecked(page, IDC_TRANSLATE_OFFLINE_DICT_QUICK) == BST_CHECKED;
     settings.sourceFontSize = ReadIntegerClamped(page,
         IDC_TRANSLATE_SOURCE_FONT_SIZE, settings.sourceFontSize,
         kTranslationSourceFontSizeMin, kTranslationSourceFontSizeMax);
@@ -263,14 +281,48 @@ void InitializePage(HWND page, PageState& state, const TranslationSettings* pend
         S::IsChinese() ? L"显示结果窗口边框" : L"Show result window border");
     SetText(page, IDC_TRANSLATE_SOURCE_FONT_SIZE_LABEL,
         S::IsChinese() ? L"原文字体大小：" : L"Source font size:");
+    SetText(page, IDC_TRANSLATE_STREAMING,
+        S::IsChinese() ? L"流式实时显示译文" : L"Stream translation output");
+    SetText(page, IDC_TRANSLATE_NAMING_CHIPS,
+        S::IsChinese() ? L"英文编程命名快捷复制" : L"Developer naming chips");
+    SetText(page, IDC_TRANSLATE_MINIMAL_OVERLAY,
+        S::IsChinese() ? L"划词使用简约纯译文浮窗" : L"Minimal floating overlay");
+    SetText(page, IDC_TRANSLATE_MINIMAL_AUTOHIDE,
+        S::IsChinese() ? L"简约浮窗失焦自动隐藏" : L"Auto-hide minimal overlay");
+    SetText(page, IDC_TRANSLATE_PREPROCESS_NEWLINES,
+        S::IsChinese() ? L"自动合并 PDF/OCR 断行" : L"Merge PDF/OCR line breaks");
+    SetText(page, IDC_TRANSLATE_PREPROCESS_IDENTIFIERS,
+        S::IsChinese() ? L"自动拆分驼峰/下划线" : L"Split code identifiers");
+    SetText(page, IDC_TRANSLATE_PREPROCESS_COMMENTS,
+        S::IsChinese() ? L"剥离代码注释符号" : L"Strip code comments");
+    SetText(page, IDC_TRANSLATE_PREPROCESS_MARKDOWN,
+        S::IsChinese() ? L"剥离 Markdown 符号" : L"Strip Markdown syntax");
+    SetText(page, IDC_TRANSLATE_OFFLINE_DICT_QUICK,
+        S::IsChinese() ? L"单英文词优先使用离线词典秒查" : L"Offline dictionary quick lookup for single words");
+    SetText(page, IDC_TRANSLATE_MINIMAL_HOTKEY_LABEL,
+        S::IsChinese() ? L"简约模式热键：" : L"Minimal hotkey:");
 
     const HotkeySettings& hotkeys = state.hotkeyDraft
         ? state.hotkeyDraft->hotkeys : GetSharedSettings().hotkeys;
-    CreateHotkeyEdit(page, IDC_TRANSLATE_SELECTION_HOTKEY_EDIT,
+    HWND selHkEdit = CreateHotkeyEdit(page, IDC_TRANSLATE_SELECTION_HOTKEY_EDIT,
         hotkeys.selectionTranslate);
+    HWND minHkEdit = CreateHotkeyEdit(page, IDC_TRANSLATE_MINIMAL_HOTKEY_EDIT,
+        hotkeys.toggleMinimalTranslation);
+    if (selHkEdit) {
+        if (HWND lbl = GetDlgItem(page, IDC_TRANSLATE_SELECTION_HOTKEY_LABEL)) {
+            SetWindowPos(selHkEdit, lbl, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
+    if (minHkEdit) {
+        if (HWND lbl = GetDlgItem(page, IDC_TRANSLATE_MINIMAL_HOTKEY_LABEL)) {
+            SetWindowPos(minHkEdit, lbl, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+    }
     HFONT pageFont = reinterpret_cast<HFONT>(
         SendMessageW(page, WM_GETFONT, 0, 0));
     SendDlgItemMessageW(page, IDC_TRANSLATE_SELECTION_HOTKEY_EDIT,
+        WM_SETFONT, reinterpret_cast<WPARAM>(pageFont), 0);
+    SendDlgItemMessageW(page, IDC_TRANSLATE_MINIMAL_HOTKEY_EDIT,
         WM_SETFONT, reinterpret_cast<WPARAM>(pageFont), 0);
 
     HWND source = GetDlgItem(page, IDC_TRANSLATE_SOURCE);
@@ -330,6 +382,24 @@ void InitializePage(HWND page, PageState& state, const TranslationSettings* pend
         settings.resultOnTop ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(page, IDC_TRANSLATE_WINDOW_BORDER,
         settings.showWindowBorder ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_STREAMING,
+        settings.streamingEnabled ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_NAMING_CHIPS,
+        settings.showNamingChips ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_MINIMAL_OVERLAY,
+        settings.minimalOverlayMode ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_MINIMAL_AUTOHIDE,
+        settings.minimalOverlayAutoHideOnBlur ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_PREPROCESS_NEWLINES,
+        settings.preprocessFlattenNewlines ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_PREPROCESS_IDENTIFIERS,
+        settings.preprocessSplitIdentifiers ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_PREPROCESS_COMMENTS,
+        settings.preprocessStripCodeComments ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_PREPROCESS_MARKDOWN,
+        settings.preprocessStripMarkdown ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(page, IDC_TRANSLATE_OFFLINE_DICT_QUICK,
+        settings.offlineDictionaryQuickLookup ? BST_CHECKED : BST_UNCHECKED);
     SendDlgItemMessageW(page, IDC_TRANSLATE_SOURCE_FONT_SIZE,
         EM_SETLIMITTEXT, 2, 0);
     SetDlgItemInt(page, IDC_TRANSLATE_SOURCE_FONT_SIZE,
@@ -531,6 +601,22 @@ INT_PTR CALLBACK TranslationSettingsPageProc(
             PropSheet_Changed(GetParent(page), page);
             return TRUE;
         }
+        if (control == IDC_TRANSLATE_MINIMAL_HOTKEY_EDIT &&
+            notification == EN_CHANGE) {
+            UpdateSettingsHotkeyDraft(state->hotkeyDraft,
+                &HotkeySettings::toggleMinimalTranslation,
+                GetHotkeyFromEdit(
+                    page, IDC_TRANSLATE_MINIMAL_HOTKEY_EDIT));
+            return TRUE;
+        }
+        if (control == IDC_TRANSLATE_MINIMAL_HOTKEY_CLEAR &&
+            notification == BN_CLICKED) {
+            ClearHotkeyEdit(page, IDC_TRANSLATE_MINIMAL_HOTKEY_EDIT);
+            UpdateSettingsHotkeyDraft(state->hotkeyDraft,
+                &HotkeySettings::toggleMinimalTranslation, {});
+            PropSheet_Changed(GetParent(page), page);
+            return TRUE;
+        }
         if (control == IDC_TRANSLATE_PROVIDER_MANAGE && notification == BN_CLICKED) {
             ReadPage(page, *state);
             ShowTranslationProviderSettings(GetParent(page));
@@ -592,6 +678,15 @@ const TranslationSettings* CollectTranslationPageDraft(HWND page) {
     merged.preserveParagraphs = settings.preserveParagraphs;
     merged.resultOnTop = settings.resultOnTop;
     merged.showWindowBorder = settings.showWindowBorder;
+    merged.streamingEnabled = settings.streamingEnabled;
+    merged.showNamingChips = settings.showNamingChips;
+    merged.minimalOverlayMode = settings.minimalOverlayMode;
+    merged.minimalOverlayAutoHideOnBlur = settings.minimalOverlayAutoHideOnBlur;
+    merged.preprocessFlattenNewlines = settings.preprocessFlattenNewlines;
+    merged.preprocessSplitIdentifiers = settings.preprocessSplitIdentifiers;
+    merged.preprocessStripCodeComments = settings.preprocessStripCodeComments;
+    merged.preprocessStripMarkdown = settings.preprocessStripMarkdown;
+    merged.offlineDictionaryQuickLookup = settings.offlineDictionaryQuickLookup;
     merged.sourceFontSize = settings.sourceFontSize;
     merged.sourcePreviewZoomFactor = settings.sourcePreviewZoomFactor;
     merged.translationPreviewZoomFactor = settings.translationPreviewZoomFactor;
@@ -610,6 +705,8 @@ void AcceptTranslationPageCommit(HWND page, const TranslationSettings& committed
     state->draft = committed;
     state->managedProviderBaseline = committed.activeProviderId;
     state->managedPromptBaseline = committed.activePromptId;
+    CheckDlgButton(page, IDC_TRANSLATE_MINIMAL_OVERLAY,
+        committed.minimalOverlayMode ? BST_CHECKED : BST_UNCHECKED);
 }
 
 

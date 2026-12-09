@@ -20,8 +20,15 @@ namespace translation {
 struct AsyncHttpExecutionState {
     std::atomic<bool> cancelled{false};
     std::atomic<bool> deadlineExpired{false};
+    std::atomic<bool> idleTimeoutExpired{false};
     std::atomic<bool> complete{false};
     std::atomic<bool> completionClaimed{false};
+
+    // Activity watchdog state for streaming responses (single atomic deadline
+    // eliminates torn-pair races when transitioning between phases).
+    std::atomic<bool> activityMode{false};
+    std::atomic<ULONGLONG> activityDeadlineTick{0};
+    HANDLE activityChangedEvent = CreateEventW(nullptr, FALSE, FALSE, nullptr);
 
     std::mutex handleMutex;
     HINTERNET session = nullptr;
@@ -41,10 +48,13 @@ struct AsyncHttpExecutionState {
     DWORD ioStatus = 0;
     DWORD ioError = 0;
     DWORD readBytes = 0;
+    DWORD availableBytes = 0;
     std::array<char, 16384> readBuffer{};
 
     std::mutex callbackMutex;
     AsyncHttpRequest::Callback callback;
+    AsyncHttpRequest::StreamHeadersCallback streamHeadersCallback;
+    AsyncHttpRequest::StreamChunkCallback streamChunkCallback;
     HANDLE completionEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
 
     std::mutex followUpMutex;
@@ -67,6 +77,7 @@ struct AsyncHttpExecutionState {
         if (connectToClose) WinHttpCloseHandle(connectToClose);
         if (sessionToClose) WinHttpCloseHandle(sessionToClose);
         if (completionEvent) CloseHandle(completionEvent);
+        if (activityChangedEvent) CloseHandle(activityChangedEvent);
         if (stopEvent)
             CloseHandle(stopEvent);
         if (ioEvent)
@@ -87,13 +98,26 @@ void* AsPointer(HANDLE value) {
 }
 
 bool IsStopped(const std::shared_ptr<AsyncHttpExecutionState>& state) {
-    return state->cancelled.load() || state->deadlineExpired.load();
+    return state->cancelled.load() || state->deadlineExpired.load() ||
+        state->idleTimeoutExpired.load();
 }
 
 std::wstring StopError(const std::shared_ptr<AsyncHttpExecutionState>& state) {
     if (state->cancelled.load()) return L"Request cancelled.";
+    if (state->idleTimeoutExpired.load()) return L"Streaming generation idle timeout.";
     if (state->deadlineExpired.load()) return L"Request deadline exceeded.";
     return {};
+}
+
+void ResetActivityWatchdog(const std::shared_ptr<AsyncHttpExecutionState>& state, DWORD waitMs) {
+    if (!state || !state->activityMode.load(std::memory_order_acquire) || waitMs == 0) return;
+    const ULONGLONG nextDeadline = GetTickCount64() + static_cast<ULONGLONG>(waitMs);
+    const ULONGLONG prevDeadline = state->activityDeadlineTick.exchange(nextDeadline, std::memory_order_acq_rel);
+    // Only wake DeadlineWorker if the deadline moved earlier (or was unset);
+    // extending forward will naturally be observed when the current sleep wakes.
+    if ((prevDeadline == 0 || nextDeadline < prevDeadline) && state->activityChangedEvent) {
+        SetEvent(state->activityChangedEvent);
+    }
 }
 
 void SecureClear(std::string& value) {
@@ -131,11 +155,18 @@ void CALLBACK HttpStatusCallback(HINTERNET, DWORD_PTR context, DWORD status, voi
     if (status == WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING) {
         state->requestClosed = true;
     } else if (status == WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE ||
-               status == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE || status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE ||
+               status == WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE ||
+               status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE ||
+               status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE ||
                status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR) {
         state->ioStatus = status;
         state->ioError = 0;
         state->readBytes = status == WINHTTP_CALLBACK_STATUS_READ_COMPLETE ? informationLength : 0;
+        if (status == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE) {
+            state->availableBytes = (information && informationLength >= sizeof(DWORD))
+                                        ? *static_cast<DWORD *>(information)
+                                        : 0;
+        }
         if (status == WINHTTP_CALLBACK_STATUS_REQUEST_ERROR) {
             state->ioError = information && informationLength >= sizeof(WINHTTP_ASYNC_RESULT)
                                  ? static_cast<WINHTTP_ASYNC_RESULT *>(information)->dwError
@@ -227,6 +258,11 @@ void Complete(const std::shared_ptr<AsyncHttpExecutionState>& state, HttpRespons
         SecureClear(response.body);
         response.contentType.clear();
         response.error = L"Request cancelled.";
+    } else if (state->idleTimeoutExpired.load()) {
+        response.statusCode = 0;
+        SecureClear(response.body);
+        response.contentType.clear();
+        response.error = L"Streaming generation idle timeout.";
     } else if (state->deadlineExpired.load()) {
         response.statusCode = 0;
         SecureClear(response.body);
@@ -245,6 +281,8 @@ void Complete(const std::shared_ptr<AsyncHttpExecutionState>& state, HttpRespons
     {
         std::lock_guard<std::mutex> lock(state->callbackMutex);
         callback = std::move(state->callback);
+        state->streamHeadersCallback = nullptr;
+        state->streamChunkCallback = nullptr;
     }
     if (callback) {
         // The transport is the last exception boundary before a worker thread
@@ -277,8 +315,11 @@ bool AwaitHttpCompletion(const std::shared_ptr<AsyncHttpExecutionState> &state, 
     }
     std::lock_guard lock(state->ioMutex);
     if (state->ioStatus == expectedStatus) {
-        if (readBytes)
-            *readBytes = state->readBytes;
+        if (readBytes) {
+            *readBytes = expectedStatus == WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
+                             ? state->availableBytes
+                             : state->readBytes;
+        }
         return true;
     }
     error = state->ioError == ERROR_WINHTTP_TIMEOUT
@@ -289,7 +330,9 @@ bool AwaitHttpCompletion(const std::shared_ptr<AsyncHttpExecutionState> &state, 
 
 bool ReadBody(HINTERNET request, size_t limit,
               const std::shared_ptr<AsyncHttpExecutionState>& state,
-              std::string& body, std::wstring& error) {
+              std::string& body, std::wstring& error,
+              bool truncateAtLimit = false,
+              DWORD idleTimeoutMs = 0) {
     body.clear();
     for (;;) {
         if (IsStopped(state)) {
@@ -311,12 +354,79 @@ bool ReadBody(HINTERNET request, size_t limit,
         }
         if (read == 0)
             return true;
+        if (idleTimeoutMs > 0) {
+            ResetActivityWatchdog(state, idleTimeoutMs);
+        }
         if (body.size() > limit || static_cast<size_t>(read) > limit - body.size()) {
+            if (truncateAtLimit) {
+                if (body.size() < limit) {
+                    body.append(state->readBuffer.data(), limit - body.size());
+                }
+                return true;
+            }
             error = L"HTTP response exceeded the configured byte limit.";
             body.clear();
             return false;
         }
         body.append(state->readBuffer.data(), read);
+    }
+}
+
+bool ReadStreamBody(HINTERNET request,
+                    const std::shared_ptr<AsyncHttpExecutionState>& state,
+                    const AsyncHttpRequest::StreamChunkCallback& onChunk,
+                    DWORD idleTimeoutMs,
+                    std::wstring& error) {
+    for (;;) {
+        if (IsStopped(state)) {
+            error = StopError(state);
+            return false;
+        }
+        // Query available bytes first so WinHTTP yields each arrived SSE chunk
+        // immediately instead of buffering until the full 16 KiB buffer fills.
+        if (!WinHttpQueryDataAvailable(request, nullptr)) {
+            error = IsStopped(state) ? StopError(state)
+                                     : L"WinHttpQueryDataAvailable failed (" + std::to_wstring(GetLastError()) + L")";
+            return false;
+        }
+        DWORD available = 0;
+        if (!AwaitHttpCompletion(state, WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE,
+                                 L"WinHttpQueryDataAvailable", error, &available)) {
+            return false;
+        }
+        if (available == 0) {
+            return true;
+        }
+        const DWORD toRead = (std::min)(available, static_cast<DWORD>(state->readBuffer.size()));
+        if (!WinHttpReadData(request, state->readBuffer.data(), toRead, nullptr)) {
+            error = IsStopped(state) ? StopError(state)
+                                     : L"WinHttpReadData failed (" + std::to_wstring(GetLastError()) + L")";
+            return false;
+        }
+        DWORD read = 0;
+        if (!AwaitHttpCompletion(state, WINHTTP_CALLBACK_STATUS_READ_COMPLETE, L"WinHttpReadData", error, &read)) {
+            return false;
+        }
+        if (read == 0)
+            return true;
+        if (idleTimeoutMs > 0) {
+            ResetActivityWatchdog(state, idleTimeoutMs);
+        }
+        if (onChunk) {
+            bool keepReading = true;
+            try {
+                keepReading = onChunk(std::string_view(state->readBuffer.data(), read));
+            } catch (const std::exception&) {
+                error = L"Streaming chunk handler failed.";
+                return false;
+            } catch (...) {
+                error = L"Streaming chunk handler failed.";
+                return false;
+            }
+            if (!keepReading) {
+                return true;
+            }
+        }
     }
 }
 
@@ -483,10 +593,67 @@ void RunHttp(const std::shared_ptr<AsyncHttpExecutionState>& state,
     }
     response.statusCode = static_cast<int>(status);
     response.contentType = QueryHeader(request, WINHTTP_QUERY_CONTENT_TYPE);
+    {
+        DWORD urlBytes = 0;
+        WinHttpQueryOption(request, WINHTTP_OPTION_URL, nullptr, &urlBytes);
+        if (GetLastError() == ERROR_INSUFFICIENT_BUFFER && urlBytes >= sizeof(wchar_t)) {
+            std::wstring finalUrl(urlBytes / sizeof(wchar_t), L'\0');
+            if (WinHttpQueryOption(request, WINHTTP_OPTION_URL, finalUrl.data(), &urlBytes)) {
+                while (!finalUrl.empty() && finalUrl.back() == L'\0') finalUrl.pop_back();
+                response.finalUrl = std::move(finalUrl);
+            }
+        }
+    }
     // Provider troubleshooting id (SiliconFlow). Read on every response so a
     // failure path can quote an identifier the provider can look up.
     response.traceId = QueryNamedHeader(request, L"x-siliconcloud-trace-id");
-    ReadBody(request, options.maxResponseBytes, state, response.body, response.error);
+
+    AsyncHttpRequest::StreamHeadersCallback onHeaders;
+    AsyncHttpRequest::StreamChunkCallback onChunk;
+    {
+        std::lock_guard<std::mutex> lock(state->callbackMutex);
+        onHeaders = state->streamHeadersCallback;
+        onChunk = state->streamChunkCallback;
+    }
+    const DWORD effectiveIdleMs = options.idleTimeoutMs > 0
+        ? static_cast<DWORD>(options.idleTimeoutMs) : 30000;
+    const DWORD effectiveFirstByteMs = options.firstByteTimeoutMs > 0
+        ? static_cast<DWORD>(options.firstByteTimeoutMs) : effectiveIdleMs;
+    if (state->activityMode.load(std::memory_order_acquire)) {
+        // Headers arrived; switch watchdog to the first-body-byte budget.
+        ResetActivityWatchdog(state, effectiveFirstByteMs);
+        // Prevent WinHTTP's own receive timeout from firing earlier than our
+        // activity watchdog (first-byte or idle timeout).
+        const DWORD maxReadWait = (std::max)(effectiveFirstByteMs, effectiveIdleMs);
+        DWORD winhttpReadTimeout = maxReadWait + 5000;
+        WinHttpSetOption(request, WINHTTP_OPTION_RECEIVE_TIMEOUT,
+                         &winhttpReadTimeout, sizeof(winhttpReadTimeout));
+    }
+
+    if (onChunk && response.statusCode >= 200 && response.statusCode < 300) {
+        bool continueReading = true;
+        if (onHeaders) {
+            try {
+                continueReading = onHeaders(HttpStreamHeaders{
+                    response.statusCode, response.contentType, response.finalUrl, response.traceId});
+            } catch (...) {
+                OutputDebugStringW(L"[Translation] Async HTTP stream headers callback threw.\n");
+            }
+        }
+        if (continueReading) {
+            ReadStreamBody(request, state, onChunk, effectiveIdleMs, response.error);
+        }
+    } else if (onChunk) {
+        const size_t errorLimit = options.maxErrorBodyBytes > 0
+            ? options.maxErrorBodyBytes : static_cast<size_t>(16384);
+        ReadBody(request, errorLimit, state, response.body, response.error,
+                 /*truncateAtLimit=*/true, effectiveIdleMs);
+    } else {
+        const DWORD nonStreamIdleMs =
+            state->activityMode.load(std::memory_order_acquire) ? effectiveIdleMs : 0;
+        ReadBody(request, options.maxResponseBytes, state, response.body, response.error,
+                 /*truncateAtLimit=*/false, nonStreamIdleMs);
+    }
     finish();
 }
 
@@ -521,7 +688,7 @@ std::shared_ptr<AsyncHttpRequest> AsyncHttpRequest::StartGet(
     Callback callback) {
     auto operation = std::shared_ptr<AsyncHttpRequest>(
         new AsyncHttpRequest(std::make_shared<AsyncHttpExecutionState>()));
-    operation->StartHttp(false, url, {}, headers, options, std::move(callback));
+    operation->StartHttp(false, url, {}, headers, options, {}, {}, std::move(callback));
     return operation;
 }
 
@@ -533,7 +700,23 @@ std::shared_ptr<AsyncHttpRequest> AsyncHttpRequest::StartPost(
     Callback callback) {
     auto operation = std::shared_ptr<AsyncHttpRequest>(
         new AsyncHttpRequest(std::make_shared<AsyncHttpExecutionState>()));
-    operation->StartHttp(true, url, body, headers, options, std::move(callback));
+    operation->StartHttp(true, url, body, headers, options, {}, {}, std::move(callback));
+    return operation;
+}
+
+std::shared_ptr<AsyncHttpRequest> AsyncHttpRequest::StartPostStream(
+    const std::wstring& url,
+    const std::string& body,
+    const std::vector<std::wstring>& headers,
+    const HttpRequestOptions& options,
+    StreamHeadersCallback onHeaders,
+    StreamChunkCallback onChunk,
+    Callback callback) {
+    auto operation = std::shared_ptr<AsyncHttpRequest>(
+        new AsyncHttpRequest(std::make_shared<AsyncHttpExecutionState>()));
+    operation->StartHttp(
+        true, url, body, headers, options,
+        std::move(onHeaders), std::move(onChunk), std::move(callback));
     return operation;
 }
 
@@ -546,19 +729,36 @@ std::shared_ptr<AsyncHttpRequest> AsyncHttpRequest::StartTask(Task task, Callbac
 
 void AsyncHttpRequest::StartHttp(bool post, std::wstring url, std::string body,
                                  std::vector<std::wstring> headers,
-                                 HttpRequestOptions options, Callback callback) {
+                                 HttpRequestOptions options,
+                                 StreamHeadersCallback onHeaders,
+                                 StreamChunkCallback onChunk,
+                                 Callback callback) {
     if (!state_) return;
     {
         std::lock_guard<std::mutex> lock(state_->callbackMutex);
         state_->callback = std::move(callback);
+        state_->streamHeadersCallback = std::move(onHeaders);
+        state_->streamChunkCallback = std::move(onChunk);
     }
-    if (!state_->completionEvent || !state_->stopEvent || !state_->ioEvent) {
+    if (!state_->completionEvent || !state_->stopEvent || !state_->ioEvent ||
+        !state_->activityChangedEvent) {
         Complete(state_, HttpResponse{0, {}, {}, {}, L"Failed to create HTTP completion event."});
         return;
     }
 
+    const bool useActivityWatchdog =
+        options.firstByteTimeoutMs > 0 || options.idleTimeoutMs > 0;
     const DWORD deadlineMs = static_cast<DWORD>(
         options.deadlineMs > 0 ? options.deadlineMs : kDefaultDeadlineMs);
+    if (useActivityWatchdog) {
+        const DWORD connectMs = static_cast<DWORD>(options.timeoutMs > 0 ? options.timeoutMs : 15000);
+        const DWORD receiveMs = static_cast<DWORD>(options.receiveTimeoutMs > 0 ? options.receiveTimeoutMs : 30000);
+        const DWORD headerPhaseWait = connectMs + receiveMs + 5000;
+        state_->activityDeadlineTick.store(
+            GetTickCount64() + static_cast<ULONGLONG>(headerPhaseWait),
+            std::memory_order_release);
+        state_->activityMode.store(true, std::memory_order_release);
+    }
     auto deadlineStart = std::make_unique<DeadlineWorkerStart>();
     deadlineStart->state = state_;
     deadlineStart->deadlineMs = deadlineMs;
@@ -652,12 +852,44 @@ unsigned __stdcall AsyncHttpRequest::TaskWorker(void* opaque) {
 unsigned __stdcall AsyncHttpRequest::DeadlineWorker(void* opaque) {
     std::unique_ptr<DeadlineWorkerStart> start(static_cast<DeadlineWorkerStart*>(opaque));
     if (!start || !start->state || !start->state->completionEvent) return 0;
-    const DWORD wait = WaitForSingleObject(start->state->completionEvent, start->deadlineMs);
-    if (wait == WAIT_TIMEOUT && !start->state->complete.load()) {
-        start->state->deadlineExpired.store(true);
-        SetEvent(start->state->stopEvent);
+    const auto& state = start->state;
+    if (!state->activityMode.load(std::memory_order_acquire)) {
+        const DWORD wait = WaitForSingleObject(state->completionEvent, start->deadlineMs);
+        if (wait == WAIT_TIMEOUT && !state->complete.load()) {
+            state->deadlineExpired.store(true);
+            SetEvent(state->stopEvent);
+        }
+        return 0;
     }
-    return 0;
+    const HANDLE events[] = {state->completionEvent, state->activityChangedEvent};
+    for (;;) {
+        if (state->complete.load() || state->cancelled.load()) return 0;
+        const ULONGLONG now = GetTickCount64();
+        const ULONGLONG deadline = state->activityDeadlineTick.load(std::memory_order_acquire);
+        if (deadline > 0 && now >= deadline) {
+            if (!state->complete.load()) {
+                state->idleTimeoutExpired.store(true);
+                SetEvent(state->stopEvent);
+            }
+            return 0;
+        }
+        const ULONGLONG diff = (deadline > now) ? (deadline - now) : 1000ULL;
+        const DWORD remaining = static_cast<DWORD>((std::min)(diff, static_cast<ULONGLONG>(600000ULL)));
+        const DWORD wait = WaitForMultipleObjects(2, events, FALSE, remaining);
+        if (wait == WAIT_OBJECT_0) return 0;
+        if (wait == WAIT_OBJECT_0 + 1) continue;
+        if (wait == WAIT_TIMEOUT) {
+            const ULONGLONG afterNow = GetTickCount64();
+            const ULONGLONG afterDeadline = state->activityDeadlineTick.load(std::memory_order_acquire);
+            if (afterDeadline == 0 || afterNow < afterDeadline) continue;
+            if (!state->complete.load()) {
+                state->idleTimeoutExpired.store(true);
+                SetEvent(state->stopEvent);
+            }
+            return 0;
+        }
+        return 0;
+    }
 }
 
 void AsyncHttpRequest::Cancel() {
@@ -732,7 +964,7 @@ void AsyncHttpRequest::AdoptFollowUp(std::shared_ptr<AsyncHttpRequest> followUp)
         std::lock_guard<std::mutex> lock(state_->followUpMutex);
         state_->followUp = followUp;
     }
-    if (state_->cancelled.load() || state_->deadlineExpired.load()) followUp->Cancel();
+    if (IsStopped(state_)) followUp->Cancel();
 }
 
 bool AsyncHttpRequest::IsComplete() const {
@@ -764,6 +996,19 @@ std::shared_ptr<AsyncHttpRequest> WinHttpAsyncTransport::StartPost(
     const HttpRequestOptions& options,
     AsyncHttpRequest::Callback callback) {
     return AsyncHttpRequest::StartPost(url, body, headers, options, std::move(callback));
+}
+
+std::shared_ptr<AsyncHttpRequest> WinHttpAsyncTransport::StartPostStream(
+    const std::wstring& url,
+    const std::string& body,
+    const std::vector<std::wstring>& headers,
+    const HttpRequestOptions& options,
+    AsyncHttpRequest::StreamHeadersCallback onHeaders,
+    AsyncHttpRequest::StreamChunkCallback onChunk,
+    AsyncHttpRequest::Callback callback) {
+    return AsyncHttpRequest::StartPostStream(
+        url, body, headers, options,
+        std::move(onHeaders), std::move(onChunk), std::move(callback));
 }
 
 std::shared_ptr<IAsyncHttpTransport> CreateDefaultAsyncHttpTransport() {

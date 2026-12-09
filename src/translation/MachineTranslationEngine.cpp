@@ -1,13 +1,16 @@
 #define WIN32_LEAN_AND_MEAN
 #include "MachineTranslationEngine.h"
 
+#include "OfflineDictionaryStore.h"
 #include "TranslationProviderCatalog.h"
 #include "TranslationTextUtils.h"
 
+#include <bcrypt.h>
 #include <nlohmann/json.hpp>
 #include <objbase.h>
 
 #include <algorithm>
+#include <array>
 #include <cwctype>
 #include <unordered_set>
 
@@ -64,6 +67,8 @@ ErrorCode TransportError(const std::wstring& message) {
     std::transform(lower.begin(), lower.end(), lower.begin(), towlower);
     if (lower.find(L"cancel") != std::wstring::npos) return ErrorCode::Cancelled;
     if (lower.find(L"timeout") != std::wstring::npos ||
+        lower.find(L"timed out") != std::wstring::npos ||
+        lower.find(L"(12002)") != std::wstring::npos ||
         lower.find(L"deadline") != std::wstring::npos) return ErrorCode::Timeout;
     return ErrorCode::Network;
 }
@@ -139,8 +144,13 @@ std::wstring LanguageFor(
 
 std::wstring NormalizeDetected(const std::string& language) {
     std::wstring value = Utf8ToWide(language);
-    if (value == L"zh" || value == L"zh-CN" || value == L"ZH") value = L"zh-Hans";
-    if (value == L"zh-TW") value = L"zh-Hant";
+    if (value == L"zh" || value == L"zh-CN" || value == L"ZH" ||
+        value == L"zh-CHS" || value == L"ZH_CN") {
+        value = L"zh-Hans";
+    }
+    if (value == L"zh-TW" || value == L"zh-CHT" || value == L"ZH_TW") {
+        value = L"zh-Hant";
+    }
     if (value == L"EN") value = L"en";
     if (value == L"JA") value = L"ja";
     if (value == L"KO") value = L"ko";
@@ -215,6 +225,477 @@ void MergeDetected(std::wstring& aggregate, const std::wstring& detected) {
     if (detected == L"und") return;
     if (aggregate == L"und") aggregate = detected;
     else if (aggregate != detected) aggregate = L"mul";
+}
+
+bool ComputeMd5Raw(std::string_view input, std::array<unsigned char, 16>& digest) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    bool ok = false;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_MD5_ALGORITHM, nullptr, 0) == 0) {
+        if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) == 0) {
+            ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(input.data())),
+                                static_cast<ULONG>(input.size()), 0) == 0 &&
+                BCryptFinishHash(hash, digest.data(), static_cast<ULONG>(digest.size()), 0) == 0;
+            BCryptDestroyHash(hash);
+        }
+        BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    return ok;
+}
+
+std::string ComputeMd5Hex(std::string_view input) {
+    std::array<unsigned char, 16> digest{};
+    if (!ComputeMd5Raw(input, digest)) return {};
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string hex;
+    hex.reserve(32);
+    for (const unsigned char b : digest) {
+        hex.push_back(kHex[b >> 4]);
+        hex.push_back(kHex[b & 0x0F]);
+    }
+    return hex;
+}
+
+bool DecodeUrlSafeBase64(std::string_view input, std::vector<unsigned char>& out) {
+    out.clear();
+    static constexpr int8_t kTable[128] = {
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,
+        -1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,62,-1,62,-1,63,
+        52,53,54,55,56,57,58,59,60,61,-1,-1,-1,-2,-1,-1,
+        -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9,10,11,12,13,14,
+        15,16,17,18,19,20,21,22,23,24,25,-1,-1,-1,-1,63,
+        -1,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,
+        41,42,43,44,45,46,47,48,49,50,51,-1,-1,-1,-1,-1,
+    };
+    uint32_t accum = 0;
+    int bits = 0;
+    for (const char ch : input) {
+        if (ch == ' ' || ch == '\r' || ch == '\n' || ch == '\t') continue;
+        if (ch == '=') break;
+        const unsigned char uc = static_cast<unsigned char>(ch);
+        if (uc >= 128) return false;
+        const int8_t val = kTable[uc];
+        if (val < 0) return false;
+        accum = (accum << 6) | static_cast<uint32_t>(val);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            out.push_back(static_cast<unsigned char>((accum >> bits) & 0xFF));
+        }
+    }
+    return !out.empty();
+}
+
+bool DecryptAes128CbcPkcs7(
+    const std::array<unsigned char, 16>& key,
+    const std::array<unsigned char, 16>& iv,
+    const std::vector<unsigned char>& ciphertext,
+    std::string& plaintextOut) {
+    plaintextOut.clear();
+    if (ciphertext.empty() || (ciphertext.size() % 16) != 0) return false;
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    BCRYPT_KEY_HANDLE keyHandle = nullptr;
+    bool ok = false;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_AES_ALGORITHM, nullptr, 0) == 0) {
+        if (BCryptSetProperty(alg, BCRYPT_CHAINING_MODE,
+                              reinterpret_cast<PUCHAR>(const_cast<wchar_t*>(BCRYPT_CHAIN_MODE_CBC)),
+                              static_cast<ULONG>(sizeof(BCRYPT_CHAIN_MODE_CBC)), 0) == 0 &&
+            BCryptGenerateSymmetricKey(alg, &keyHandle, nullptr, 0,
+                                       const_cast<PUCHAR>(key.data()),
+                                       static_cast<ULONG>(key.size()), 0) == 0) {
+            std::array<unsigned char, 16> ivCopy = iv;
+            ULONG plainLen = 0;
+            std::vector<unsigned char> plain(ciphertext.size());
+            if (BCryptDecrypt(keyHandle,
+                              const_cast<PUCHAR>(ciphertext.data()),
+                              static_cast<ULONG>(ciphertext.size()),
+                              nullptr, ivCopy.data(), static_cast<ULONG>(ivCopy.size()),
+                              plain.data(), static_cast<ULONG>(plain.size()),
+                              &plainLen, BCRYPT_BLOCK_PADDING) == 0) {
+                plaintextOut.assign(reinterpret_cast<const char*>(plain.data()), plainLen);
+                ok = true;
+            }
+            BCryptDestroyKey(keyHandle);
+        }
+        BCryptCloseAlgorithmProvider(alg, 0);
+    }
+    return ok;
+}
+
+std::string YoudaoWebLanguageCode(const std::wstring& code, bool source) {
+    if (code == L"auto") return source ? "auto" : "zh-CHS";
+    if (code == L"zh-Hans") return "zh-CHS";
+    if (code == L"zh-Hant") return "zh-CHT";
+    if (code == L"en") return "en";
+    if (code == L"ja") return "ja";
+    if (code == L"ko") return "ko";
+    return source ? "auto" : "zh-CHS";
+}
+
+std::wstring TrimWideCopy(std::wstring_view text) {
+    size_t start = 0;
+    while (start < text.size() && iswspace(text[start])) ++start;
+    size_t end = text.size();
+    while (end > start && iswspace(text[end - 1])) --end;
+    return std::wstring(text.substr(start, end - start));
+}
+
+std::string JsonStringField(const json& obj, const char* key) {
+    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_string()) return {};
+    return obj[key].get<std::string>();
+}
+
+int JsonIntField(const json& obj, const char* key, int fallback) {
+    if (!obj.is_object() || !obj.contains(key) || !obj[key].is_number_integer()) return fallback;
+    return obj[key].get<int>();
+}
+
+std::string CurrentEpochMsString() {
+    FILETIME ft = {};
+    GetSystemTimeAsFileTime(&ft);
+    ULARGE_INTEGER uli = {};
+    uli.LowPart = ft.dwLowDateTime;
+    uli.HighPart = ft.dwHighDateTime;
+    constexpr unsigned long long kEpochDiff = 116444736000000000ULL;
+    const unsigned long long ms = uli.QuadPart >= kEpochDiff
+        ? (uli.QuadPart - kEpochDiff) / 10000ULL : 0ULL;
+    return std::to_string(ms);
+}
+
+TranslationResult ParseYoudaoWebSentenceResponse(
+    const TranslationRequest& request,
+    const std::string& aesKeyStr,
+    const std::string& aesIvStr,
+    const HttpResponse& transResp) {
+    if (!transResp.error.empty()) {
+        return Failure(TransportError(transResp.error), transResp.error, request.requestId);
+    }
+    if (transResp.statusCode != 200 || transResp.body.empty()) {
+        return Failure(HttpError(transResp.statusCode),
+            L"Youdao web translation failed (" + std::to_wstring(transResp.statusCode) + L").",
+            request.requestId);
+    }
+
+    std::array<unsigned char, 16> aesKey{};
+    std::array<unsigned char, 16> aesIv{};
+    std::vector<unsigned char> cipher;
+    std::string plainJson;
+    if (!ComputeMd5Raw(aesKeyStr, aesKey) || !ComputeMd5Raw(aesIvStr, aesIv) ||
+        !DecodeUrlSafeBase64(transResp.body, cipher) ||
+        !DecryptAes128CbcPkcs7(aesKey, aesIv, cipher, plainJson)) {
+        return Failure(ErrorCode::SchemaMismatch,
+            IsChineseUi()
+                ? L"有道网页翻译解密失败，上游协议可能已变更。"
+                : L"Failed to decrypt Youdao web translation response.",
+            request.requestId);
+    }
+
+    try {
+        const json parsed = json::parse(plainJson);
+        if (!parsed.is_object() || JsonIntField(parsed, "code", -1) != 0 ||
+            !parsed.contains("translateResult") || !parsed["translateResult"].is_array()) {
+            return Failure(ErrorCode::SchemaMismatch,
+                L"Youdao web translation payload schema is invalid.", request.requestId);
+        }
+        std::wstring combined;
+        for (const auto& para : parsed["translateResult"]) {
+            if (!para.is_array()) continue;
+            std::wstring paraText;
+            for (const auto& sent : para) {
+                if (sent.is_object() && sent.contains("tgt") && sent["tgt"].is_string()) {
+                    paraText += Utf8ToWide(sent["tgt"].get<std::string>());
+                }
+            }
+            if (!paraText.empty()) {
+                if (!combined.empty()) combined += L"\n";
+                combined += paraText;
+            }
+        }
+        if (combined.empty()) {
+            return Failure(ErrorCode::EmptyContent,
+                L"Youdao web translation returned empty text.", request.requestId);
+        }
+        TranslationResult res;
+        res.success = true;
+        res.requestId = request.requestId;
+        res.detectedSourceLanguage = L"und";
+        res.translations.push_back({request.segments.front().id, combined});
+        res.inputCharacters = request.segments.front().text.size();
+        res.outputCharacters = combined.size();
+        const std::string typeStr = JsonStringField(parsed, "type");
+        const size_t sep = typeStr.find('2');
+        if (sep != std::string::npos && sep > 0) {
+            res.detectedSourceLanguage = NormalizeDetected(typeStr.substr(0, sep));
+        }
+        return res;
+    } catch (const json::exception&) {
+        return Failure(ErrorCode::InvalidJson,
+            L"Youdao web decrypted response was not valid JSON.", request.requestId);
+    }
+}
+
+std::shared_ptr<AsyncHttpRequest> StartYoudaoWebSentenceTranslationAsync(
+    const std::shared_ptr<IAsyncHttpTransport>& transport,
+    const TranslationRequest& request,
+    const TranslationBudget& budget,
+    ITranslationEngine::Callback callback) {
+    if (!transport) {
+        InvokeTranslationCallbackSafely(callback, Failure(
+            ErrorCode::Configuration, L"Translation transport is unavailable.", request.requestId));
+        return {};
+    }
+    const std::vector<std::wstring> commonHeaders = {
+        L"Referer: https://fanyi.youdao.com/",
+        L"User-Agent: Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+        L"Cookie: OUTFOX_SEARCH_USER_ID=-1@10.110.96.154; OUTFOX_SEARCH_USER_ID_NCOO=123456789.123456",
+    };
+
+    HttpRequestOptions opts;
+    opts.timeoutMs = budget.attemptTimeoutMs;
+    opts.receiveTimeoutMs = budget.attemptTimeoutMs;
+    opts.deadlineMs = budget.requestDeadlineMs;
+    opts.maxResponseBytes = 2u * 1024u * 1024u;
+    opts.allowRedirects = false;
+
+    const std::string ms1 = CurrentEpochMsString();
+    const std::string sign1 = ComputeMd5Hex(
+        "client=fanyideskweb&mysticTime=" + ms1 + "&product=webfanyi&key=yU5nT5dK3eZ1pI4j");
+    if (sign1.empty()) {
+        InvokeTranslationCallbackSafely(callback, Failure(
+            ErrorCode::Server, L"MD5 signing is unavailable on this system.", request.requestId));
+        return {};
+    }
+    const std::wstring keyUrl =
+        L"https://dict.youdao.com/webtranslate/key?keyid=webfanyi-key-getter-2025"
+        L"&client=fanyideskweb&product=webfanyi&appVersion=1.0.0&vendor=web"
+        L"&pointParam=client,mysticTime,product&mysticTime=" + Utf8ToWide(ms1) +
+        L"&keyfrom=fanyi.web&mid=1&screen=1&model=1&network=wifi&abtest=0&yduuid=abcdefg&sign=" +
+        Utf8ToWide(sign1);
+
+    struct ChainSlot {
+        std::mutex mutex;
+        bool bound = false;
+        std::weak_ptr<AsyncHttpRequest> parent;
+        std::shared_ptr<AsyncHttpRequest> pendingChild;
+    };
+    auto slot = std::make_shared<ChainSlot>();
+
+    auto keyOp = transport->StartGet(
+        keyUrl, commonHeaders, opts,
+        [transport, request, commonHeaders, opts, slot,
+         callback = std::move(callback)](HttpResponse keyResp) mutable {
+            if (!keyResp.error.empty()) {
+                InvokeTranslationCallbackSafely(callback, Failure(
+                    TransportError(keyResp.error), keyResp.error, request.requestId));
+                return;
+            }
+            if (keyResp.statusCode != 200) {
+                InvokeTranslationCallbackSafely(callback, Failure(
+                    HttpError(keyResp.statusCode),
+                    IsChineseUi()
+                        ? L"有道网页翻译会话初始化失败，请稍后重试或切换其他服务。"
+                        : L"Youdao web translation session initialization failed. Try again or switch providers.",
+                    request.requestId));
+                return;
+            }
+
+            std::string secretKey;
+            std::string aesKeyStr;
+            std::string aesIvStr;
+            try {
+                const json parsed = json::parse(keyResp.body);
+                if (!parsed.is_object() || JsonIntField(parsed, "code", -1) != 0 ||
+                    !parsed.contains("data") || !parsed["data"].is_object()) {
+                    InvokeTranslationCallbackSafely(callback, Failure(
+                        ErrorCode::Server,
+                        IsChineseUi()
+                            ? L"有道网页翻译返回了无效密钥响应。"
+                            : L"Youdao web translation returned an invalid key response.",
+                        request.requestId));
+                    return;
+                }
+                const auto& data = parsed["data"];
+                secretKey = JsonStringField(data, "secretKey");
+                aesKeyStr = JsonStringField(data, "aesKey");
+                aesIvStr = JsonStringField(data, "aesIv");
+            } catch (const json::exception&) {
+                InvokeTranslationCallbackSafely(callback, Failure(
+                    ErrorCode::InvalidJson,
+                    L"Youdao web key response was not valid JSON.", request.requestId));
+                return;
+            }
+            if (secretKey.empty() || aesKeyStr.empty() || aesIvStr.empty()) {
+                InvokeTranslationCallbackSafely(callback, Failure(
+                    ErrorCode::Server, L"Youdao web session keys are incomplete.", request.requestId));
+                return;
+            }
+
+            const std::string ms2 = CurrentEpochMsString();
+            const std::string sign2 = ComputeMd5Hex(
+                "client=fanyideskweb&mysticTime=" + ms2 + "&product=webfanyi&key=" + secretKey);
+            if (sign2.empty()) {
+                InvokeTranslationCallbackSafely(callback, Failure(
+                    ErrorCode::Server, L"MD5 signing is unavailable on this system.", request.requestId));
+                return;
+            }
+            const std::string fromLang = YoudaoWebLanguageCode(request.sourceLanguage, true);
+            const std::string toLang = YoudaoWebLanguageCode(request.targetLanguage, false);
+            const std::string formBody =
+                "i=" + UrlEncode(request.segments.front().text) +
+                "&from=" + fromLang + "&to=" + toLang +
+                "&useTerm=false&dictResult=false&keyid=webfanyi&sign=" + sign2 +
+                "&client=fanyideskweb&product=webfanyi&appVersion=1.0.0&vendor=web"
+                "&pointParam=client,mysticTime,product&mysticTime=" + ms2 +
+                "&keyfrom=fanyi.web&mid=1&screen=1&model=1&network=wifi&abtest=0&yduuid=abcdefg";
+
+            std::vector<std::wstring> postHeaders = commonHeaders;
+            postHeaders.push_back(L"Content-Type: application/x-www-form-urlencoded");
+            auto postOp = transport->StartPost(
+                L"https://dict.youdao.com/webtranslate", formBody, postHeaders, opts,
+                [request, aesKeyStr = std::move(aesKeyStr), aesIvStr = std::move(aesIvStr),
+                 callback = std::move(callback)](HttpResponse transResp) mutable {
+                    InvokeTranslationCallbackSafely(
+                        callback,
+                        ParseYoudaoWebSentenceResponse(request, aesKeyStr, aesIvStr, transResp));
+                });
+
+            std::shared_ptr<AsyncHttpRequest> parent;
+            bool shouldCancel = false;
+            {
+                std::lock_guard<std::mutex> lock(slot->mutex);
+                if (slot->bound) {
+                    parent = slot->parent.lock();
+                    if (!parent) shouldCancel = true;
+                } else {
+                    slot->pendingChild = postOp;
+                }
+            }
+            if (parent) {
+                parent->AdoptFollowUp(std::move(postOp));
+            } else if (shouldCancel && postOp) {
+                postOp->Cancel();
+            }
+        });
+
+    std::shared_ptr<AsyncHttpRequest> pendingChild;
+    {
+        std::lock_guard<std::mutex> lock(slot->mutex);
+        slot->parent = keyOp;
+        slot->bound = true;
+        pendingChild = std::move(slot->pendingChild);
+    }
+    if (pendingChild) {
+        if (keyOp) keyOp->AdoptFollowUp(std::move(pendingChild));
+        else pendingChild->Cancel();
+    }
+    return keyOp;
+}
+
+std::string BuildYoudaoWebDictFormBody(const std::wstring& word) {
+    // Youdao Web V4 dictionary endpoint form parameters.
+    const std::string wordUtf8 = WideToUtf8(word);
+    const std::string keyFrom = "webdict";
+    const std::string salted = wordUtf8 + keyFrom;
+    const std::string tVal = std::to_string(salted.size() % 10);
+    std::string seed = "uL1GrRjYUMbJTt36SotGGD33pUtqh6kM";
+    std::reverse(seed.begin(), seed.end());
+    const std::string innerHash = ComputeMd5Hex(salted);
+    const std::string sign = innerHash.empty()
+        ? std::string{}
+        : ComputeMd5Hex("web" + wordUtf8 + tVal + seed + innerHash);
+    if (sign.empty()) return {};
+    return "q=" + UrlEncode(word) +
+        "&le=en&client=web&t=" + tVal +
+        "&sign=" + sign +
+        "&keyfrom=" + keyFrom;
+}
+
+TranslationResult ParseYoudaoWebDictResponse(
+    const TranslationRequest& request,
+    const HttpResponse& response) {
+    if (!response.error.empty()) {
+        return Failure(TransportError(response.error), response.error, request.requestId);
+    }
+    if (response.statusCode != 200) {
+        return Failure(HttpError(response.statusCode),
+            L"Youdao dictionary request failed (" + std::to_wstring(response.statusCode) + L").",
+            request.requestId);
+    }
+    if (!response.contentType.empty() && !IsJsonContentType(response.contentType)) {
+        return Failure(ErrorCode::SchemaMismatch,
+            L"Youdao dictionary response is not JSON.", request.requestId);
+    }
+    try {
+        const json parsed = json::parse(response.body);
+        if (!parsed.is_object() || !parsed.contains("ec") || !parsed["ec"].is_object() ||
+            !parsed["ec"].contains("word") || !parsed["ec"]["word"].is_object()) {
+            return Failure(ErrorCode::EmptyContent,
+                IsChineseUi() ? L"有道词典未找到该词条。" : L"Word not found in Youdao dictionary.",
+                request.requestId);
+        }
+        const auto& wordObj = parsed["ec"]["word"];
+        const std::wstring queryWord = request.segments.front().text;
+        std::wstring md = L"### " + queryWord + L"\n";
+        const std::wstring ukPhone = wordObj.contains("ukphone") && wordObj["ukphone"].is_string()
+            ? Utf8ToWide(wordObj["ukphone"].get<std::string>()) : L"";
+        const std::wstring usPhone = wordObj.contains("usphone") && wordObj["usphone"].is_string()
+            ? Utf8ToWide(wordObj["usphone"].get<std::string>()) : L"";
+        if (!ukPhone.empty() || !usPhone.empty()) {
+            if (!ukPhone.empty()) md += std::wstring(IsChineseUi() ? L"英 " : L"UK ") + L"`/" + ukPhone + L"/` ";
+            if (!usPhone.empty()) md += std::wstring(IsChineseUi() ? L"美 " : L"US ") + L"`/" + usPhone + L"/`";
+            md += L"\n\n";
+        } else {
+            md += L"\n";
+        }
+        size_t defCount = 0;
+        if (wordObj.contains("trs") && wordObj["trs"].is_array()) {
+            for (const auto& entry : wordObj["trs"]) {
+                if (!entry.is_object()) continue;
+                const std::wstring pos = entry.contains("pos") && entry["pos"].is_string()
+                    ? Utf8ToWide(entry["pos"].get<std::string>()) : L"";
+                const std::wstring tran = entry.contains("tran") && entry["tran"].is_string()
+                    ? Utf8ToWide(entry["tran"].get<std::string>()) : L"";
+                if (tran.empty()) continue;
+                if (!pos.empty()) md += L"- **" + pos + L"** " + tran + L"\n";
+                else md += L"- " + tran + L"\n";
+                ++defCount;
+            }
+        }
+        if (defCount == 0) {
+            return Failure(ErrorCode::EmptyContent,
+                IsChineseUi() ? L"有道词典未找到该词条释义。" : L"No definitions found in Youdao dictionary.",
+                request.requestId);
+        }
+        if (parsed.contains("blng_sents_part") && parsed["blng_sents_part"].is_object() &&
+            parsed["blng_sents_part"].contains("sentence-pair") &&
+            parsed["blng_sents_part"]["sentence-pair"].is_array()) {
+            size_t added = 0;
+            for (const auto& pair : parsed["blng_sents_part"]["sentence-pair"]) {
+                if (!pair.is_object() || added >= 3) break;
+                const std::wstring src = pair.contains("sentence") && pair["sentence"].is_string()
+                    ? Utf8ToWide(pair["sentence"].get<std::string>()) : L"";
+                const std::wstring dst = pair.contains("sentence-translation") && pair["sentence-translation"].is_string()
+                    ? Utf8ToWide(pair["sentence-translation"].get<std::string>()) : L"";
+                if (src.empty()) continue;
+                if (added == 0) md += L"\n";
+                md += L"> " + src + L"\n";
+                if (!dst.empty()) md += L"> " + dst + L"\n";
+                ++added;
+            }
+        }
+        while (!md.empty() && md.back() == L'\n') md.pop_back();
+        TranslationResult res;
+        res.success = true;
+        res.requestId = request.requestId;
+        res.detectedSourceLanguage = L"en";
+        res.translations.push_back({request.segments.front().id, md});
+        res.inputCharacters = queryWord.size();
+        res.outputCharacters = md.size();
+        return res;
+    } catch (const json::exception&) {
+        return Failure(ErrorCode::InvalidJson, L"Youdao dictionary returned invalid JSON.", request.requestId);
+    }
 }
 
 json BuildBody(
@@ -495,6 +976,137 @@ std::shared_ptr<AsyncHttpRequest> MachineTranslationEngine::TranslateInternal(
             ErrorCode::Configuration, profileError, normalized.requestId));
         return {};
     }
+    if (capabilities.machineProtocol == MachineTranslationProtocol::OfflineDictionary) {
+        const std::wstring query = normalized.segments.front().text;
+        auto sharedResult = std::make_shared<TranslationResult>();
+        return AsyncHttpRequest::StartTask(
+            [normalized, query, sharedResult](const std::atomic<bool>& cancelled) -> HttpResponse {
+                if (cancelled.load()) {
+                    return HttpResponse{0, {}, {}, {}, L"Request cancelled."};
+                }
+                if (!IsSingleEnglishWordCandidate(query)) {
+                    *sharedResult = Failure(
+                        ErrorCode::ContentContract,
+                        IsChineseUi()
+                            ? L"离线词典仅支持单个英文单词查询，句子请切换其他翻译服务。"
+                            : L"Offline dictionary supports single English words only. Switch providers for sentences.",
+                        normalized.requestId);
+                    return HttpResponse{200, {}, {}, {}, {}};
+                }
+                if (!OfflineDictionaryStore::Shared().HasDictionaryFile()) {
+                    *sharedResult = Failure(
+                        ErrorCode::Configuration,
+                        IsChineseUi()
+                            ? L"未检测到离线词典文件（ecdict.csv.gz），请放置于 dict 目录后重试。"
+                            : L"Offline dictionary file (ecdict.csv.gz) was not found in the dict directory.",
+                        normalized.requestId);
+                    return HttpResponse{200, {}, {}, {}, {}};
+                }
+                const auto entry = OfflineDictionaryStore::Shared().Lookup(query);
+                if (cancelled.load()) {
+                    return HttpResponse{0, {}, {}, {}, L"Request cancelled."};
+                }
+                if (!entry.has_value()) {
+                    *sharedResult = Failure(
+                        ErrorCode::EmptyContent,
+                        IsChineseUi() ? L"离线词典未收录该单词。" : L"Word not found in offline dictionary.",
+                        normalized.requestId);
+                    return HttpResponse{200, {}, {}, {}, {}};
+                }
+                const std::wstring md = entry->FormatAsMarkdown();
+                TranslationResult res;
+                res.success = true;
+                res.requestId = normalized.requestId;
+                res.detectedSourceLanguage = L"en";
+                res.translations.push_back({normalized.segments.front().id, md});
+                res.inputCharacters = query.size();
+                res.outputCharacters = md.size();
+                *sharedResult = std::move(res);
+                return HttpResponse{200, {}, {}, {}, {}};
+            },
+            [normalized, sharedResult, callback = std::move(callback)](HttpResponse response) mutable {
+                if (!response.error.empty()) {
+                    InvokeTranslationCallbackSafely(callback, Failure(
+                        TransportError(response.error), response.error, normalized.requestId));
+                    return;
+                }
+                InvokeTranslationCallbackSafely(callback, std::move(*sharedResult));
+            });
+    }
+
+    if (capabilities.machineProtocol == MachineTranslationProtocol::YoudaoWeb) {
+        const std::wstring query = TrimWideCopy(normalized.segments.front().text);
+        if (IsSingleEnglishWordCandidate(query) && normalized.targetLanguage == L"zh-Hans") {
+            const std::string formBody = BuildYoudaoWebDictFormBody(query);
+            if (formBody.empty()) {
+                InvokeTranslationCallbackSafely(callback, Failure(
+                    ErrorCode::Server, L"MD5 signing is unavailable on this system.", normalized.requestId));
+                return {};
+            }
+            TranslationRequest dictReq = normalized;
+            dictReq.segments.front().text = query;
+            std::vector<std::wstring> headers = {
+                L"Content-Type: application/x-www-form-urlencoded",
+                L"Referer: https://fanyi.youdao.com",
+                L"User-Agent: Mozilla/5.0",
+                L"Accept: application/json",
+            };
+            HttpRequestOptions options;
+            options.timeoutMs = budget.attemptTimeoutMs;
+            options.deadlineMs = budget.requestDeadlineMs;
+            options.maxResponseBytes = 2u * 1024u * 1024u;
+            options.allowRedirects = false;
+            struct DictFallbackSlot {
+                std::mutex mutex;
+                bool bound = false;
+                std::weak_ptr<AsyncHttpRequest> parent;
+                std::shared_ptr<AsyncHttpRequest> pendingChild;
+            };
+            auto slot = std::make_shared<DictFallbackSlot>();
+            auto transport = transport_;
+            auto dictOp = transport_->StartPost(
+                endpoint, formBody, headers, options,
+                [dictReq, budget, transport, slot, callback = std::move(callback)](HttpResponse response) mutable {
+                    TranslationResult parsed = ParseYoudaoWebDictResponse(dictReq, response);
+                    if (parsed.success || parsed.code != ErrorCode::EmptyContent) {
+                        InvokeTranslationCallbackSafely(callback, std::move(parsed));
+                        return;
+                    }
+                    // Unlisted single word (e.g. technical term): fall back to Youdao sentence API.
+                    auto fallbackOp = StartYoudaoWebSentenceTranslationAsync(
+                        transport, dictReq, budget, std::move(callback));
+                    if (!fallbackOp) return;
+                    std::shared_ptr<AsyncHttpRequest> parent;
+                    bool shouldCancel = false;
+                    {
+                        std::lock_guard<std::mutex> lock(slot->mutex);
+                        if (slot->bound) {
+                            parent = slot->parent.lock();
+                            if (!parent) shouldCancel = true;
+                        } else {
+                            slot->pendingChild = fallbackOp;
+                        }
+                    }
+                    if (parent) parent->AdoptFollowUp(std::move(fallbackOp));
+                    else if (shouldCancel) fallbackOp->Cancel();
+                });
+            std::shared_ptr<AsyncHttpRequest> pendingChild;
+            {
+                std::lock_guard<std::mutex> lock(slot->mutex);
+                slot->parent = dictOp;
+                slot->bound = true;
+                pendingChild = std::move(slot->pendingChild);
+            }
+            if (pendingChild) {
+                if (dictOp) dictOp->AdoptFollowUp(std::move(pendingChild));
+                else pendingChild->Cancel();
+            }
+            return dictOp;
+        }
+        return StartYoudaoWebSentenceTranslationAsync(
+            transport_, normalized, budget, std::move(callback));
+    }
+
     if (capabilities.machineProtocol == MachineTranslationProtocol::AzureV3) {
         const std::wstring target = LanguageFor(
             capabilities.machineProtocol, normalized.targetLanguage, false);
@@ -594,7 +1206,15 @@ std::shared_ptr<AsyncHttpRequest> MachineTranslationEngine::TestConnection(
     TranslationRequest request;
     request.sourceLanguage = L"en";
     request.targetLanguage = L"zh-Hans";
-    request.segments.push_back({L"test", L"Hello world."});
+    std::wstring probeText = L"Hello world.";
+    if (const auto* profile = FindActiveTranslationProvider(settings_)) {
+        const ProviderCapabilities caps = GetCapabilities(*profile);
+        if (caps.machineProtocol == MachineTranslationProtocol::OfflineDictionary ||
+            caps.machineProtocol == MachineTranslationProtocol::YoudaoWeb) {
+            probeText = L"hello";
+        }
+    }
+    request.segments.push_back({L"test", std::move(probeText)});
     return TranslateInternal(request, std::move(callback),
         kConnectionProbeBudget);
 }

@@ -47,8 +47,8 @@ ZenCrop is implemented as a native Windows C++23 application structured into 7 s
 
 4. **L3: Feature Domain Layer**
    - **`zencrop_shot` (`src/screenshot/`)**: Interactive screenshot overlay (`OverlayWindow`), 4-corner auto-yielding shortcut hint panel (`ScreenshotShortcutHints`), annotation documents & extracted `AnnotationEditController`, zoom magnifier, pin-to-screen workbench & floating annotation toolbar (`PinnedImageWindow`, `PinnedImageState`, `PinnedImageMenu`, `PinnedAnnotationToolbarWindow`), in-place OCR text selection (`InPlaceOcrOverlay`), long-shot stitching (`longshot/`), and screen recording (`ScreenshotSession.Recording.cpp`, `RecordingCanvas`).
-   - **`zencrop_translate` (`src/translation/`)**: Multi-engine translation coordinator, prompt composer, and result popups.
-   - `src/selection/`: Text acquisition transactions and selection helpers.
+   - **`zencrop_translate` (`src/translation/`)**: Multi-engine translation coordinator, streaming SSE/NDJSON parsers, offline MIT ECDICT dictionary, source preprocessor, coding naming formatter, SAPI speech player, local LLM gateway discovery, prompt composer, zero-focus minimal floating overlay, and result popups.
+   - `src/selection/`: Text acquisition transactions, selection helpers, and clipboard-safe in-place replacement.
    - Smoke Targets: `smoke_zencrop_shot`, `smoke_zencrop_translate`.
 
 5. **L4: Feature UI Layer (`zencrop_ui`)**

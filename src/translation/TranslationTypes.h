@@ -1,11 +1,12 @@
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
 namespace translation {
 
-enum class ErrorCode {
+enum class ErrorCode : int {
     None,
     Configuration,
     Authentication,
@@ -36,16 +37,27 @@ struct TranslationRequest {
     // to a concrete backend target after OCR and before a request is sent.
     std::wstring targetLanguage = L"auto";
     bool preserveParagraphs = true;
+    // Scheme A streaming hints: set by TranslationCoordinator for ordinary
+    // plain-text result windows; structured selection, embedded document
+    // segments, and TestConnection leave both false.
+    bool preferStreaming = false;
+    bool plainTextStreamAllowed = false;
     std::vector<TranslationSegment> segments;
 };
 
 struct TranslationResult {
     bool success = false;
+    // True for incremental streaming snapshots; false for terminal results.
+    bool streaming = false;
+    uint64_t streamSeq = 0;
     ErrorCode code = ErrorCode::None;
     std::wstring error;
     std::wstring requestId;
     std::wstring detectedSourceLanguage = L"und";
     std::vector<TranslationSegment> translations;
+    // Cumulative partial text carried on streaming snapshots and preserved on
+    // stream interruption / timeout / cancellation so the UI never wipes it.
+    std::wstring partialText;
     std::wstring model;
     size_t inputCharacters = 0;
     size_t outputCharacters = 0;

@@ -29,6 +29,16 @@ struct HttpRequestOptions {
     int deadlineMs = 0; // 0 = use the transport's normal deadline policy.
     size_t maxResponseBytes = (std::numeric_limits<size_t>::max)();
     bool allowRedirects = true;
+    // Streaming activity timeouts (ms). When either is > 0, AsyncHttpTransport
+    // runs an activity watchdog instead of a fixed total deadline: after
+    // response headers arrive it waits up to firstByteTimeoutMs for the first
+    // body byte, then resets to idleTimeoutMs on every received byte (including
+    // heartbeats or reasoning tokens) with no hard total-duration cap.
+    int firstByteTimeoutMs = 0;
+    int idleTimeoutMs = 0;
+    // Bound non-2xx error bodies read on streaming requests so malformed HTML
+    // gateways cannot consume unbounded memory.
+    size_t maxErrorBodyBytes = 16384;
 };
 
 HttpResponse HttpPost(const std::wstring& url,

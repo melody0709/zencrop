@@ -217,6 +217,7 @@ struct HotkeySettings {
     HotkeyConfig screenshotDelay;
     HotkeyConfig pinClipboard;
     HotkeyConfig toggleAllPinsClickThrough;
+    HotkeyConfig toggleMinimalTranslation;
 
     bool operator==(const HotkeySettings&) const = default;
 };
@@ -262,6 +263,8 @@ inline constexpr double kTranslationPreviewZoomMin = 0.25;
 inline constexpr double kTranslationPreviewZoomMax = 5.0;
 inline constexpr int kTranslationSourceFontSizeMin = 8;
 inline constexpr int kTranslationSourceFontSizeMax = 32;
+inline constexpr int kMinimalOverlayFontDipMin = 11;
+inline constexpr int kMinimalOverlayFontDipMax = 24;
 inline constexpr wchar_t kLegacyTranslationCredentialTarget[] =
     L"ZenCrop/Translation/deepseek";
 inline constexpr wchar_t kLegacyDeepSeekTranslationProviderId[] =
@@ -365,6 +368,16 @@ struct TranslationSettings {
     std::vector<TranslationPromptProfile> customPromptProfiles;
     bool showSourceText = true;
     bool preserveParagraphs = true;
+    bool streamingEnabled = true;
+    bool preprocessFlattenNewlines = false;
+    bool preprocessSplitIdentifiers = false;
+    bool preprocessStripCodeComments = false;
+    bool preprocessStripMarkdown = false;
+    bool showNamingChips = true;
+    bool minimalOverlayMode = false;
+    bool minimalOverlayAutoHideOnBlur = false;
+    int minimalOverlayFontDip = 14;
+    bool offlineDictionaryQuickLookup = true;
     bool resultOnTop = false;
     bool showWindowBorder = false;
     int sourceFontSize = 14;
@@ -659,6 +672,8 @@ void SaveOcrSettings(const OcrSettings& settings);
 void UpdateOcrResultPreviewZoomFactor(double zoomFactor);
 void UpdateOcrResultEditFontSize(int fontSize);
 void UpdateOcrResultOnTop(bool resultOnTop);
+void UpdateMinimalOverlayFontDip(int fontDip);
+bool UpdateMinimalOverlayMode(bool enabled, std::wstring* error = nullptr);
 // Range and default of the quick-OCR preview zoom, shared by the loader and
 // the window so both clamp identically.
 constexpr double kOcrResultPreviewZoomMin = 0.25;

@@ -804,6 +804,22 @@ zencrop_add_inventory_skip(test_pdf_page_renderer
 zencrop_add_inventory_skip(test_pdf_render_benchmark
     LABELS benchmark;pdf;manual_bat;inventory
     REASON "benchmark not gate")
+add_executable(test_translation_enhancements_contract
+    ${CMAKE_SOURCE_DIR}/tests/test_translation_enhancements_contract.cpp
+)
+target_include_directories(test_translation_enhancements_contract PRIVATE ${CMAKE_SOURCE_DIR}/src)
+target_compile_definitions(test_translation_enhancements_contract PRIVATE
+    UNICODE _UNICODE WINRT_LEAN_AND_MEAN
+    ZENCROP_TEST_REPO_ROOT=L"${CMAKE_SOURCE_DIR}"
+)
+if(MSVC)
+    target_compile_options(test_translation_enhancements_contract PRIVATE /utf-8 /EHsc)
+endif()
+target_link_libraries(test_translation_enhancements_contract PRIVATE zencrop_build_flags zencrop_translate ws2_32)
+zencrop_set_test_output(test_translation_enhancements_contract)
+add_test(NAME test_translation_enhancements_contract COMMAND test_translation_enhancements_contract)
+set_tests_properties(test_translation_enhancements_contract PROPERTIES LABELS "hermetic")
+
 # Product builds target ZenCrop only. This explicit aggregate lets the test
 # wrapper compile registered test binaries on demand without making them part
 # of the normal build.bat path.

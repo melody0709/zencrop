@@ -48,6 +48,11 @@ struct TranslationLaunchContext {
     TranslationSourceMode mode = TranslationSourceMode::OcrImage;
     RECT anchorRect = {};
     bool routeToScreenshotSession = false;
+    // Optional origin window metadata for one-click replacement back into
+    // the source application after selection translation completes.
+    HWND replacementTopLevel = nullptr;
+    HWND replacementFocus = nullptr;
+    DWORD replacementProcessId = 0;
 };
 
 enum class TranslationStartError {

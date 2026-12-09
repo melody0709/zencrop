@@ -1,4 +1,4 @@
-# ZenCrop v3.7.3
+# ZenCrop v3.7.4
 
 浏览器网页元素自动选框使用可选的 [Chrome/Edge 配套扩展](../extensions/browser-companion/README.md)（可在“设置 ➔ 常规 ➔ 打开扩展目录”一键直达）；未安装时默认选择浏览器整窗或手动框选，待机 0% 性能负担。
 
@@ -55,7 +55,7 @@ ZenCrop 从零开始重构，完全独立运行，不依赖 PowerToys，不仅�
 - **OCR 与文档解析**: 四种 OCR 引擎——Windows OCR（内置 WinRT）、**PP-OCRv6 Local**（ONNX Runtime CPU，小/中模型）、**PaddleOCR-VL 1.6 Local**（llama.cpp VLM，适用复杂版面、公式、表格、图表）、PaddleOCR Cloud（官方 API）。双 OCR 快捷键可分别绑定不同引擎。内置 PP-DocLayout 版面检测、表格/公式/图表/印章识别、页眉页脚/脚注控制、应用内模型下载管理器（HuggingFace/ModelScope，断点续传、SHA-256 校验）、本地 VLM 空闲自动释放、可选 Recursive XY-Cut 多栏物理排序以及结果置顶浮动窗口。
 - **OCR 工作台**: 从托盘菜单打开的全功能 OCR 工作台——持久化历史记录（搜索/过滤/复制/删除）、图片预览（缩放/平移/文字块高亮）、拖拽导入图片/文件夹、PDF 批量 OCR（可选页码范围）、批量队列监控（重试/恢复）、Markdown/TXT/JSON 输出产物、WebView2 Markdown 预览（KaTeX 公式、Mermaid 图表、Chart.js、HTML 表格）、源码/预览切换以及源图文字/布局块叠加可视化。
 - **快速 OCR 结果**：支持同时打开多个可编辑结果窗，也可在窗口内换引擎重识同一截图。点击「翻译」按需展开译文卡。纯文本先用原生编辑器打开，富文本可用 WebView2 预览，块级公式、代码和表格支持单独复制。
-- **划词翻译**: 在其他应用中选中文字后使用可自定义的 `Shift+A` 快捷键直接翻译。未读取到可用选区时，同一个非模态结果窗会打开所见即所得输入编辑器，可手动输入或粘贴；窗口移开后仍可继续用 `Shift+A` 翻译后续选区。优先通过无障碍接口读取文本，可选模拟复制兜底并恢复原剪贴板；兜底读取到富文本（HTML）时，代码块、表格与列表结构在源文与译文中完整保留。结果支持直接机器翻译与 LLM 提供商。
+- **划词翻译**: 在其他应用中选中文字后使用可自定义的 `Shift+A` 快捷键直接翻译，支持 OpenAI Chat/Responses、Gemini、Ollama 与免 Key Index-Translate 的**流式实时输出**。可选完整非模态结果窗（无可读选区时提供所见即所得输入编辑器，内置 **SAPI 语音朗读**、**原位替换原文** 与 `camelCase` / `snake_case` / `PascalCase` / `UPPER_SNAKE` / `kebab-case` **编程命名快捷复制芯片**）或无按钮、零焦点打断的**简约纯译文浮窗**（支持多段划词并存对比、单击复制、双击展开、拖拽固定、`Ctrl+滚轮`/`Ctrl++/-/0` 缩放字号）。内置基于 MIT 协议 **ECDICT** 的**离线英汉词典秒查**、**有道网页翻译**、可配置的**源文预处理**（合并 PDF/OCR 断行、拆分驼峰/下划线、剥离代码注释与 Markdown 符号）以及**本地 LLM 网关一键发现**。优先通过浏览器配套扩展 DOM 与无障碍接口读取文本，可选模拟复制兜底并恢复原剪贴板。
 - **单击接受建议**: 单击即可接受智能建议，拖拽仍可手动绘制矩形
 - **裁剪区域调整**: 绘制裁剪矩形后可拖拽边/角拉伸、拖拽内部移动、双击确认，避免误操作
   - **方向键控制**: 调整模式下支持键盘精确操控裁剪框
@@ -87,7 +87,7 @@ ZenCrop 从零开始重构，完全独立运行，不依赖 PowerToys，不仅�
 | `ESC` | 取消当前裁剪矩形 / 取消整个裁剪模式 / 关闭当前 Thumbnail 窗口 |
 | 右键托盘图标 | 打开菜单 (切换标题栏 / OCR 工作台 / 贴入剪贴板 / 恢复穿透贴图 / 关闭全部贴图 / 设置 / 退出) |
 
-> 所有全局热键均可在设置中自定义（右键托盘 → Settings），并在 Screenshot 页提供可选的聚焦窗口直截、当前全屏直截、延时截图、贴入剪贴板与切换全部贴图点击穿透热键。
+> 所有全局热键均可在设置中自定义（右键托盘 → Settings），并在 Screenshot / Translate 页提供可选的聚焦窗口直截、当前全屏直截、延时截图、贴入剪贴板、切换全部贴图点击穿透与切换简约翻译浮窗热键。
 > 在截图**调整模式**下：`Ctrl+Z` / `Ctrl+Y`（`Ctrl+Shift+Z`）撤销/重做，`Shift+D` 贴图，`R` 复现上次选区，`F1` 切换快捷键提示显隐，双击尺寸标签可精确修改 `X / Y / W / H`。
 
 ## 使用方式
@@ -142,8 +142,8 @@ MP4 默认使用 H.264，硬件编码通过开录检查后会自动启用。选�
 - **Screenshot 标签页**: 输出格式（PNG/JPEG/BMP）、JPEG 质量、包含光标、双击确认动作、延时截图（0/3/5s）、截图时暂时隐藏桌面贴图、贴图双击/中键动作、贴图保留可编辑矢量标注、同步标注工具颜色、显示十字/三等分辅助线、快速保存目录、文件名模板、标注默认值（当前工具、颜色、线宽、箭头样式、文字/字体/水印设置）、工具栏布局（始终显示 / 更多工具 / 始终隐藏）、后处理（圆角、阴影、边框）与可选直截/贴图热键
 - **Always On Top 标签页**: 边框显示开关、颜色（系统强调色或自定义）、透明度、粗细、圆角、内收、AOT 快捷键自定义
 - **OCR 标签页**: OCR 字体大小、结果置顶、OCR 模式（Windows OCR / PP-OCRv6 Local / PaddleOCR-VL 1.6 Local / PaddleOCR Cloud）、模型目录及"Manage Models..."下载按钮（HuggingFace/ModelScope、断点续传、SHA-256 校验）、PP-OCRv6 模型变体（small/medium）与线程数、PaddleOCR Cloud 设置（固定 PaddleOCR-VL-1.6、API 地址/Token/超时）、文档解析选项（版面阈值档位、图表/图片/印章识别、页眉页脚/脚注控制）、双 OCR 快捷键自定义
-- **Translate 标签页**: 启用划词翻译、配置 `Shift+A` 快捷键和模拟复制兜底、选择直接机器翻译或 LLM 提供商、管理 endpoint/model/凭据以及结果窗口行为
-  - 在 **设置 → 翻译 → 服务商** 选择 **Index-Translate (Bilibili)**，即可免 API Key 翻译划词和 OCR 结果。该实验性预设固定使用 `Index-Translate-35B-A3B`，待译文本发送至哔哩哔哩的公网服务。
+- **Translate 标签页**: 启用划词翻译、配置 `Shift+A` 快捷键、可选简约浮窗开关热键和模拟复制兜底、选择直接机器翻译（含 **Youdao Web**）或 LLM 提供商（支持一键扫描本机网关）、管理 endpoint/model/凭据，以及配置流式显示、简约纯译文浮窗、失焦自动隐藏、离线词典秒查、编程命名快捷复制与源文预处理开关
+  - 在 **设置 → 翻译 → 服务商** 选择 **Index-Translate (Bilibili)**，即可免 API Key 翻译划词和 OCR 结果。该实验性预设固定使用 `Index-Translate-35B-A3B` 并支持流式输出，待译文本发送至哔哩哔哩的公网服务。
 
 本地 OCR 引擎需要模型文件。通过设置 → OCR 中的 **Manage Models...** 按钮在应用内下载。手动下载说明参见 [docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md](../docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md)。
 
@@ -246,10 +246,21 @@ zencrop/
 │   │   │   ├── dashboard/                # 工作台：历史、批量、PDF、预览逻辑
 │   │   │   └── webview_assets/           # WebView2 静态资源（KaTeX、Mermaid、Chart.js）
 │   │   └── templates/                    # PP-OCRv6 识别字典（内置）
-│   ├── translation/          # 划词翻译与 LLM / MT 适配器
-│   │   ├── TranslationCoordinator.h/cpp  # 翻译流程协调器
-│   │   ├── TranslationEngineFactory.h/cpp # 服务商/引擎工厂
-│   │   └── TranslationSettingsPage.h/cpp # 翻译、服务商与提示词设置页
+│   ├── selection/            # 划词取词与原位替换模块
+│   │   ├── SelectionTextAcquirer.h/cpp       # 浏览器 DOM / UIA / 剪贴板取词
+│   │   ├── SelectionTranslationController.h/cpp # 划词翻译流程编排
+│   │   └── SelectionReplacementController.h/cpp # 剪贴板安全恢复的原位替换
+│   ├── translation/          # 划词翻译、流式传输与 LLM / MT 适配器
+│   │   ├── TranslationCoordinator.h/cpp      # 翻译流程协调器
+│   │   ├── TranslationEngineFactory.h/cpp    # 服务商/引擎工厂
+│   │   ├── TranslationSseParser.h/cpp        # SSE / NDJSON / Gemini 流式解析器
+│   │   ├── MinimalTranslationOverlayWindow.h/cpp # 零焦点打断简约纯译文浮窗
+│   │   ├── OfflineDictionaryStore.h/cpp      # 内置 MIT ECDICT 离线秒查词库
+│   │   ├── TranslationSourcePreprocessor.h/cpp # 断行合并、标识符拆分与符号清洗
+│   │   ├── TranslationNamingFormatter.h/cpp  # 编程命名风格快捷复制芯片
+│   │   ├── TranslationSpeechPlayer.h/cpp     # 本地 Windows SAPI 语音朗读
+│   │   ├── LocalGatewayDiscovery.h/cpp       # 本地 Ollama / LM Studio / vLLM 扫描
+│   │   └── TranslationSettingsPage.h/cpp     # 翻译、服务商与提示词设置页
 │   ├── net/                  # 网络模块
 │   │   ├── Network.h/cpp             # WinHTTP 封装
 │   │   ├── TcpHelper.h/cpp           # TCP 辅助（端口分配）
@@ -258,6 +269,8 @@ zencrop/
 │   │   └── MiniHttpServer.h/cpp      # HTTP 图片服务器（预览缓存）
 │   └── image/                # 位图编解码
 │       └── BitmapCodec.h/cpp         # PNG/JPEG/BMP 编码解码
+├── assets/
+│   └── dict/                 # 离线 MIT ECDICT 词典子集（`ecdict.csv.gz` 与 `LICENSE.txt`）
 ├── third_party/
 │   └── miniz/                # miniz 单文件 ZIP 库（模型解压）
 ├── build.bat             # MSVC 构建脚本

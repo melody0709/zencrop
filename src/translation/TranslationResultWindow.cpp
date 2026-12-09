@@ -1,5 +1,7 @@
 #include "TranslationResultWindow.h"
+#include "TranslationNamingFormatter.h"
 #include "TranslationProviderCatalog.h"
+#include "TranslationSpeechPlayer.h"
 
 #include "core/AppMessages.h"
 #include "core/ClipboardUtils.h"
@@ -8,6 +10,7 @@
 #include "core/Utils.h"
 #include "core/WideFormatUtils.h"
 #include "ocr/OcrMarkdownPreviewHost.h"
+#include "selection/SelectionReplacementController.h"
 #include "selection/SelectionTypes.h"
 #include "window/AlwaysOnTop.h"
 
@@ -94,6 +97,7 @@ constexpr int kDwmBorderColor = 34;
 constexpr DWORD kDwmRoundCornerPreference = 2;
 constexpr UINT kTranslationChildKeyboardMessage = WM_APP + 74;
 constexpr UINT kTranslationChildZoomMessage = WM_APP + 75;
+constexpr UINT kReplaceOutcomeMessage = WM_APP + 76;
 constexpr WPARAM kTranslationChildKeyShift = static_cast<WPARAM>(1) << 16;
 constexpr WPARAM kTranslationChildKeyControl = static_cast<WPARAM>(1) << 17;
 constexpr UINT_PTR kTranslationChildKeyboardSubclass = 1;
@@ -377,10 +381,25 @@ std::wstring ProviderButtonLabel(const std::wstring& displayName) {
     return (S::IsChinese() ? L"Provider\uff1a" : L"Provider: ") + displayName;
 }
 
+std::wstring ShortResolvedLanguageTag(const std::wstring& code) {
+    const bool zh = S::IsChinese();
+    if (code == L"en") return zh ? L"\u82f1\u8bed" : L"EN";
+    if (code == L"zh-Hans") return zh ? L"\u4e2d\u6587" : L"CN";
+    if (code == L"zh-Hant") return zh ? L"\u7e41\u4e2d" : L"TW";
+    if (code == L"ja") return zh ? L"\u65e5\u8bed" : L"JA";
+    if (code == L"ko") return zh ? L"\u97e9\u8bed" : L"KO";
+    return {};
+}
+
 std::wstring VisualLanguageLabel(bool sourceLanguage, const std::wstring& code,
-                                 const std::wstring& fullLabel, bool compactHeader) {
-    if (!compactHeader) return fullLabel;
+                                 const std::wstring& fullLabel, bool compactHeader,
+                                 const std::wstring& resolvedCode = {}) {
     if (code == L"auto") {
+        const std::wstring tag = ShortResolvedLanguageTag(resolvedCode);
+        if (!tag.empty()) {
+            return (S::IsChinese() ? L"\u81ea\u52a8 \u00b7 " : L"Auto \u00b7 ") + tag;
+        }
+        if (!compactHeader) return fullLabel;
         if (sourceLanguage) {
             return S::IsChinese() ? L"\u81ea\u52a8" : L"Auto";
         }
@@ -960,6 +979,7 @@ bool TranslationResultWindow::CreateTranslationPreviewHost() {
         translationPreviewFailed_ = true;
         translationPreviewMetricsValid_ = false;
         translationPreviewRenderReady_ = false;
+        translationPreviewStreamSeeded_ = false;
         UpdateTranslationPreviewVisibility();
         if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
     };
@@ -967,6 +987,7 @@ bool TranslationResultWindow::CreateTranslationPreviewHost() {
         translationPreviewFailed_ = true;
         translationPreviewMetricsValid_ = false;
         translationPreviewRenderReady_ = false;
+        translationPreviewStreamSeeded_ = false;
         UpdateTranslationPreviewVisibility();
         if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
     };
@@ -974,6 +995,7 @@ bool TranslationResultWindow::CreateTranslationPreviewHost() {
         translationPreviewFailed_ = true;
         translationPreviewMetricsValid_ = false;
         translationPreviewRenderReady_ = false;
+        translationPreviewStreamSeeded_ = false;
         UpdateTranslationPreviewVisibility();
         if (!translationMarkdownText_.empty()) ResizeToAutomaticWindowSize();
     };
@@ -1097,6 +1119,12 @@ void TranslationResultWindow::SetLayoutDpi(UINT dpi) {
 
 TranslationResultWindow::~TranslationResultWindow() {
     callback_ = {};
+    if (speakSourceButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakSourceButton_));
+    }
+    if (speakTranslationButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakTranslationButton_));
+    }
     const HWND windowHandle = window_;
     if (windowHandle && IsWindow(windowHandle)) {
         KillTimer(windowHandle, kResizeAnimationTimer);
@@ -1239,6 +1267,20 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
         S::IsChinese() ? L"\u590d\u5236" : L"Copy", buttonStyle, kCopySource);
     copyTranslationButton_ = create(0, L"BUTTON",
         S::IsChinese() ? L"\u590d\u5236" : L"Copy", buttonStyle, kCopyTranslation);
+    speakSourceButton_ = create(0, L"BUTTON",
+        S::IsChinese() ? L"\u6717\u8bfb" : L"Speak", buttonStyle, kSpeakSource);
+    speakTranslationButton_ = create(0, L"BUTTON",
+        S::IsChinese() ? L"\u6717\u8bfb" : L"Speak", buttonStyle, kSpeakTranslation);
+    if (compactFont_) {
+        if (speakSourceButton_) {
+            SendMessageW(speakSourceButton_, WM_SETFONT,
+                reinterpret_cast<WPARAM>(compactFont_.get()), TRUE);
+        }
+        if (speakTranslationButton_) {
+            SendMessageW(speakTranslationButton_, WM_SETFONT,
+                reinterpret_cast<WPARAM>(compactFont_.get()), TRUE);
+        }
+    }
     sourceEditorCancelButton_ = create(0, L"BUTTON",
         S::IsChinese() ? L"\u53d6\u6d88" : L"Cancel", buttonStyle, kSourceEditorCancel);
     sourceEditorSaveButton_ = create(0, L"BUTTON",
@@ -1255,6 +1297,27 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
         buttonStyle, kRetranslate);
     cancelButton_ = create(0, L"BUTTON",
         S::IsChinese() ? L"\u53d6\u6d88" : L"Cancel", buttonStyle, kCancel);
+    replaceOriginalButton_ = create(0, L"BUTTON",
+        S::IsChinese() ? L"替换原文" : L"Replace", buttonStyle, kReplaceOriginal);
+    if (replaceOriginalButton_) {
+        if (compactFont_) {
+            SendMessageW(replaceOriginalButton_, WM_SETFONT,
+                reinterpret_cast<WPARAM>(compactFont_.get()), TRUE);
+        }
+        ShowWindow(replaceOriginalButton_, SW_HIDE);
+    }
+    for (size_t i = 0; i < kAllNamingStyles.size(); ++i) {
+        namingChipButtons_[i] = create(
+            0, L"BUTTON", NamingChipTag(kAllNamingStyles[i]),
+            buttonStyle, kNamingChipBase + static_cast<int>(i));
+        if (namingChipButtons_[i]) {
+            if (compactFont_) {
+                SendMessageW(namingChipButtons_[i], WM_SETFONT,
+                    reinterpret_cast<WPARAM>(compactFont_.get()), TRUE);
+            }
+            ShowWindow(namingChipButtons_[i], SW_HIDE);
+        }
+    }
     const bool ocrReview = sourceMode_ == TranslationSourceMode::OcrReview;
     if (ocrReview) {
         // The single card's primary action and its footer status line.
@@ -1281,12 +1344,19 @@ void TranslationResultWindow::CreateControls(const TranslationRequest& request) 
 
     for (HWND control : {sourceEdit_, translationEdit_, engineLabel_, showSourceToggle_, sourceCombo_,
                           targetCombo_, providerCombo_, modelCombo_, copySourceButton_, copyTranslationButton_,
+                          speakSourceButton_, speakTranslationButton_,
                           sourceEditorCancelButton_, sourceEditorSaveButton_, recognizeButton_,
-                          retranslateButton_, cancelButton_, pinButton_,
+                          retranslateButton_, cancelButton_, replaceOriginalButton_, pinButton_,
                           sourceModeButton_, minimizeButton_, closeButton_,
                           translateButton_}) {
         if (control) {
             SetWindowSubclass(control, TranslationChildKeyboardProc,
+                kTranslationChildKeyboardSubclass, 0);
+        }
+    }
+    for (HWND chip : namingChipButtons_) {
+        if (chip) {
+            SetWindowSubclass(chip, TranslationChildKeyboardProc,
                 kTranslationChildKeyboardSubclass, 0);
         }
     }
@@ -1770,6 +1840,26 @@ void TranslationResultWindow::PrepareForReuse(const RECT& sourceRect) {
     ResumeRetainedWindow();
     StopAutomaticResizeAnimation(false);
     CancelPendingStructuredSelection(L"superseded");
+    if (speakSourceButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakSourceButton_));
+    }
+    if (speakTranslationButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakTranslationButton_));
+    }
+    translationPreviewStreamSeeded_ = false;
+    detectedSourceLanguage_.clear();
+    resolvedTargetLanguage_.clear();
+    replacementTopLevel_ = nullptr;
+    replacementFocus_ = nullptr;
+    replacementProcessId_ = 0;
+    replacementOriginalSource_.clear();
+    namingChipsAvailable_ = false;
+    namingChipValues_.fill({});
+    namingChipToolTips_.fill({});
+    if (replaceOriginalButton_) ShowWindow(replaceOriginalButton_, SW_HIDE);
+    for (HWND chip : namingChipButtons_) {
+        if (chip) ShowWindow(chip, SW_HIDE);
+    }
     sourceRect_ = sourceRect;
     // A new source anchor re-opens the placement decision; the next Show() either
     // keeps the caller's retained position or resolves it again from the source.
@@ -2193,15 +2283,16 @@ void TranslationResultWindow::SetStage(const std::wstring& stage) {
     SetWindowTextW(stageLabel_, stage.c_str());
     const bool showStage = !IsIdleStageText(stage);
     SetControlVisible(stageLabel_, showStage);
-    if (showStage) {
+    if (IsOcrReviewSingleCard() && window_ && IsWindow(window_)) {
+        // The single card shares one footer slot between stageLabel_ and
+        // sourceStatusLabel_ (and may drop sourceCountLabel_ when narrow),
+        // so both show and hide transitions must re-run layout.
+        LayoutControls();
+    } else if (showStage) {
         SetControlVisible(translationElapsedLabel_, false);
     } else if (showTranslationElapsed_ && window_ && IsWindow(window_)) {
         // Let the existing layout pass place the elapsed label before showing
         // it. In the bordered variant it may not have received geometry yet.
-        LayoutControls();
-    } else if (IsOcrReviewSingleCard()) {
-        // The single card shares one footer slot between the stage and the
-        // copy status, so the swap has to re-run the layout.
         LayoutControls();
     }
 }
@@ -2323,34 +2414,198 @@ void TranslationResultWindow::SetSourceText(const std::wstring& text) {
 
 void TranslationResultWindow::SetTranslationText(const std::wstring& text) {
     const std::wstring displayText = NormalizeCardTextForWrap(text);
-    if (displayText == translationMarkdownText_ && !translationPreviewFailed_) {
+    // When streaming transitions to completed (!busy_), force one final full
+    // RenderMarkdown pass even if the final text matches the last transient chunk
+    // so KaTeX, tables, and code-copy badges render cleanly.
+    const bool needsFinalUpgrade = !busy_ && translationPreviewStreamSeeded_;
+    if (displayText == translationMarkdownText_ && !translationPreviewFailed_ && !needsFinalUpgrade) {
         ResizeToAutomaticWindowSize();
         return;
     }
     const bool waitForPreview = translationPreview_ &&
         (translationPreview_->IsReady() || translationPreview_->IsCreating());
+    const bool reuseLiveTransient = busy_ && waitForPreview &&
+        translationPreviewStreamSeeded_ && !displayText.empty();
     translationMarkdownText_ = displayText;
     // A previous render can fail while the WebView remains alive. A new
     // translation is a fresh render attempt; keep the native edit as a
     // fallback only if this attempt reports another error.
     translationPreviewFailed_ = !waitForPreview;
-    translationPreviewMetricsValid_ = false;
-    translationPreviewRenderReady_ = false;
-    translationPreviewContentHeight_ = 0;
+    const bool keepVisibleDuringUpgrade =
+        needsFinalUpgrade && waitForPreview && translationPreviewRenderReady_ && !displayText.empty();
+    if (!reuseLiveTransient) {
+        translationPreviewMetricsValid_ = false;
+        if (!keepVisibleDuringUpgrade) {
+            translationPreviewRenderReady_ = false;
+            translationPreviewContentHeight_ = 0;
+        }
+        translationPreviewStreamSeeded_ = false;
+    }
     SetControlText(translationEdit_, displayText);
     if (waitForPreview) {
-        if (busy_ && translationPreview_->IsReady()) {
+        if (reuseLiveTransient) {
             translationPreview_->RenderTransientMarkdown(-1, displayText, true);
         } else {
             translationPreview_->RenderMarkdown(-1, displayText, true);
+            if (busy_ && !displayText.empty()) {
+                translationPreviewStreamSeeded_ = true;
+            }
+            if (!keepVisibleDuringUpgrade) {
+                UpdateTranslationPreviewVisibility();
+            }
         }
-        UpdateTranslationPreviewVisibility();
     }
     SetControlText(translationCountLabel_, CharacterCountText(displayText));
     if (displayText.empty()) {
         UpdateTranslationPreviewVisibility();
     } else if (!waitForPreview) {
         ResizeToAutomaticWindowSize();
+    }
+    UpdateActionAvailability();
+    RefreshNamingChips();
+}
+
+void TranslationResultWindow::FinalizeStreamingPreview() {
+    if (!busy_ && translationPreviewStreamSeeded_) {
+        if (!translationMarkdownText_.empty()) {
+            const std::wstring current = translationMarkdownText_;
+            SetTranslationText(current);
+        } else {
+            translationPreviewStreamSeeded_ = false;
+        }
+    }
+}
+
+void TranslationResultWindow::SetDetectedSourceLanguage(const std::wstring& sourceLanguage) {
+    if (detectedSourceLanguage_ == sourceLanguage) return;
+    detectedSourceLanguage_ = sourceLanguage;
+    if (window_ && IsWindow(window_)) {
+        LayoutControls(true);
+        if (sourceCombo_) InvalidateRect(sourceCombo_, nullptr, TRUE);
+    }
+}
+
+void TranslationResultWindow::SetResolvedTargetLanguage(const std::wstring& targetLanguage) {
+    if (resolvedTargetLanguage_ == targetLanguage) return;
+    resolvedTargetLanguage_ = targetLanguage;
+    RefreshNamingChips();
+    if (window_ && IsWindow(window_)) {
+        LayoutControls(true);
+        if (targetCombo_) InvalidateRect(targetCombo_, nullptr, TRUE);
+    }
+}
+
+void TranslationResultWindow::SetShowNamingChips(bool show) {
+    if (showNamingChips_ == show) return;
+    showNamingChips_ = show;
+    RefreshNamingChips();
+}
+
+void TranslationResultWindow::SetReplacementTarget(
+    HWND topLevel, HWND focus, DWORD processId, const std::wstring& originalSource) {
+    replacementTopLevel_ = topLevel;
+    replacementFocus_ = focus;
+    replacementProcessId_ = processId;
+    // Normalize line endings identically to SetSourceText() so multi-line
+    // structured/plain selections match SourceText() without LF vs CRLF drift.
+    replacementOriginalSource_ = NormalizeCardTextForWrap(originalSource);
+    if (window_ && IsWindow(window_)) {
+        LayoutControls(true);
+    }
+}
+
+void TranslationResultWindow::UpdateReplacementOriginalSource(const std::wstring& originalSource) {
+    if (!replacementTopLevel_) return;
+    replacementOriginalSource_ = NormalizeCardTextForWrap(originalSource);
+    if (window_ && IsWindow(window_)) {
+        LayoutControls(true);
+    }
+}
+
+bool TranslationResultWindow::CanReplaceOriginalNow() const {
+    if (busy_ || IsOcrReviewSingleCard() || sourceMode_ != TranslationSourceMode::SelectedText ||
+        translationMarkdownText_.empty() || replacementTopLevel_ == window_) {
+        return false;
+    }
+    selection::SelectionReplacementTarget target;
+    target.topLevelWindow = replacementTopLevel_;
+    target.focusWindow = replacementFocus_;
+    target.processId = replacementProcessId_;
+    target.originalSourceText = replacementOriginalSource_;
+    return selection::CanApplySelectionReplacement(target, SourceText(), alwaysOnTop_);
+}
+
+void TranslationResultWindow::TriggerReplaceOriginal() {
+    if (!CanReplaceOriginalNow()) {
+        replacementTopLevel_ = nullptr;
+        replacementFocus_ = nullptr;
+        replacementProcessId_ = 0;
+        replacementOriginalSource_.clear();
+        LayoutControls(true);
+        return;
+    }
+    selection::SelectionReplacementTarget target;
+    target.topLevelWindow = replacementTopLevel_;
+    target.focusWindow = replacementFocus_;
+    target.processId = replacementProcessId_;
+    target.originalSourceText = replacementOriginalSource_;
+    const std::wstring textToPaste = translationMarkdownText_;
+    replacementTopLevel_ = nullptr;
+    replacementFocus_ = nullptr;
+    replacementProcessId_ = 0;
+    replacementOriginalSource_.clear();
+    // Grant foreground rights to the original window BEFORE hiding ours so
+    // Windows' foreground lock does not reject SetForegroundWindow on the worker.
+    if (IsWindow(target.topLevelWindow)) {
+        SetForegroundWindow(target.topLevelWindow);
+    }
+    if (window_ && IsWindow(window_)) {
+        ShowWindow(window_, SW_HIDE);
+    }
+    const HWND selfHwnd = window_;
+    const uint64_t gen = workflowGeneration_.load(std::memory_order_acquire);
+    selection::ApplySelectionReplacementAsync(
+        std::move(target),
+        textToPaste,
+        [selfHwnd, gen](selection::ReplacementOutcome outcome) {
+            std::lock_guard lock(g_asyncErrorDeliveryMutex);
+            if (!selfHwnd || !IsWindow(selfHwnd)) return;
+            if (!GetWindowLongPtrW(selfHwnd, GWLP_USERDATA)) return;
+            PostMessageW(
+                selfHwnd, kReplaceOutcomeMessage,
+                static_cast<WPARAM>(outcome),
+                static_cast<LPARAM>(gen));
+        });
+}
+
+void TranslationResultWindow::RefreshNamingChips() {
+    std::vector<std::wstring> words;
+    const bool eligible = !busy_ && showNamingChips_ && !IsOcrReviewSingleCard() &&
+        CanOfferNamingChips(translationMarkdownText_, resolvedTargetLanguage_, &words);
+    namingChipsAvailable_ = eligible;
+    if (eligible) {
+        for (size_t i = 0; i < kAllNamingStyles.size(); ++i) {
+            namingChipValues_[i] = FormatNamingStyle(words, kAllNamingStyles[i]);
+            namingChipToolTips_[i] = std::wstring(NamingStyleLabel(kAllNamingStyles[i], S::IsChinese())) +
+                L": " + namingChipValues_[i];
+            if (pinToolTip_ && namingChipButtons_[i]) {
+                TOOLINFOW info = { sizeof(info) };
+                info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+                info.hwnd = window_;
+                info.uId = reinterpret_cast<UINT_PTR>(namingChipButtons_[i]);
+                info.lpszText = namingChipToolTips_[i].data();
+                SendMessageW(pinToolTip_, TTM_DELTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+                SendMessageW(pinToolTip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
+            }
+        }
+    } else {
+        for (size_t i = 0; i < namingChipButtons_.size(); ++i) {
+            namingChipValues_[i].clear();
+            if (namingChipButtons_[i]) SetControlVisible(namingChipButtons_[i], false);
+        }
+    }
+    if (window_ && IsWindow(window_)) {
+        LayoutControls(true);
     }
 }
 
@@ -2380,15 +2635,6 @@ void TranslationResultWindow::SetBusy(bool busy) {
     }
     if (busy_ == busy) return;
     busy_ = busy;
-    if (!busy) {
-        if (translationPreview_ && translationPreview_->IsReady() &&
-            !translationPreviewFailed_ && !translationMarkdownText_.empty()) {
-            translationPreviewMetricsValid_ = false;
-            translationPreviewRenderReady_ = false;
-            translationPreviewContentHeight_ = 0;
-            translationPreview_->RenderMarkdown(-1, translationMarkdownText_, true);
-        }
-    }
     EnableWindow(engineLabel_, !busy);
     EnableWindow(recognizeButton_, !busy);
     EnableWindow(sourceCombo_, !busy);
@@ -2398,6 +2644,7 @@ void TranslationResultWindow::SetBusy(bool busy) {
     UpdateSourcePreviewVisibility();
     UpdateTranslationPreviewVisibility();
     UpdateActionAvailability();
+    RefreshNamingChips();
     SetControlVisible(retranslateButton_, !busy_ && !retryOcrMode_);
     SetControlVisible(cancelButton_, busy_);
     // The single quick OCR card swaps its primary action for Cancel while busy;
@@ -2611,6 +2858,7 @@ void TranslationResultWindow::SetShowSourceText(bool show) {
         sourcePreviewContentHeight_ = 0;
     }
     SetControlVisible(copySourceButton_, show);
+    SetControlVisible(speakSourceButton_, show);
     SetControlVisible(sourceCountLabel_, show);
     UpdateSourceEditorFooterActions();
     ResizeToAutomaticWindowSize();
@@ -2734,6 +2982,15 @@ void TranslationResultWindow::UpdateActionAvailability() {
     if (cancelButton_) {
         EnableWindow(cancelButton_, busy_);
     }
+    if (copyTranslationButton_) {
+        EnableWindow(copyTranslationButton_, !busy_ && !translationMarkdownText_.empty());
+    }
+    if (speakSourceButton_) {
+        EnableWindow(speakSourceButton_, hasSource);
+    }
+    if (speakTranslationButton_) {
+        EnableWindow(speakTranslationButton_, !busy_ && !translationMarkdownText_.empty());
+    }
 }
 
 void TranslationResultWindow::UpdatePinAccessibleState() {
@@ -2751,6 +3008,12 @@ void TranslationResultWindow::UpdatePinAccessibleState() {
 }
 
 void TranslationResultWindow::NotifyClose() {
+    if (speakSourceButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakSourceButton_));
+    }
+    if (speakTranslationButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakTranslationButton_));
+    }
     if (closeNotified_) return;
     closeNotified_ = true;
     InvokeCommandSafely(Command::Close);
@@ -2772,10 +3035,13 @@ void TranslationResultWindow::InvokeCommandSafely(Command command) noexcept {
 }
 
 void TranslationResultWindow::FocusRelative(HWND current, bool previous) {
-    const std::array<HWND, 18> controls = {
+    const std::array<HWND, 26> controls = {
         showSourceToggle_, providerCombo_, modelCombo_, sourceCombo_, targetCombo_, sourceEdit_,
-        copySourceButton_, sourceEditorCancelButton_, sourceEditorSaveButton_,
-        translationEdit_, copyTranslationButton_, retranslateButton_, cancelButton_,
+        copySourceButton_, speakSourceButton_, sourceEditorCancelButton_, sourceEditorSaveButton_,
+        translationEdit_, copyTranslationButton_, speakTranslationButton_,
+        namingChipButtons_[0], namingChipButtons_[1], namingChipButtons_[2],
+        namingChipButtons_[3], namingChipButtons_[4],
+        replaceOriginalButton_, retranslateButton_, cancelButton_,
         sourceModeButton_, pinButton_, minimizeButton_, closeButton_,
         translateButton_,
     };
@@ -2860,9 +3126,17 @@ void TranslationResultWindow::RefreshFontForLayoutDpi() {
     // here).
     for (HWND control : {stageLabel_, engineLabel_, targetLabel_,
                          showSourceToggle_, sourceCombo_, targetCombo_,
-                         providerCombo_, modelCombo_, sourceModeButton_}) {
+                         providerCombo_, modelCombo_, sourceModeButton_,
+                         speakSourceButton_, speakTranslationButton_,
+                         replaceOriginalButton_, translateButton_}) {
         if (control) {
             SendMessageW(control, WM_SETFONT,
+                reinterpret_cast<WPARAM>(compactFont_.get()), TRUE);
+        }
+    }
+    for (HWND chip : namingChipButtons_) {
+        if (chip) {
+            SendMessageW(chip, WM_SETFONT,
                 reinterpret_cast<WPARAM>(compactFont_.get()), TRUE);
         }
     }
@@ -3076,9 +3350,9 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
                 return languages[static_cast<size_t>(index)].label;
             };
         sourceLanguageTextWidth = measureLabel(
-            VisualLanguageLabel(true, (sourceLanguageIndex_ >= 0 && sourceLanguageIndex_ < static_cast<int>(sourceLanguages_.size())) ? sourceLanguages_[static_cast<size_t>(sourceLanguageIndex_)].value : L"", selectedLanguageLabel(sourceLanguages_, sourceLanguageIndex_), compactHeader));
+            VisualLanguageLabel(true, (sourceLanguageIndex_ >= 0 && sourceLanguageIndex_ < static_cast<int>(sourceLanguages_.size())) ? sourceLanguages_[static_cast<size_t>(sourceLanguageIndex_)].value : L"", selectedLanguageLabel(sourceLanguages_, sourceLanguageIndex_), compactHeader, detectedSourceLanguage_));
         targetLanguageTextWidth = measureLabel(
-            VisualLanguageLabel(false, (targetLanguageIndex_ >= 0 && targetLanguageIndex_ < static_cast<int>(targetLanguages_.size())) ? targetLanguages_[static_cast<size_t>(targetLanguageIndex_)].value : L"", selectedLanguageLabel(targetLanguages_, targetLanguageIndex_), compactHeader));
+            VisualLanguageLabel(false, (targetLanguageIndex_ >= 0 && targetLanguageIndex_ < static_cast<int>(targetLanguages_.size())) ? targetLanguages_[static_cast<size_t>(targetLanguageIndex_)].value : L"", selectedLanguageLabel(targetLanguages_, targetLanguageIndex_), compactHeader, resolvedTargetLanguage_));
         if (providerIndex_ >= 0 &&
             providerIndex_ < static_cast<int>(providerOptions_.size())) {
             // Must match the painted label: the compact header drops the
@@ -3435,8 +3709,14 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
                 editTop + editHeight,
             };
         }
+        const int speakWidth = ScaleForDpi(S::IsChinese() ? 48 : 52, dpi);
         move(copy, card.left + cardPadding, footerButtonTop, copyWidth, actionHeight);
         int countX = card.left + cardPadding + copyWidth + rowGap;
+        HWND speakBtn = (edit == sourceEdit_) ? speakSourceButton_ : speakTranslationButton_;
+        if (speakBtn) {
+            move(speakBtn, countX, footerButtonTop, speakWidth, actionHeight);
+            countX += speakWidth + rowGap;
+        }
         if (edit == sourceEdit_ && compactHeader && showSourceMode) {
             move(sourceModeButton_, countX, footerButtonTop,
                 sourceModeWidth, actionHeight);
@@ -3462,7 +3742,9 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
                     sourceEditorActionWidth, actionHeight);
                 const int statusAfterCount = countX + countWidth + rowGap;
                 const int statusAfterMode = card.left + cardPadding + copyWidth +
-                    rowGap + (compactHeader && showSourceMode ? sourceModeWidth + rowGap : 0);
+                    rowGap +
+                    (speakSourceButton_ ? speakWidth + rowGap : 0) +
+                    (compactHeader && showSourceMode ? sourceModeWidth + rowGap : 0);
                 const int statusAvailable = sourceSaveX - rowGap - statusAfterCount;
                 const bool showStage = StageLabelNeedsPresentation(stageLabel_);
                 const bool dropCount = showStage && statusAvailable < ScaleForDpi(40, dpi);
@@ -3495,10 +3777,38 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
                 SetControlVisible(retranslateButton_, !busy_ && !retryOcrMode_);
                 SetControlVisible(cancelButton_, busy_);
             }
-            const int elapsedX = card.left + cardPadding + copyWidth + rowGap +
-                countWidth + rowGap;
-            const int elapsedAvailable = footerActionX - rowGap - elapsedX;
+            const int elapsedX = countX + countWidth + rowGap;
             const int minElapsedWidth = ScaleForDpi(40, dpi);
+            const int chipGap = ScaleForDpi(4, dpi);
+            const int chipWidth = ScaleForDpi(34, dpi);
+            const int totalChipsWidth = static_cast<int>(namingChipButtons_.size()) * chipWidth +
+                static_cast<int>(namingChipButtons_.size() - 1) * chipGap;
+            int rightEdgeForStatus = footerActionX;
+            const int replaceWidth = ScaleForDpi(S::IsChinese() ? 68 : 62, dpi);
+            const bool showReplace = CanReplaceOriginalNow() &&
+                (rightEdgeForStatus - rowGap - replaceWidth - rowGap - elapsedX >= minElapsedWidth);
+            if (showReplace) {
+                const int replaceX = rightEdgeForStatus - rowGap - replaceWidth;
+                rightEdgeForStatus = replaceX;
+                move(replaceOriginalButton_, replaceX, footerButtonTop, replaceWidth, actionHeight);
+                if (redraw) SetControlVisible(replaceOriginalButton_, true);
+            } else if (redraw) {
+                SetControlVisible(replaceOriginalButton_, false);
+            }
+            const bool showChips = namingChipsAvailable_ && !busy_ &&
+                (rightEdgeForStatus - rowGap - totalChipsWidth - rowGap - elapsedX >= minElapsedWidth);
+            if (showChips) {
+                int chipX = rightEdgeForStatus - rowGap - totalChipsWidth;
+                rightEdgeForStatus = chipX;
+                for (size_t i = 0; i < namingChipButtons_.size(); ++i) {
+                    move(namingChipButtons_[i], chipX, footerButtonTop, chipWidth, actionHeight);
+                    if (redraw) SetControlVisible(namingChipButtons_[i], true);
+                    chipX += chipWidth + chipGap;
+                }
+            } else if (redraw) {
+                for (HWND chip : namingChipButtons_) SetControlVisible(chip, false);
+            }
+            const int elapsedAvailable = rightEdgeForStatus - rowGap - elapsedX;
             if (compactHeader) {
                 const bool showStage = StageLabelNeedsPresentation(stageLabel_);
                 const bool hasStatusRoom = elapsedAvailable >= minElapsedWidth;
@@ -3529,15 +3839,20 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
         layoutCard(sourceCardRect_, sourceEdit_, sourceCountLabel_, copySourceButton_);
         if (redraw) {
             SetControlVisible(copyTranslationButton_, false);
+            SetControlVisible(speakTranslationButton_, false);
             SetControlVisible(translationCountLabel_, false);
             SetControlVisible(retranslateButton_, false);
+            SetControlVisible(replaceOriginalButton_, false);
+            for (HWND chip : namingChipButtons_) SetControlVisible(chip, false);
         }
         SetControlVisible(translationEdit_, false);
     } else {
         if (redraw) {
             SetControlVisible(sourceStatusLabel_, false);
             SetControlVisible(sourceCountLabel_, showSourceText_);
+            SetControlVisible(speakSourceButton_, showSourceText_);
             SetControlVisible(copyTranslationButton_, true);
+            SetControlVisible(speakTranslationButton_, true);
             SetControlVisible(translationCountLabel_, true);
         }
         if (showSourceText_) {
@@ -3725,20 +4040,22 @@ void TranslationResultWindow::DrawOwnerDrawControl(const DRAWITEMSTRUCT& draw) {
                     static_cast<size_t>(modelIndex_));
                 visualLabel = compactLabelBuffer.c_str();
             }
-        } else if (compactHeader && id == kSourceCombo) {
+        } else if (id == kSourceCombo) {
             if (sourceLanguageIndex_ >= 0 &&
                 sourceLanguageIndex_ < static_cast<int>(sourceLanguages_.size())) {
                 compactLabelBuffer = VisualLanguageLabel(
                     true, sourceLanguages_[static_cast<size_t>(sourceLanguageIndex_)].value,
-                    sourceLanguages_[static_cast<size_t>(sourceLanguageIndex_)].label, true);
+                    sourceLanguages_[static_cast<size_t>(sourceLanguageIndex_)].label,
+                    compactHeader, detectedSourceLanguage_);
                 visualLabel = compactLabelBuffer.c_str();
             }
-        } else if (compactHeader && id == kTargetCombo) {
+        } else if (id == kTargetCombo) {
             if (targetLanguageIndex_ >= 0 &&
                 targetLanguageIndex_ < static_cast<int>(targetLanguages_.size())) {
                 compactLabelBuffer = VisualLanguageLabel(
                     false, targetLanguages_[static_cast<size_t>(targetLanguageIndex_)].value,
-                    targetLanguages_[static_cast<size_t>(targetLanguageIndex_)].label, true);
+                    targetLanguages_[static_cast<size_t>(targetLanguageIndex_)].label,
+                    compactHeader, resolvedTargetLanguage_);
                 visualLabel = compactLabelBuffer.c_str();
             }
         }
@@ -3931,16 +4248,20 @@ void TranslationResultWindow::RefreshLocalizedTexts() {
     setText(showSourceToggle_, zh ? L"\u539f\u6587" : L"Source");
     setText(copySourceButton_, zh ? L"\u590d\u5236" : L"Copy");
     setText(copyTranslationButton_, zh ? L"\u590d\u5236" : L"Copy");
+    setText(speakSourceButton_, zh ? L"\u6717\u8bfb" : L"Speak");
+    setText(speakTranslationButton_, zh ? L"\u6717\u8bfb" : L"Speak");
     setText(sourceEditorCancelButton_, zh ? L"\u53d6\u6d88" : L"Cancel");
     setText(sourceEditorSaveButton_, zh ? L"\u4fdd\u5b58" : L"Save");
     setText(recognizeButton_, zh ? L"\u91cd\u65b0\u8bc6\u522b" : L"Recognize again");
     setText(retranslateButton_, zh ? L"\u91cd\u65b0\u7ffb\u8bd1" : L"Translate again");
     setText(cancelButton_, zh ? L"\u53d6\u6d88" : L"Cancel");
+    setText(replaceOriginalButton_, zh ? L"替换原文" : L"Replace");
     // Quick OCR single card: the primary action and the footer status follow
     // the language too (the status text itself is language-dependent).
     setText(translateButton_, zh ? L"\u7ffb\u8bd1" : L"Translate");
     SetControlText(sourceCountLabel_, CharacterCountText(SourceText()));
     SetControlText(translationCountLabel_, CharacterCountText(translationMarkdownText_));
+    RefreshNamingChips();
     UpdateOcrReviewStatus();
     // 文案取决于当前显示模式（预览/原文），不能无条件写成“原文”。
     UpdateSourceModeButton();
@@ -3973,6 +4294,25 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
             SetRetryOcrMode(payload->retryOcr);
             SetStage(payload->message);
             UpdateTranslationPreviewVisibility();
+        }
+        return 0;
+    }
+    case kReplaceOutcomeMessage: {
+        const auto outcome = static_cast<selection::ReplacementOutcome>(wParam);
+        const auto msgGen = static_cast<uint64_t>(lParam);
+        if (hiddenRetained_) return 0;
+        if (msgGen != 0 && msgGen != workflowGeneration_.load(std::memory_order_acquire)) {
+            return 0;
+        }
+        if (outcome == selection::ReplacementOutcome::Succeeded) {
+            CloseFromUser();
+        } else {
+            if (window_ && IsWindow(window_)) {
+                ShowWindow(window_, SW_SHOW);
+                SetForegroundWindow(window_);
+            }
+            SetStage(selection::ReplacementOutcomeMessage(outcome));
+            LayoutControls(true);
         }
         return 0;
     }
@@ -4305,8 +4645,38 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
             }
             return 0;
         }
+        if (LOWORD(wParam) == kReplaceOriginal && HIWORD(wParam) == BN_CLICKED) {
+            TriggerReplaceOriginal();
+            return 0;
+        }
         if (LOWORD(wParam) == kCopyTranslation && HIWORD(wParam) == BN_CLICKED) {
             CopyControlText(translationEdit_);
+            return 0;
+        }
+        if (LOWORD(wParam) == kSpeakSource && HIWORD(wParam) == BN_CLICKED) {
+            const std::wstring langHint = SourceLanguage() == L"auto"
+                ? detectedSourceLanguage_ : SourceLanguage();
+            TranslationSpeechPlayer::Shared().ToggleSpeak(
+                SourceText(), langHint, reinterpret_cast<uintptr_t>(speakSourceButton_));
+            return 0;
+        }
+        if (LOWORD(wParam) == kSpeakTranslation && HIWORD(wParam) == BN_CLICKED) {
+            const std::wstring langHint = resolvedTargetLanguage_.empty()
+                ? TargetLanguage() : resolvedTargetLanguage_;
+            TranslationSpeechPlayer::Shared().ToggleSpeak(
+                translationMarkdownText_, langHint,
+                reinterpret_cast<uintptr_t>(speakTranslationButton_));
+            return 0;
+        }
+        if (LOWORD(wParam) >= kNamingChipBase &&
+            LOWORD(wParam) < kNamingChipBase + static_cast<int>(namingChipButtons_.size()) &&
+            HIWORD(wParam) == BN_CLICKED) {
+            const size_t idx = static_cast<size_t>(LOWORD(wParam) - kNamingChipBase);
+            if (idx < namingChipValues_.size() && !namingChipValues_[idx].empty()) {
+                if (CopyTextToClipboard(window_, namingChipValues_[idx])) {
+                    SetStage((S::IsChinese() ? L"已复制：" : L"Copied: ") + namingChipValues_[idx]);
+                }
+            }
             return 0;
         }
         if (ShowsOcrControls() &&

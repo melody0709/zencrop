@@ -100,4 +100,25 @@ std::string ExtractJsonAnswer(std::string_view content);
 // empty string when the body carries no usable message.
 std::wstring ProviderErrorDetail(const HttpResponse& response);
 
+enum class ErrorCode : int;
+
+struct ClassifiedProviderError {
+    bool matched = false;
+    ErrorCode code{};
+    std::wstring message;
+};
+
+// Maps documented vendor business error codes (OpenAI / Zhipu / SiliconFlow /
+// DeepSeek / anonymous endpoints) before falling back to HTTP status codes.
+// Reads at most 16 KiB and never echoes raw HTML or credentials.
+ClassifiedProviderError ClassifyProviderApiError(
+    std::wstring_view presetKind,
+    int statusCode,
+    bool anonymous,
+    std::string_view rawBody);
+
+// Shared bilingual check for translation sub-modules without fanning out
+// direct `#include "core/Strings.h"` edges across every translation TU.
+bool IsChineseUi();
+
 } // namespace translation

@@ -24,6 +24,7 @@ class IOcrEngine;
 namespace translation {
 
 struct OcrDeliveryGate;
+struct StreamProgressThrottler;
 
 // Typed UI sink for document translation. The sink is called only on the
 // application/UI thread after the composition root dispatches the completion
@@ -106,6 +107,16 @@ public:
         HWND owner,
         const TranslationLaunchContext& context,
         std::wstring sourceText);
+    // Opens the full result window with an already-completed translation (e.g.
+    // handed over from the minimal floating overlay) without re-issuing an API
+    // request.
+    TranslationStartResult OpenCompletedText(
+        HWND owner,
+        const TranslationLaunchContext& context,
+        std::wstring sourceText,
+        std::wstring translatedText,
+        const std::wstring& detectedSourceLanguage,
+        const std::wstring& resolvedTargetLanguage);
     TranslationStartResult StartSelection(
         HWND owner,
         const TranslationLaunchContext& context,
@@ -167,6 +178,7 @@ private:
     HBITMAP ocrSourceBitmap_ = nullptr;
     std::shared_ptr<ITranslationEngine> translationEngine_;
     std::shared_ptr<AsyncHttpRequest> translationOperation_;
+    std::shared_ptr<StreamProgressThrottler> streamThrottler_;
     std::unique_ptr<TranslationResultWindow> resultWindow_;
     std::wstring translatedBuffer_;
     std::vector<std::wstring> segmentBreaksAfter_;
@@ -210,8 +222,12 @@ private:
         // cannot be derived from the number of returned translations alone.
         size_t beginIndex = 0;
         size_t endIndex = 0;
+        bool mergedStreamingChunk = false;
     };
     IssuedBatch lastIssuedBatch_;
+    bool streamingStageShown_ = false;
+    uint64_t lastStreamSeq_ = 0;
+    std::wstring dictQuickLookupRequestId_;
     // Attempt counters are per batch: transport-class and content-class retries
     // have independent quotas so a content failure cannot consume the transport
     // allowance (and vice versa). Reset in BeginTranslation and after every
@@ -248,6 +264,8 @@ private:
     bool structuredRetryAttempted_ = false;
 
     void CancelActiveTranslation();
+    bool ActiveEngineSupportsStreaming() const;
+    bool UsePlainTextStreaming() const;
     void CloseOcrDeliveryGate();
     void ReleaseOcrSourceBitmap();
     void ClearTranslationTextState();

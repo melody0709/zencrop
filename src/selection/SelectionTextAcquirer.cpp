@@ -837,7 +837,8 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                 } else {
                     switch (domResult->status) {
                     case browser_companion::SelectionWireStatus::Success: {
-                        if (!snapshot.copyFallbackEnabled || ShouldSuppressSyntheticCopyForTarget(snapshot.topLevelWindow)) {
+                        if (snapshot.preferPlainText || !snapshot.copyFallbackEnabled ||
+                            ShouldSuppressSyntheticCopyForTarget(snapshot.topLevelWindow)) {
                             result.error = SelectionAcquisitionError::None;
                             result.source = SelectionAcquisitionSource::BrowserCompanion;
                             result.content.plainText = std::move(domResult->text);
@@ -861,13 +862,29 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                                     snapshot.topLevelWindow, viewports, snapshot.deadlineTick,
                                     session, "verify_" + std::to_string(snapshot.generation),
                                     acquisitionStopToken, domResult->document);
-                                if (!verifyResult || verifyResult->status != browser_companion::SelectionWireStatus::Success ||
-                                    NormalizeNewlines(verifyResult->text) != NormalizeNewlines(domResult->text)) {
+                                if (!verifyResult) {
+                                    if (verifyResult.error() == "cancelled") {
+                                        result.error = SelectionAcquisitionError::Cancelled;
+                                        result.diagnosticCode = L"BROWSER_DOM_VERIFY_CANCELLED";
+                                        break;
+                                    }
+                                    // Transient bridge timeout/busy while foreground stayed unchanged:
+                                    // leave verified=false so the fallback below delivers domResult->text
+                                    // rather than falsely claiming window/focus changed.
+                                    const HWND postVerifyFg = GetForegroundWindow();
+                                    if (!postVerifyFg || TopLevelWindow(postVerifyFg) != snapshot.topLevelWindow) {
+                                        result.error = SelectionAcquisitionError::TargetChanged;
+                                        result.diagnosticCode = L"BROWSER_DOM_VERIFY_TARGET_CHANGED";
+                                        break;
+                                    }
+                                } else if (verifyResult->status != browser_companion::SelectionWireStatus::Success ||
+                                           NormalizeNewlines(verifyResult->text) != NormalizeNewlines(domResult->text)) {
                                     result.error = SelectionAcquisitionError::TargetChanged;
                                     result.diagnosticCode = L"BROWSER_DOM_VERIFY_TARGET_CHANGED";
                                     break;
+                                } else {
+                                    verified = true;
                                 }
-                                verified = true;
                             }
 
                             if (!verified) {
@@ -1161,6 +1178,15 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                 result.diagnosticCode = uia.diagnosticCode;
             } else if (uia.status == CandidateStatus::TooLong) {
                 result.error = SelectionAcquisitionError::TextTooLong;
+                result.diagnosticCode = uia.diagnosticCode;
+            } else if (snapshot.preferPlainText && uia.status == CandidateStatus::Success) {
+                result.error = SelectionAcquisitionError::None;
+                result.source = SelectionAcquisitionSource::UiAutomation;
+                result.content.plainText = uia.text;
+                result.content.kind = SelectionContentKind::Plain;
+                result.content.fidelity = SelectionFidelity::Plain;
+                result.anchorRect = ChooseSelectionAnchor(
+                    uia.rectangles, snapshot.cursor);
                 result.diagnosticCode = uia.diagnosticCode;
             } else if (!snapshot.copyFallbackEnabled) {
                 result.error = uia.status == CandidateStatus::Success

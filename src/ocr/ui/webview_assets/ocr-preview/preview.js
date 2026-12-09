@@ -44,6 +44,9 @@
   var activeEditorState = null;
   var pendingDocumentSave = null;
   var transientRenderActive = false;
+  var transientUserScrolledBack = false;
+  var lastTransientScrollTop = 0;
+  var programmaticTransientScrollTarget = -1;
   var previewSelectionGeneration = 0;
   var previewHasSelection = false;
 
@@ -2133,6 +2136,9 @@
     if (!payload || payload.type !== "render") return;
     previewState = "content";
     transientRenderActive = false;
+    transientUserScrolledBack = false;
+    programmaticTransientScrollTarget = -1;
+    lastTransientScrollTop = 0;
     var generation = ++renderGeneration;
     reportPreviewSelectionState(true);
     // Set the token before validating the payload so every render failure can
@@ -2221,6 +2227,8 @@
     resetCopyBadge();
 
     var scrollTop = preview.scrollTop;
+    var maxScrollBefore = Math.max(0, preview.scrollHeight - preview.clientHeight);
+    var wasAtBottom = (maxScrollBefore - scrollTop) <= 24;
     var generation = ++renderGeneration;
     lastMetricsKey = "";
     markdownRenderer.destroy();
@@ -2241,8 +2249,13 @@
           function (candidate) { return candidate === renderGeneration; },
           postMessage);
       }
-      preview.scrollTop = Math.min(scrollTop,
-        Math.max(0, preview.scrollHeight - preview.clientHeight));
+      var maxScrollAfter = Math.max(0, preview.scrollHeight - preview.clientHeight);
+      var targetScroll = (!transientUserScrolledBack && wasAtBottom)
+        ? maxScrollAfter
+        : Math.min(scrollTop, maxScrollAfter);
+      programmaticTransientScrollTarget = targetScroll;
+      preview.scrollTop = targetScroll;
+      lastTransientScrollTop = preview.scrollTop;
       scheduleContentMetrics();
     } catch (error) {
       var message = error && error.message ? error.message : String(error);
@@ -2696,7 +2709,37 @@
     if (!copyBadge || !copyBadge.contains(event.relatedTarget)) scheduleCopyBadgeSync();
   });
 
+  preview.addEventListener("wheel", function (event) {
+    if (!transientRenderActive || event.ctrlKey) return;
+    var maxScroll = Math.max(0, preview.scrollHeight - preview.clientHeight);
+    if (event.deltaY < 0 && maxScroll > 0) {
+      transientUserScrolledBack = true;
+    } else if (event.deltaY > 0) {
+      if (maxScroll - preview.scrollTop <= 24) {
+        transientUserScrolledBack = false;
+      }
+    }
+  }, { passive: true });
   preview.addEventListener("scroll", function () {
+    if (transientRenderActive) {
+      var curTop = preview.scrollTop;
+      if (programmaticTransientScrollTarget >= 0 &&
+          Math.abs(curTop - programmaticTransientScrollTarget) <= 2) {
+        programmaticTransientScrollTarget = -1;
+      } else {
+        var maxScroll = Math.max(0, preview.scrollHeight - preview.clientHeight);
+        if (maxScroll - curTop <= 8) {
+          // Still pinned at the bottom (including when window auto-resize grows
+          // clientHeight and Chromium clamps scrollTop downward).
+          transientUserScrolledBack = false;
+        } else if (curTop + 1 < lastTransientScrollTop) {
+          transientUserScrolledBack = true;
+        } else if (maxScroll - curTop > 24) {
+          transientUserScrolledBack = true;
+        }
+      }
+      lastTransientScrollTop = curTop;
+    }
     syncFloatingToolbar();
     syncOverlayScrollbar();
     scheduleCopyBadgeSync();

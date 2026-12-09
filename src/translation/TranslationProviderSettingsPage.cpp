@@ -1,5 +1,6 @@
 #include "TranslationProviderSettingsPage.h"
 
+#include "LocalGatewayDiscovery.h"
 #include "TranslationComboUtils.h"
 #include "TranslationBudget.h"
 #include "TranslationCredentialRollback.h"
@@ -40,6 +41,7 @@ constexpr UINT_PTR kProviderTestPollTimer = 0x51;
 // once, because both read the same credential and share the status line.
 constexpr UINT kProviderFetchDone = WM_APP + 0x60;
 constexpr UINT_PTR kProviderFetchPollTimer = 0x52;
+constexpr UINT kProviderDiscoverDone = WM_APP + 0x61;
 // OpenRouter publishes 458 models and the envelope carries metadata per model, so
 // the listing needs more room than a translation response. This is a guard
 // against a runaway gateway, not a budget: anything past it is reported instead
@@ -152,6 +154,11 @@ struct ProviderPageState {
     // because it travels with them from the worker to the advice below, and a
     // half-list must not be read as "the rest is retired".
     bool fetchComplete = false;
+    bool discovering = false;
+    std::shared_ptr<AsyncHttpRequest> discoverOperation;
+    std::mutex discoverMutex;
+    std::vector<DiscoveredLocalGateway> discoveredGateways;
+    bool discoverCompleted = false;
     zencrop::ScopedHFONT hHintFont;
     // The temperature field is free text. Track whether the current contents
     // parse so ValidateState can refuse Apply instead of quietly dropping what
@@ -386,6 +393,12 @@ std::wstring SelectProviderPreset(
     HMENU menu = CreatePopupMenu();
     if (!menu) return {};
     constexpr UINT kFirstPresetCommand = 0x5200;
+    constexpr UINT kDiscoverLocalGatewaysCommand = 0x51FF;
+    const wchar_t* discoverLabel = S::IsChinese()
+        ? L"探测本地网关 (Ollama / Magpie / LM Studio)..."
+        : L"Detect local gateways (Ollama / Magpie / LM Studio)...";
+    AppendMenuW(menu, MF_STRING, kDiscoverLocalGatewaysCommand, discoverLabel);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     for (size_t index = 0; index < presets.size(); ++index) {
         std::wstring label = presets[index].displayName;
         if (presets[index].capabilities.maturity ==
@@ -416,11 +429,45 @@ std::wstring SelectProviderPreset(
         TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
         anchor.left, anchor.bottom, 0, page, nullptr);
     DestroyMenu(menu);
+    if (command == kDiscoverLocalGatewaysCommand) {
+        return L"__discover_local_gateways__";
+    }
     if (command < kFirstPresetCommand ||
         command >= kFirstPresetCommand + presets.size()) {
         return {};
     }
     return presets[command - kFirstPresetCommand].kind;
+}
+
+std::optional<DiscoveredLocalGateway> SelectDiscoveredLocalGateway(
+    HWND page,
+    const std::vector<DiscoveredLocalGateway>& gateways) {
+    if (gateways.empty()) return std::nullopt;
+    if (gateways.size() == 1) return gateways.front();
+    HMENU menu = CreatePopupMenu();
+    if (!menu) return std::nullopt;
+    constexpr UINT kFirstGatewayCommand = 0x5300;
+    for (size_t index = 0; index < gateways.size(); ++index) {
+        std::wstring label = gateways[index].displayName;
+        if (!gateways[index].models.empty()) {
+            label += S::IsChinese()
+                ? (L" (" + std::to_wstring(gateways[index].models.size()) + L" 个模型)")
+                : (L" (" + std::to_wstring(gateways[index].models.size()) + L" models)");
+        }
+        AppendMenuW(menu, MF_STRING,
+            kFirstGatewayCommand + static_cast<UINT>(index), label.c_str());
+    }
+    RECT anchor = {};
+    GetWindowRect(GetDlgItem(page, IDC_PROVIDER_ADD), &anchor);
+    const UINT command = TrackPopupMenu(menu,
+        TPM_RETURNCMD | TPM_LEFTALIGN | TPM_TOPALIGN | TPM_RIGHTBUTTON,
+        anchor.left, anchor.bottom, 0, page, nullptr);
+    DestroyMenu(menu);
+    if (command < kFirstGatewayCommand ||
+        command >= kFirstGatewayCommand + gateways.size()) {
+        return std::nullopt;
+    }
+    return gateways[command - kFirstGatewayCommand];
 }
 
 std::wstring CredentialTargetForPreset(
@@ -1466,11 +1513,14 @@ bool ValidateProbeTarget(HWND page, ProviderPageState& state) {
     return true;
 }
 
+void CancelGatewayDiscovery(HWND page, ProviderPageState& state);
+
 void ResetCurrentProfileToDefaults(HWND page, ProviderPageState& state) {
     CancelProviderTest(page, state);
     // A listing already in flight would otherwise land on the profile this reset
     // just changed and open the picker for the old endpoint.
     CancelModelFetch(page, state);
+    CancelGatewayDiscovery(page, state);
     ReadCurrentControls(page, state);
     auto* profile = CurrentProfile(page, state);
     if (!profile) return;
@@ -1519,7 +1569,7 @@ void ResetCurrentProfileToDefaults(HWND page, ProviderPageState& state) {
 // broken button. Used by the two Begin/Finish/Cancel pairs and by RenderProfile, so
 // a re-render during an action cannot re-enable it.
 void RefreshProviderActionButtons(HWND page, ProviderPageState& state) {
-    const bool busy = state.testing || state.fetching;
+    const bool busy = state.testing || state.fetching || state.discovering;
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_TEST), !busy);
     const auto* profile = CurrentProfile(page, state);
     EnableWindow(GetDlgItem(page, IDC_PROVIDER_FETCH_MODELS),
@@ -1682,7 +1732,7 @@ void PublishModelFetchResult(HWND page, ProviderPageState* state,
 void BeginModelFetch(HWND page, ProviderPageState& state) {
     // One network action at a time: both read the same credential and share the
     // status line, so overlapping them would let one finish the other's state.
-    if (state.fetching || state.testing) return;
+    if (state.fetching || state.testing || state.discovering) return;
     // The listing request uses the protocol, the address, the auth mode and the key --
     // not the model, the temperature or the advanced options. Validating the whole
     // translation profile here made the first-run flow circular: a preset with no
@@ -1937,7 +1987,7 @@ void PublishProviderTestResult(
 
 void BeginTest(HWND page, ProviderPageState& state) {
     // One network action at a time (see BeginModelFetch).
-    if (state.testing || state.fetching) return;
+    if (state.testing || state.fetching || state.discovering) return;
     // Probe-scoped validation only: see ValidateProbeTarget.
     if (!ValidateProbeTarget(page, state)) return;
     auto* profile = CurrentProfile(page, state);
@@ -2117,6 +2167,123 @@ bool FlushPendingRestore(ProviderPageState& state, std::wstring& error) {
     return translation::FlushPendingRestore(store, state.pendingRestore, error);
 }
 
+void CancelGatewayDiscovery(HWND page, ProviderPageState& state) {
+    if (!state.discovering && !state.discoverOperation) return;
+    ++state.generation;
+    state.discovering = false;
+    if (state.discoverOperation) {
+        state.discoverOperation->Cancel();
+        state.discoverOperation->Join();
+        state.discoverOperation.reset();
+    }
+    {
+        std::lock_guard<std::mutex> lock(state.discoverMutex);
+        state.discoveredGateways.clear();
+        state.discoverCompleted = false;
+    }
+    SetProviderTestStatus(page, state, L"");
+    RefreshProviderActionButtons(page, state);
+}
+
+void BeginGatewayDiscovery(HWND page, ProviderPageState& state) {
+    if (state.discovering || state.testing || state.fetching) return;
+    CancelGatewayDiscovery(page, state);
+    state.discovering = true;
+    const uint64_t generation = ++state.generation;
+    RefreshProviderActionButtons(page, state);
+    SetProviderTestStatus(page, state, S::IsChinese()
+        ? L"正在探测 127.0.0.1 上的本地大模型网关…"
+        : L"Scanning 127.0.0.1 for local LLM gateways...");
+    auto results = std::make_shared<std::vector<DiscoveredLocalGateway>>();
+    state.discoverOperation = AsyncHttpRequest::StartTask(
+        [results](const std::atomic<bool>& cancelled) -> HttpResponse {
+            if (cancelled.load(std::memory_order_acquire)) {
+                return HttpResponse{0, {}, {}, {}, L"Request cancelled."};
+            }
+            *results = DiscoverLocalLlmGateways({}, &cancelled);
+            return HttpResponse{200, {}, {}, {}, {}};
+        },
+        [page, statePtr = &state, generation, results](HttpResponse resp) {
+            if (!IsLiveProviderPageCallback(page, statePtr, generation)) {
+                return;
+            }
+            {
+                std::lock_guard<std::mutex> lock(statePtr->discoverMutex);
+                statePtr->discoveredGateways = resp.error.empty()
+                    ? std::move(*results)
+                    : std::vector<DiscoveredLocalGateway>{};
+                statePtr->discoverCompleted = true;
+            }
+            PostMessageW(page, kProviderDiscoverDone, 0, 0);
+        });
+    if (!state.discoverOperation) {
+        state.discovering = false;
+        SetProviderTestStatus(page, state, L"");
+        RefreshProviderActionButtons(page, state);
+    }
+}
+
+void FinishGatewayDiscovery(HWND page, ProviderPageState& state) {
+    std::vector<DiscoveredLocalGateway> discovered;
+    {
+        std::lock_guard<std::mutex> lock(state.discoverMutex);
+        if (!state.discoverCompleted) return;
+        discovered = std::move(state.discoveredGateways);
+        state.discoverCompleted = false;
+    }
+    if (state.discoverOperation) {
+        state.discoverOperation->Join();
+        state.discoverOperation.reset();
+    }
+    state.discovering = false;
+    SetProviderTestStatus(page, state, L"");
+    RefreshProviderActionButtons(page, state);
+
+    if (discovered.empty()) {
+        const bool zhNone = S::IsChinese();
+        MessageBoxW(page,
+            zhNone
+                ? L"未在 127.0.0.1 检测到运行中的本地大模型网关。\n\n"
+                  L"已扫描：Magpie (3425)、Ollama (11434)、LM Studio (1234)、vLLM (8000)。"
+                : L"No running local LLM gateways were found on 127.0.0.1.\n\n"
+                  L"Scanned: Magpie (3425), Ollama (11434), LM Studio (1234), vLLM (8000).",
+            zhNone ? L"探测本地网关" : L"Detect local gateways",
+            MB_OK | MB_ICONINFORMATION);
+        return;
+    }
+    const auto chosen = SelectDiscoveredLocalGateway(page, discovered);
+    if (!chosen) return;
+    const std::wstring targetPresetKind =
+        chosen->kind == LocalGatewayKind::Ollama
+            ? L"ollama"
+            : L"custom-openai-compatible";
+    const auto* targetPreset = FindTranslationProviderPreset(targetPresetKind);
+    if (!targetPreset) return;
+    TranslationProviderProfile profile =
+        CreateTranslationProviderProfile(*targetPreset, NewProfileId());
+    profile.displayName = chosen->displayName;
+    profile.authMode = TranslationAuthMode::None;
+    profile.credentialRef.clear();
+    if (targetPreset->capabilities.allowsCustomBaseUrl) {
+        profile.baseUrlOverride = BaseUrlFromRequestEndpoint(chosen->endpointUrl, true);
+    } else {
+        profile.baseUrlOverride.clear();
+    }
+    profile.completeEndpointOverride = false;
+    profile.reasoningMode = TranslationReasoningMode::Off;
+    if (!chosen->models.empty()) {
+        SetCustomModelPool(profile, chosen->models);
+        ApplyTranslationModelChoice(profile, chosen->models.front());
+    }
+    state.pending.providerProfiles.push_back(std::move(profile));
+    state.selectedProviderId = state.pending.providerProfiles.back().id;
+    state.modelEdited = false;
+    ResetCredentialIntent(state);
+    FillProfiles(page, state);
+    RenderProfile(page, state);
+    PropSheet_Changed(GetParent(page), page);
+}
+
 } // namespace
 
 INT_PTR CALLBACK TranslationProviderSettingsPageProc(
@@ -2232,6 +2399,10 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         if (state->fetching && completed) FinishModelFetch(page, *state);
         return TRUE;
     }
+    if (message == kProviderDiscoverDone) {
+        FinishGatewayDiscovery(page, *state);
+        return TRUE;
+    }
     if (message == WM_COMMAND) {
         if (state->renderingControls) return TRUE;
         const int control = LOWORD(wParam);
@@ -2246,6 +2417,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
             }
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             if (auto* previous = ProfileById(*state, state->renderedProviderId)) {
                 ReadControlsIntoProfile(page, *state, *previous);
             }
@@ -2263,9 +2435,14 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
             if (!ConfirmDiscardUnappliedEdits(page, *state)) return TRUE;
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             ReadCurrentControls(page, *state);
             const std::wstring presetKind = SelectProviderPreset(
                 page, state->pending);
+            if (presetKind == L"__discover_local_gateways__") {
+                BeginGatewayDiscovery(page, *state);
+                return TRUE;
+            }
             const auto* preset = FindTranslationProviderPreset(presetKind);
             if (!preset) return TRUE;
             TranslationProviderProfile profile =
@@ -2283,6 +2460,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
             if (!ConfirmDiscardUnappliedEdits(page, *state)) return TRUE;
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             ReadCurrentControls(page, *state);
             auto* current = CurrentProfile(page, *state);
             if (current) {
@@ -2302,6 +2480,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         } else if (control == IDC_PROVIDER_DELETE && notification == BN_CLICKED) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             auto* current = CurrentProfile(page, *state);
             if (!current) return TRUE;
             if (!CanDeleteProviderProfile(state->pending, current->id)) {
@@ -2366,10 +2545,12 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         } else if (control == IDC_PROVIDER_MANAGE_MODELS && notification == BN_CLICKED) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             OpenModelPicker(page, *state, nullptr);
         } else if (control == IDC_PROVIDER_RESTORE_MODELS && notification == BN_CLICKED) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             ReadCurrentControls(page, *state);
             auto* current = CurrentProfile(page, *state);
             if (!current) return TRUE;
@@ -2401,6 +2582,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         } else if (control == IDC_PROVIDER_REMOVE_MODEL && notification == BN_CLICKED) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             ReadCurrentControls(page, *state);
             auto* current = CurrentProfile(page, *state);
             // The guard already refuses a removal that would leave the profile
@@ -2433,6 +2615,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         } else if (control == IDC_PROVIDER_KEY_ACTION && notification == BN_CLICKED) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             auto* profile = CurrentProfile(page, *state);
             if (!profile || !TranslationAuthUsesCredential(profile->authMode)) return TRUE;
             if (state->keyRevealed) {
@@ -2479,6 +2662,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         } else if (control == IDC_PROVIDER_KEY_CLEAR && notification == BN_CLICKED) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             ClearRevealedKey(*state);
             state->credentialIntent = CredentialIntent::Clear;
             ClearSensitiveString(state->pendingKey);
@@ -2522,6 +2706,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         } else if (control == IDC_PROVIDER_MODEL && notification == CBN_EDITCHANGE) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             state->modelEdited = true;
             auto* current = CurrentProfile(page, *state);
             if (current) {
@@ -2558,6 +2743,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         } else if (control == IDC_PROVIDER_MODEL && notification == CBN_SELCHANGE) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             auto* current = CurrentProfile(page, *state);
             if (current) {
                 if (state->modelEdited) {
@@ -2597,6 +2783,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
                     notification == CBN_SELCHANGE)) {
             CancelProviderTest(page, *state);
             CancelModelFetch(page, *state);
+            CancelGatewayDiscovery(page, *state);
             // Changing the API protocol is an identity change like switching the
             // auth mode: it can replace the offered auth surface (and therefore the
             // credential the profile would use), so it re-renders and applies the
@@ -2727,6 +2914,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
     }
     if (message == WM_NOTIFY &&
         reinterpret_cast<NMHDR*>(lParam)->code == PSN_APPLY) {
+        CancelGatewayDiscovery(page, *state);
         std::wstring restoreError;
         if (!FlushPendingRestore(*state, restoreError)) {
             // A previous Apply left the credential store one write short of the
@@ -2797,6 +2985,7 @@ INT_PTR CALLBACK TranslationProviderSettingsPageProc(
         // result vector.
         CancelProviderTest(page, *state);
         CancelModelFetch(page, *state);
+        CancelGatewayDiscovery(page, *state);
         // A restore that never succeeded cannot outlive the dialog: the key was
         // only in memory, and the user was told so when the rollback failed.
         translation::ResetCredentialRollback(state->pendingRestore);

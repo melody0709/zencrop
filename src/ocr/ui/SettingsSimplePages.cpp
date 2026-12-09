@@ -274,6 +274,12 @@ void RelayoutTranslatePage(HWND hPage, UINT dpi) {
     if (hFsEdit) MoveWindow(hFsEdit, layout.CtrlX(), layout.CurrentY(), layout.Scale(44), layout.RowH(), TRUE);
     if (hFsUnit) MoveWindow(hFsUnit, layout.CtrlX() + layout.Scale(50), layout.CurrentY() + layout.Scale(2), layout.Scale(24), layout.RowH(), TRUE);
     layout.AdvanceRow();
+    layout.AddCheckboxPair(IDC_TRANSLATE_STREAMING, IDC_TRANSLATE_NAMING_CHIPS);
+    layout.AddCheckboxPair(IDC_TRANSLATE_MINIMAL_OVERLAY, IDC_TRANSLATE_MINIMAL_AUTOHIDE);
+    layout.AddCheckboxPair(IDC_TRANSLATE_PREPROCESS_NEWLINES, IDC_TRANSLATE_PREPROCESS_IDENTIFIERS);
+    layout.AddCheckboxPair(IDC_TRANSLATE_PREPROCESS_COMMENTS, IDC_TRANSLATE_PREPROCESS_MARKDOWN);
+    layout.AddCheckbox(IDC_TRANSLATE_OFFLINE_DICT_QUICK);
+    layout.AddHotkeyRow(IDC_TRANSLATE_MINIMAL_HOTKEY_LABEL, IDC_TRANSLATE_MINIMAL_HOTKEY_EDIT, IDC_TRANSLATE_MINIMAL_HOTKEY_CLEAR);
     layout.Finish();
 }
 

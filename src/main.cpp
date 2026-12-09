@@ -459,7 +459,8 @@ void StartCrop(CropMode mode, const std::wstring& ocrRoute = L"current") {
     wchar_t className[64] = {};
     GetClassNameW(target, className, 64);
     // OWN-114: pure substring contains (WideStringUtils).
-    if (WideContains(className, L"ZenCrop.")) return;
+    if (WideContains(className, L"ZenCrop.") ||
+        WideEquals(className, L"ZenCropMinimalTranslationOverlay")) return;
 
     // OCR sessions enable Adjust-state Shift+C silent copy; other crop modes do not.
     const bool enableSilentOcrCopy = (mode == CropMode::Ocr);
@@ -597,7 +598,7 @@ bool RegisterOneHotkey(HWND hwnd, int id, const HotkeyConfig& hotkey) {
 }
 
 void UnregisterAppHotkeys(HWND hwnd) {
-    for (int id = 1; id <= 14; id++) {
+    for (int id = 1; id <= 15; id++) {
         UnregisterHotKey(hwnd, id);
     }
 }
@@ -622,6 +623,11 @@ void RegisterAppHotkeys(HWND hwnd) {
     RegisterOneHotkey(hwnd, 12, g_hotkeys.screenshotDelay);
     RegisterOneHotkey(hwnd, 13, g_hotkeys.pinClipboard);
     RegisterOneHotkey(hwnd, 14, g_hotkeys.toggleAllPinsClickThrough);
+    if (!RegisterOneHotkey(hwnd, 15, g_hotkeys.toggleMinimalTranslation) &&
+        g_selectionTranslation) {
+        g_selectionTranslation->NotifyHotkeyRegistrationFailed(
+            g_hotkeys.toggleMinimalTranslation, true);
+    }
 }
 
 static void StartAltOcrCrop() {
@@ -722,6 +728,7 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
                 if (!WideEquals(cn, L"ZenCrop.Main") &&
                     !WideEquals(cn, L"ZenCrop.Overlay") &&
                     !WideEquals(cn, L"ZenCrop.AlwaysOnTopBorder") &&
+                    !WideEquals(cn, L"ZenCropMinimalTranslationOverlay") &&
                     !WideEquals(cn, kSettingsWindowClassName)) {
                     AlwaysOnTopManager::Instance().TogglePin(target);
                 }
@@ -752,6 +759,8 @@ LRESULT CALLBACK MainWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) 
             ScreenshotSession::Instance().PinFromClipboard();
         } else if (wParam == 14) {
             ScreenshotSession::Instance().ToggleAllPinsClickThrough();
+        } else if (wParam == 15 && g_selectionTranslation) {
+            g_selectionTranslation->ToggleMinimalOverlayMode();
         }
         return 0;
     }

@@ -17,6 +17,7 @@ function(zencrop_install_runtime target)
     set(_web_assets "${_src}/src/ocr/ui/webview_assets")
     set(_chat_template "${_src}/src/ocr/chat_templates/paddleocr-vl-1.6.jinja")
     set(_ppocrv6_dict "${_src}/src/ocr/templates/ppocrv6_rec_dict.txt")
+    set(_ecdict_gz "${_src}/assets/dict/ecdict.csv.gz")
 
     # The runtime manifest is diagnostic only. W2 replaces the build-id
     # placeholder with the generated web-asset trust root.
@@ -36,6 +37,7 @@ function(zencrop_install_runtime target)
         "${_web_assets}/ocr-preview/index.html"
         "${_chat_template}"
         "${_ppocrv6_dict}"
+        "${_ecdict_gz}"
     )
         if(NOT EXISTS "${_required}")
             message(FATAL_ERROR "Missing required ZenCrop runtime input: ${_required}")
@@ -57,6 +59,7 @@ function(zencrop_install_runtime target)
     install(CODE [=[
         set(_runtime_root "$ENV{DESTDIR}${CMAKE_INSTALL_PREFIX}")
         file(REMOVE_RECURSE
+            "${_runtime_root}/dict"
             "${_runtime_root}/imagecodecs"
             "${_runtime_root}/ocr_templates"
             "${_runtime_root}/webview_assets"
@@ -118,6 +121,10 @@ function(zencrop_install_runtime target)
         "${_chat_template}"
         "${_ppocrv6_dict}"
         DESTINATION "ocr_templates"
+        COMPONENT Runtime)
+    install(FILES
+        "${_ecdict_gz}"
+        DESTINATION "dict"
         COMPONENT Runtime)
 
     find_package(Git QUIET)

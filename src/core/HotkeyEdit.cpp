@@ -312,7 +312,8 @@ bool HasHotkeyConflict(const HotkeySettings& hs) {
         hs.closeReparent, hs.alwaysOnTop, hs.screenshot, hs.ocr, hs.ocrAlt,
         hs.selectionTranslate, hs.screenshotFocusedWindow,
         hs.screenshotFullscreen, hs.screenshotDelay,
-        hs.pinClipboard, hs.toggleAllPinsClickThrough };
+        hs.pinClipboard, hs.toggleAllPinsClickThrough,
+        hs.toggleMinimalTranslation };
     const int count = (int)(sizeof(keys) / sizeof(keys[0]));
     for (int i = 0; i < count; i++) {
         if (keys[i].IsEmpty()) continue;
@@ -346,6 +347,7 @@ bool HasExactCtrlCHotkey(const HotkeySettings& hotkeys) {
         hotkeys.screenshotDelay,
         hotkeys.pinClipboard,
         hotkeys.toggleAllPinsClickThrough,
+        hotkeys.toggleMinimalTranslation,
     };
     return std::any_of(std::begin(keys), std::end(keys), IsExactCtrlC);
 }

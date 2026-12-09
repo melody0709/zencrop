@@ -6,7 +6,10 @@
 #include "TranslationUntranslatable.h"
 #include "TranslationProviderCatalog.h"
 #include "TranslationCredentialStore.h"
+#include "OfflineDictionaryStore.h"
 #include "TranslationPreflight.h"
+#include "TranslationSourcePreprocessor.h"
+#include "TranslationTextUtils.h"
 #include "AppMessages.h"
 #include "Settings.h"
 #include "Strings.h"
@@ -39,12 +42,132 @@ struct OcrDeliveryGate {
     bool closed = false;
 };
 
+// Publishes the first non-empty streaming snapshot immediately, then coalesces
+// subsequent updates at 25 Hz (40 ms) using a one-shot threadpool timer (zero
+// idle wakeups) and monotonic sequence numbers so late callbacks can never
+// rewind the UI backward.
+struct StreamProgressThrottler {
+    using EmitFn = std::function<void(uint64_t, const std::wstring&)>;
+    static constexpr DWORD kIntervalMs = 40;
+
+    explicit StreamProgressThrottler(EmitFn emit) : emit_(std::move(emit)) {
+        tpTimer_ = CreateThreadpoolTimer(&StreamProgressThrottler::OnTimer, this, nullptr);
+    }
+
+    ~StreamProgressThrottler() {
+        Stop();
+    }
+
+    void Push(const std::wstring& text) {
+        if (text.empty()) return;
+        std::wstring immediate;
+        uint64_t seq = 0;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopped_) return;
+            const ULONGLONG now = GetTickCount64();
+            if (!emittedFirst_ || (now >= lastEmitTick_ && now - lastEmitTick_ >= kIntervalMs)) {
+                emittedFirst_ = true;
+                lastEmitTick_ = now;
+                hasPending_ = false;
+                pendingText_.clear();
+                seq = ++nextSeq_;
+                immediate = text;
+                if (tpTimer_) SetThreadpoolTimer(tpTimer_, nullptr, 0, 0);
+            } else {
+                pendingText_ = text;
+                const bool wasPending = hasPending_;
+                hasPending_ = true;
+                if (!wasPending && tpTimer_) {
+                    const DWORD due = static_cast<DWORD>(kIntervalMs - (now - lastEmitTick_));
+                    const LONGLONG rel100ns = -static_cast<LONGLONG>(due > 0 ? due : 1) * 10000LL;
+                    FILETIME ft = {};
+                    ft.dwLowDateTime = static_cast<DWORD>(static_cast<ULONGLONG>(rel100ns) & 0xFFFFFFFFULL);
+                    ft.dwHighDateTime = static_cast<DWORD>(static_cast<ULONGLONG>(rel100ns) >> 32);
+                    SetThreadpoolTimer(tpTimer_, &ft, 0, 5);
+                }
+            }
+        }
+        if (!immediate.empty() && emit_) {
+            emit_(seq, immediate);
+        }
+    }
+
+    void Stop() {
+        PTP_TIMER timerToClose = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            if (stopped_ && !tpTimer_) return;
+            stopped_ = true;
+            hasPending_ = false;
+            pendingText_.clear();
+            timerToClose = std::exchange(tpTimer_, nullptr);
+        }
+        if (timerToClose) {
+            SetThreadpoolTimer(timerToClose, nullptr, 0, 0);
+            WaitForThreadpoolTimerCallbacks(timerToClose, TRUE);
+            CloseThreadpoolTimer(timerToClose);
+        }
+    }
+
+private:
+    static VOID CALLBACK OnTimer(PTP_CALLBACK_INSTANCE, PVOID parameter, PTP_TIMER) {
+        auto* self = static_cast<StreamProgressThrottler*>(parameter);
+        if (!self) return;
+        std::wstring snapshot;
+        uint64_t seq = 0;
+        {
+            std::lock_guard<std::mutex> lock(self->mutex_);
+            if (self->stopped_ || !self->hasPending_) return;
+            snapshot = std::move(self->pendingText_);
+            self->pendingText_.clear();
+            self->hasPending_ = false;
+            self->lastEmitTick_ = GetTickCount64();
+            seq = ++self->nextSeq_;
+        }
+        if (!snapshot.empty() && self->emit_) {
+            self->emit_(seq, snapshot);
+        }
+    }
+
+    EmitFn emit_;
+    std::mutex mutex_;
+    bool stopped_ = false;
+    bool emittedFirst_ = false;
+    bool hasPending_ = false;
+    uint64_t nextSeq_ = 0;
+    ULONGLONG lastEmitTick_ = 0;
+    std::wstring pendingText_;
+    PTP_TIMER tpTimer_ = nullptr;
+};
+
 namespace {
+
+std::wstring InferLocalSourceLanguage(
+    const std::wstring& text, const std::wstring& explicitSourceLanguage) {
+    if (!explicitSourceLanguage.empty() && explicitSourceLanguage != L"auto") {
+        return explicitSourceLanguage;
+    }
+    size_t han = 0, kana = 0, hangul = 0, latin = 0;
+    for (const wchar_t ch : text) {
+        const unsigned int u = static_cast<unsigned int>(ch);
+        if ((u >= 0x4E00 && u <= 0x9FFF) || (u >= 0x3400 && u <= 0x4DBF)) ++han;
+        else if ((u >= 0x3040 && u <= 0x30FF) || (u >= 0x31F0 && u <= 0x31FF)) ++kana;
+        else if (u >= 0xAC00 && u <= 0xD7AF) ++hangul;
+        else if ((u >= L'A' && u <= L'Z') || (u >= L'a' && u <= L'z')) ++latin;
+    }
+    if (kana > 0) return L"ja";
+    if (hangul > 0) return L"ko";
+    if (han > 0 && han * 3 >= latin) return L"zh-Hans";
+    if (latin > 0) return L"en";
+    return L"und";
+}
 
 // Screenshot translation v1 coordinator implementation.
 
 constexpr size_t kMaxSegmentChars = 4000;
 constexpr size_t kMaxBatchChars = 12000;
+constexpr size_t kMaxCumulativeStreamUtf8Bytes = 256u * 1024u;
 constexpr size_t kPreferredBreakSearchChars = 512;
 constexpr DWORD kMinimumImageOcrWatchdogMs = 90000;
 constexpr DWORD kMinimumDocumentOcrWatchdogMs = 150000;
@@ -495,6 +618,7 @@ bool TranslationCoordinator::Start(HWND owner, RECT sourceRect, HBITMAP hBitmap)
     // Configure the dark, final initial state before exposing the HWND.
     resultWindow_->Show(GetAppMainHwnd(),
         retainedWindowPositionValid ? &retainedWindowPosition : nullptr);
+    resultWindow_->SetReplacementTarget(nullptr, nullptr, 0, L"");
     translationEngine_ = dependencies_.translationEngine;
     active_ = true;
     StartOcrRecognition(generation_);
@@ -508,6 +632,105 @@ TranslationStartResult TranslationCoordinator::StartText(
     selection::SelectionContent content;
     content.plainText = std::move(sourceText);
     return StartSelection(owner, context, std::move(content));
+}
+
+TranslationStartResult TranslationCoordinator::OpenCompletedText(
+    HWND owner,
+    const TranslationLaunchContext& context,
+    std::wstring sourceText,
+    std::wstring translatedText,
+    const std::wstring& detectedSourceLanguage,
+    const std::wstring& resolvedTargetLanguage) {
+    if (shuttingDown_) {
+        return {false, TranslationStartError::ShuttingDown};
+    }
+    sourceText = NormalizeEditText(sourceText);
+    translatedText = NormalizeEditText(translatedText);
+    if (sourceText.empty() || translatedText.empty()) {
+        return StartText(owner, context, std::move(sourceText));
+    }
+    TranslationSettings latest = LoadTranslationSettings();
+    CleanupInvalid();
+    const bool reuseWindow = sourceMode_ == TranslationSourceMode::SelectedText &&
+        resultWindow_ && resultWindow_->CanReuse();
+    TranslationLaunchContext selectedContext = context;
+    selectedContext.mode = TranslationSourceMode::SelectedText;
+    TranslationRequest windowRequest;
+    windowRequest.sourceLanguage = NormalizeLanguageCode(latest.sourceLanguage, true);
+    windowRequest.targetLanguage = NormalizeLanguageCode(latest.targetLanguage, false);
+    windowRequest.preserveParagraphs = latest.preserveParagraphs;
+
+    std::unique_ptr<TranslationResultWindow> nextWindow;
+    if (!reuseWindow) {
+        try {
+            nextWindow = std::make_unique<TranslationResultWindow>(
+                windowRequest, selectedContext,
+                [this](TranslationResultWindow::Command command) {
+                    OnWindowCommand(command);
+                });
+        } catch (...) {
+            return {false, TranslationStartError::WindowCreationFailed};
+        }
+        if (!nextWindow || !nextWindow->IsValid()) {
+            return {false, TranslationStartError::WindowCreationFailed};
+        }
+    }
+
+    CancelActiveTranslation();
+    CancelOcrWatchdog();
+    CloseOcrDeliveryGate();
+    if (!reuseWindow) resultWindow_.reset();
+    ClearTranslationTextState();
+    ReleaseOcrSourceBitmap();
+    ocrEngine_.reset();
+    translationEngine_ = dependencies_.translationEngine;
+    ocrInFlight_ = false;
+    embeddedMode_ = false;
+    embeddedSink_ = nullptr;
+    sourceMode_ = TranslationSourceMode::SelectedText;
+    owner_ = owner;
+    sourceRect_ = selectedContext.anchorRect;
+    completionOcrMessage_ = 0;
+    completionTranslationMessage_ = selectedContext.routeToScreenshotSession
+        ? WM_APP_SCREENSHOT_TRANSLATION_DONE
+        : WM_APP_SELECTION_TRANSLATION_DONE;
+    settings_ = std::move(latest);
+    selectedSourceLanguage_ = windowRequest.sourceLanguage;
+    selectedTargetLanguage_ = windowRequest.targetLanguage;
+    detectedSourceLanguage_ = (detectedSourceLanguage.empty() || detectedSourceLanguage == L"und")
+        ? InferLocalSourceLanguage(sourceText, selectedSourceLanguage_)
+        : detectedSourceLanguage;
+    resolvedTargetLanguage_ = resolvedTargetLanguage.empty()
+        ? ResolveTargetLanguageForText(selectedTargetLanguage_, selectedSourceLanguage_, sourceText)
+        : resolvedTargetLanguage;
+    ++generation_;
+    active_ = false;
+    if (reuseWindow) {
+        resultWindow_->PrepareForReuse(selectedContext.anchorRect);
+    } else {
+        resultWindow_ = std::move(nextWindow);
+    }
+    resultWindow_->SetWorkflowGeneration(generation_);
+    resultWindow_->SetSourceLanguage(selectedSourceLanguage_);
+    resultWindow_->SetTargetLanguage(selectedTargetLanguage_);
+    resultWindow_->SetProviderSelection(settings_.activeProviderId);
+    resultWindow_->SetAlwaysOnTop(settings_.resultOnTop);
+    resultWindow_->SetShowWindowBorder(settings_.showWindowBorder);
+    resultWindow_->SetShowSourceText(settings_.showSourceText);
+    resultWindow_->SetRetryOcrMode(false);
+    resultWindow_->ClearTranslationElapsed();
+    resultWindow_->SetDetectedSourceLanguage(detectedSourceLanguage_);
+    resultWindow_->SetResolvedTargetLanguage(resolvedTargetLanguage_);
+    resultWindow_->SetShowNamingChips(settings_.showNamingChips);
+    resultWindow_->SetBusy(false);
+    resultWindow_->SetSourceText(sourceText);
+    resultWindow_->SetTranslationText(translatedText);
+    resultWindow_->SetStage(StageText(L"就绪", L"Ready"));
+    resultWindow_->Show(GetAppMainHwnd());
+    resultWindow_->SetReplacementTarget(
+        context.replacementTopLevel, context.replacementFocus,
+        context.replacementProcessId, sourceText);
+    return {true, TranslationStartError::None};
 }
 
 TranslationStartResult TranslationCoordinator::OpenTextEntry(
@@ -579,6 +802,7 @@ TranslationStartResult TranslationCoordinator::OpenTextEntry(
         resultWindow_->Show(GetAppMainHwnd());
     } else {
         settings_ = latest;
+        resultWindow_->SetReplacementTarget(nullptr, nullptr, 0, L"");
         resultWindow_->BeginTextEntry(reason);
         resultWindow_->Activate();
     }
@@ -659,6 +883,8 @@ TranslationStartResult TranslationCoordinator::StartSelection(
     CancelActiveTranslation();
     CancelOcrWatchdog();
     CloseOcrDeliveryGate();
+    ++generation_;
+    active_ = false;
     if (!reuseWindow) resultWindow_.reset();
     ClearTranslationTextState();
     ReleaseOcrSourceBitmap();
@@ -680,6 +906,7 @@ TranslationStartResult TranslationCoordinator::StartSelection(
     } else {
         resultWindow_ = std::move(nextWindow);
     }
+    resultWindow_->SetWorkflowGeneration(generation_);
     resultWindow_->SetSourceLanguage(windowRequest.sourceLanguage);
     resultWindow_->SetTargetLanguage(windowRequest.targetLanguage);
     resultWindow_->SetProviderSelection(settings_.activeProviderId);
@@ -693,10 +920,28 @@ TranslationStartResult TranslationCoordinator::StartSelection(
     resultWindow_->Show(GetAppMainHwnd(),
         retainedWindowPositionValid ? &retainedWindowPosition : nullptr);
     translationEngine_ = dependencies_.translationEngine;
+    const bool preferStreamingSelection =
+        settings_.streamingEnabled && ActiveEngineSupportsStreaming();
+    const std::wstring initialDisplayedSource =
+        (!hasStructuredPayload || !preferStreamingSelection || content.markdown.empty())
+            ? content.plainText : content.markdown;
+    resultWindow_->SetReplacementTarget(
+        context.replacementTopLevel, context.replacementFocus,
+        context.replacementProcessId, NormalizeEditText(initialDisplayedSource));
     if (!hasStructuredPayload) {
         StartTranslationForSource(content.plainText,
             settings_.sourceLanguage, settings_.targetLanguage);
         return {true, TranslationStartError::None};
+    }
+    if (preferStreamingSelection) {
+        const std::wstring streamSource = !content.markdown.empty()
+            ? content.markdown : content.plainText;
+        if (!streamSource.empty() &&
+            !SplitSourceText(streamSource, settings_.preserveParagraphs).chunks.empty()) {
+            StartTranslationForSource(streamSource,
+                settings_.sourceLanguage, settings_.targetLanguage);
+            return {true, TranslationStartError::None};
+        }
     }
 
     ++generation_;
@@ -875,6 +1120,24 @@ void TranslationCoordinator::HandleOcrDone(uint64_t generation, OcrOutput* resul
         ShowError(StageText(L"没有识别到可翻译文字。", L"No translatable text was recognized."));
         return;
     }
+    SourcePreprocessOptions preprocessOpts;
+    preprocessOpts.flattenNewlines = settings_.preprocessFlattenNewlines;
+    preprocessOpts.splitIdentifiers = settings_.preprocessSplitIdentifiers;
+    preprocessOpts.stripCodeComments = settings_.preprocessStripCodeComments;
+    preprocessOpts.stripMarkdown = settings_.preprocessStripMarkdown;
+    const std::wstring textForTranslation = preprocessOpts.AnyEnabled()
+        ? PreprocessTranslationSource(source, preprocessOpts)
+        : source;
+    if (preprocessOpts.AnyEnabled() && WideTrim(textForTranslation).empty()) {
+        if (resultWindow_ && resultWindow_->IsValid()) {
+            resultWindow_->SetSourceText(source);
+            resultWindow_->SetRetryOcrMode(false);
+        }
+        ShowError(StageText(
+            L"清理后的原文为空，请修改原文或调整预处理设置。",
+            L"Source text is empty after preprocessing. Adjust preprocessing settings or edit the source."));
+        return;
+    }
 
     // The result window owns user-selected values. A concrete target and any
     // provider detection are per-execution values, never replacements for
@@ -886,7 +1149,7 @@ void TranslationCoordinator::HandleOcrDone(uint64_t generation, OcrOutput* resul
         resultWindow_ && resultWindow_->IsValid()
             ? resultWindow_->TargetLanguage() : selectedTargetLanguage_, false);
     resolvedTargetLanguage_ = ResolveTargetLanguageForText(
-        selectedTargetLanguage_, selectedSourceLanguage_, source);
+        selectedTargetLanguage_, selectedSourceLanguage_, textForTranslation);
     request_.sourceLanguage = selectedSourceLanguage_;
     request_.targetLanguage = resolvedTargetLanguage_;
     if (selectedSourceLanguage_ != L"auto" && selectedSourceLanguage_ == resolvedTargetLanguage_) {
@@ -897,7 +1160,7 @@ void TranslationCoordinator::HandleOcrDone(uint64_t generation, OcrOutput* resul
     }
 
     request_.segments.clear();
-    const SourceSplitPlan sourcePlan = SplitSourceText(source, request_.preserveParagraphs);
+    const SourceSplitPlan sourcePlan = SplitSourceText(textForTranslation, request_.preserveParagraphs);
     segmentBreaksAfter_ = sourcePlan.breaksAfter;
     translationLeadingBreaks_ = sourcePlan.leadingBreaks;
     translationTrailingBreaks_ = sourcePlan.trailingBreaks;
@@ -918,6 +1181,9 @@ void TranslationCoordinator::HandleOcrDone(uint64_t generation, OcrOutput* resul
     ocrEngine_.reset();
     if (resultWindow_ && resultWindow_->IsValid()) {
         resultWindow_->SetTranslationText(L"");
+        resultWindow_->SetDetectedSourceLanguage(L"");
+        resultWindow_->SetResolvedTargetLanguage(resolvedTargetLanguage_);
+        resultWindow_->SetShowNamingChips(settings_.showNamingChips);
         resultWindow_->ClearTranslationElapsed();
         resultWindow_->SetBusy(true);
         resultWindow_->SetStage(StageText(L"正在翻译…", L"Translating..."));
@@ -953,6 +1219,45 @@ void TranslationCoordinator::HandleTranslationDone(
         return;
     }
 
+    // Async cold-start offline dictionary quick-lookup completion: if found,
+    // finalize immediately; if not found in the local dictionary, seamlessly
+    // fall through to the active translation engine batch.
+    if (!dictQuickLookupRequestId_.empty() && owned->requestId == dictQuickLookupRequestId_) {
+        dictQuickLookupRequestId_.clear();
+        translationOperation_.reset();
+        if (owned->success && !owned->translations.empty()) {
+            detectedSourceLanguage_ = L"en";
+            translatedBuffer_ += owned->translations.front().text;
+            completedTranslations_.push_back(owned->translations.front());
+            nextSegmentIndex_ = request_.segments.size();
+            FinalizePlainTranslation(generation);
+        } else if (owned->code != ErrorCode::Cancelled) {
+            BeginNextTranslationBatch(generation);
+        }
+        return;
+    }
+
+    // Incremental streaming update: update the result window in place without
+    // retiring the in-flight operation or advancing batch indices.
+    if (owned->streaming) {
+        if (owned->requestId.empty() || owned->requestId != currentBatchRequestId_) {
+            return;
+        }
+        if (owned->streamSeq != 0 && owned->streamSeq <= lastStreamSeq_) {
+            return;
+        }
+        if (owned->streamSeq != 0) lastStreamSeq_ = owned->streamSeq;
+        if (resultWindow_ && resultWindow_->IsValid() && !owned->partialText.empty()) {
+            if (!streamingStageShown_) {
+                streamingStageShown_ = true;
+                resultWindow_->SetStage(StageText(
+                    L"正在生成译文…", L"Generating translation..."));
+            }
+            resultWindow_->SetTranslationText(translatedBuffer_ + owned->partialText);
+        }
+        return;
+    }
+
     if (!owned->success) {
         // Error responses from older adapters historically omitted requestId;
         // keep those visible, but ignore a non-empty id that belongs to a
@@ -966,17 +1271,25 @@ void TranslationCoordinator::HandleTranslationDone(
         // translationOperation_ is only ever written on this thread. It must
         // also happen before invalidateCurrentTranslation(), which bumps
         // generation_ and would make a retry impossible.
-        if (TryRetryFailedTranslation(*owned, generation)) {
+        // Never silently retry after partial streamed text is already visible.
+        if (!streamingStageShown_ && owned->partialText.empty() &&
+            TryRetryFailedTranslation(*owned, generation)) {
             return;
         }
         if (!currentBatchRequestId_.empty()) {
             completedBatchRequestIds_.insert(currentBatchRequestId_);
         }
+        const std::wstring preservedPartial = !owned->partialText.empty()
+            ? (translatedBuffer_ + owned->partialText)
+            : translatedBuffer_;
         invalidateCurrentTranslation();
         RecordTranslationDiagnostic(L"failed", true, owned->code, owned->error,
             owned->requestId);
         ShowError(owned->error.empty()
             ? StageText(L"翻译失败。", L"Translation failed.") : owned->error);
+        if (resultWindow_ && resultWindow_->IsValid() && !preservedPartial.empty()) {
+            resultWindow_->SetTranslationText(preservedPartial);
+        }
         return;
     } else {
         // Validate against the batch that was actually sent rather than against
@@ -1062,22 +1375,32 @@ void TranslationCoordinator::HandleTranslationDone(
     // their source text; the rest consume the provider's translations in order,
     // so the last one wins the position where a short response ran out.
     std::wstring translated;
-    size_t consumed = 0;
     size_t index = nextSegmentIndex_;
-    while (index < lastIssuedBatch_.endIndex) {
-        if (IsUntranslatableIndex(index)) {
-            translated += request_.segments[index].text;
-            completedTranslations_.push_back(request_.segments[index]);
-        } else {
-            if (consumed >= owned->translations.size()) break;
-            translated += owned->translations[consumed].text;
-            completedTranslations_.push_back(owned->translations[consumed]);
-            ++consumed;
+    if (lastIssuedBatch_.mergedStreamingChunk) {
+        translated = owned->translations[0].text;
+        completedTranslations_.push_back(owned->translations[0]);
+        if (lastIssuedBatch_.endIndex > 0 &&
+            lastIssuedBatch_.endIndex - 1 < segmentBreaksAfter_.size()) {
+            translated += segmentBreaksAfter_[lastIssuedBatch_.endIndex - 1];
         }
-        if (index < segmentBreaksAfter_.size()) {
-            translated += segmentBreaksAfter_[index];
+        index = lastIssuedBatch_.endIndex;
+    } else {
+        size_t consumed = 0;
+        while (index < lastIssuedBatch_.endIndex) {
+            if (IsUntranslatableIndex(index)) {
+                translated += request_.segments[index].text;
+                completedTranslations_.push_back(request_.segments[index]);
+            } else {
+                if (consumed >= owned->translations.size()) break;
+                translated += owned->translations[consumed].text;
+                completedTranslations_.push_back(owned->translations[consumed]);
+                ++consumed;
+            }
+            if (index < segmentBreaksAfter_.size()) {
+                translated += segmentBreaksAfter_[index];
+            }
+            ++index;
         }
-        ++index;
     }
     if (translated.empty()) {
         invalidateCurrentTranslation();
@@ -1318,7 +1641,10 @@ void TranslationCoordinator::ClearTranslationTextState() {
     completedTranslations_.clear();
     nextSegmentIndex_ = 0;
     currentBatchRequestId_.clear();
+    dictQuickLookupRequestId_.clear();
     completedBatchRequestIds_.clear();
+    streamingStageShown_ = false;
+    lastStreamSeq_ = 0;
     translationStartedTick_ = 0;
     structuredPlan_.reset();
     structuredTranslationMode_ = StructuredTranslationMode::None;
@@ -1332,11 +1658,41 @@ void TranslationCoordinator::ClearTranslationTextState() {
 }
 
 void TranslationCoordinator::CancelActiveTranslation() {
+    if (streamThrottler_) {
+        streamThrottler_->Stop();
+        streamThrottler_.reset();
+    }
     if (translationOperation_) {
         translationOperation_->Cancel();
         translationOperation_->Join();
         translationOperation_.reset();
     }
+}
+
+bool TranslationCoordinator::ActiveEngineSupportsStreaming() const {
+    if (translationEngine_) {
+        return translationEngine_->SupportsStreaming();
+    }
+    const auto* profile = FindActiveTranslationProvider(settings_);
+    if (!profile) return false;
+    switch (profile->adapterKind) {
+    case TranslationAdapterKind::OpenAIChatCompletions:
+    case TranslationAdapterKind::DeepSeekChat:
+    case TranslationAdapterKind::OpenAIResponses:
+    case TranslationAdapterKind::XaiResponses:
+    case TranslationAdapterKind::GeminiGenerateContent:
+    case TranslationAdapterKind::OllamaChat:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool TranslationCoordinator::UsePlainTextStreaming() const {
+    if (structuredPlan_ || embeddedMode_ || !settings_.streamingEnabled) {
+        return false;
+    }
+    return translationEngine_ && translationEngine_->SupportsStreaming();
 }
 
 void TranslationCoordinator::CloseOcrDeliveryGate() {
@@ -1405,6 +1761,61 @@ void TranslationCoordinator::BeginTranslation(uint64_t generation) {
     if (resultWindow_ && resultWindow_->IsValid()) {
         resultWindow_->BeginTranslationElapsed();
     }
+    // Instant local offline dictionary quick-lookup for single English words -> zh-Hans
+    // when enabled and a local dictionary file is installed.
+    const bool allowDictQuickLookup =
+        !structuredPlan_ && !embeddedMode_ && settings_.offlineDictionaryQuickLookup &&
+        (request_.sourceLanguage == L"auto" || request_.sourceLanguage == L"en") &&
+        request_.targetLanguage == L"zh-Hans" && request_.segments.size() == 1 &&
+        !IsUntranslatableIndex(0) &&
+        IsSingleEnglishWordCandidate(request_.segments.front().text) &&
+        OfflineDictionaryStore::Shared().HasDictionaryFile();
+    if (allowDictQuickLookup) {
+        if (OfflineDictionaryStore::Shared().IsLoaded()) {
+            if (const auto entry = OfflineDictionaryStore::Shared().Lookup(request_.segments.front().text)) {
+                const std::wstring md = entry->FormatAsMarkdown();
+                detectedSourceLanguage_ = L"en";
+                translatedBuffer_ += md;
+                completedTranslations_.push_back({request_.segments.front().id, md});
+                nextSegmentIndex_ = request_.segments.size();
+                FinalizePlainTranslation(generation);
+                return;
+            }
+        } else {
+            // Cold-start decompression runs off the UI thread so the window paints immediately.
+            const std::wstring dictReqId = L"dict-quick-" + std::to_wstring(generation);
+            dictQuickLookupRequestId_ = dictReqId;
+            const std::wstring word = request_.segments.front().text;
+            const std::wstring segId = request_.segments.front().id;
+            auto foundMd = std::make_shared<std::wstring>();
+            const UINT completionMsg = completionTranslationMessage_;
+            const uint64_t sessionId = sessionId_;
+            translationOperation_ = AsyncHttpRequest::StartTask(
+                [word, foundMd](const std::atomic<bool>& cancelled) -> HttpResponse {
+                    if (cancelled.load()) return HttpResponse{0, {}, {}, {}, L"Request cancelled."};
+                    if (const auto entry = OfflineDictionaryStore::Shared().Lookup(word)) {
+                        *foundMd = entry->FormatAsMarkdown();
+                    }
+                    return HttpResponse{200, {}, {}, {}, {}};
+                },
+                [generation, dictReqId, segId, foundMd, completionMsg, sessionId](HttpResponse resp) {
+                    TranslationResult res;
+                    res.requestId = dictReqId;
+                    if (!resp.error.empty()) {
+                        res.code = ErrorCode::Cancelled;
+                        res.error = resp.error;
+                    } else if (!foundMd->empty()) {
+                        res.success = true;
+                        res.detectedSourceLanguage = L"en";
+                        res.translations.push_back({segId, *foundMd});
+                    } else {
+                        res.code = ErrorCode::EmptyContent;
+                    }
+                    PostTranslationResult(generation, std::move(res), completionMsg, sessionId);
+                });
+            return;
+        }
+    }
     BeginNextTranslationBatch(generation);
 }
 
@@ -1437,12 +1848,23 @@ void TranslationCoordinator::AppendUntranslatableRange(size_t begin, size_t end)
 void TranslationCoordinator::FinalizePlainTranslation(uint64_t generation) {
     translatedBuffer_ += translationTrailingBreaks_;
     currentBatchRequestId_.clear();
+    if (detectedSourceLanguage_.empty() || detectedSourceLanguage_ == L"und") {
+        // Infer source language locally when streaming endpoints do not return
+        // a structured detectedSourceLanguage field.
+        std::wstring sample;
+        for (const auto& seg : request_.segments) {
+            sample += seg.text;
+            if (sample.size() >= 1024) break;
+        }
+        detectedSourceLanguage_ = InferLocalSourceLanguage(sample, selectedSourceLanguage_);
+    }
     if (resultWindow_ && resultWindow_->IsValid()) {
         resultWindow_->SetBusy(false);
         const ULONGLONG elapsed = translationStartedTick_ == 0 ? 0 :
             GetTickCount64() - translationStartedTick_;
         resultWindow_->SetTranslationElapsed(static_cast<DWORD>(
             (std::min)(elapsed, static_cast<ULONGLONG>(MAXDWORD))));
+        resultWindow_->SetDetectedSourceLanguage(detectedSourceLanguage_);
         resultWindow_->SetStage(StageText(L"就绪", L"Ready"));
         resultWindow_->SetTranslationText(translatedBuffer_);
     }
@@ -1509,46 +1931,95 @@ void TranslationCoordinator::BeginNextTranslationBatch(uint64_t generation) {
     currentBatchRequestId_ = batch.requestId;
     batch.segments.clear();
     const auto* activeProvider = FindActiveTranslationProvider(settings_);
+    const bool plainTextStream = UsePlainTextStreaming();
     const bool singleSegmentOnly = activeProvider &&
         RequiresSingleSegmentRequests(*activeProvider);
+    lastIssuedBatch_.mergedStreamingChunk = false;
+    streamingStageShown_ = false;
     // Slice one batch as a *range* of the global segment list. Untranslatable
     // segments belong to the range but are never sent, so they do not consume
     // the character budget. A range with no translatable segment at all is
     // completed locally instead of issuing a request that has nothing to ask for.
-    for (;;) {
-        size_t rangeEnd = nextSegmentIndex_;
-        size_t characters = 0;
-        size_t batchSegments = 0;
-        while (rangeEnd < request_.segments.size()) {
-            if (IsUntranslatableIndex(rangeEnd)) {
-                ++rangeEnd;
+    if (plainTextStream) {
+        for (;;) {
+            size_t untranslatableEnd = nextSegmentIndex_;
+            while (untranslatableEnd < request_.segments.size() &&
+                   IsUntranslatableIndex(untranslatableEnd)) {
+                ++untranslatableEnd;
+            }
+            if (untranslatableEnd > nextSegmentIndex_) {
+                AppendUntranslatableRange(nextSegmentIndex_, untranslatableEnd);
+                nextSegmentIndex_ = untranslatableEnd;
+                if (nextSegmentIndex_ >= request_.segments.size()) {
+                    FinalizePlainTranslation(generation);
+                    return;
+                }
                 continue;
             }
-            const std::wstring& text = request_.segments[rangeEnd].text;
-            if (batchSegments > 0 && (singleSegmentOnly || characters + text.size() > kMaxBatchChars))
-                break;
-            characters += text.size();
-            ++batchSegments;
-            ++rangeEnd;
-            if (characters >= kMaxBatchChars)
-                break;
-        }
-        if (batchSegments == 0) {
-            AppendUntranslatableRange(nextSegmentIndex_, rangeEnd);
-            nextSegmentIndex_ = rangeEnd;
-            if (nextSegmentIndex_ >= request_.segments.size()) {
-                FinalizePlainTranslation(generation);
-                return;
+            // Merge contiguous translatable segments into a single streaming chunk
+            // (preserving paragraph breaks) so the LLM translates the whole block
+            // in one SSE stream with full cross-line context.
+            std::wstring merged;
+            size_t rangeEnd = nextSegmentIndex_;
+            while (rangeEnd < request_.segments.size() && !IsUntranslatableIndex(rangeEnd)) {
+                std::wstring piece;
+                if (rangeEnd > nextSegmentIndex_ && rangeEnd - 1 < segmentBreaksAfter_.size()) {
+                    for (const wchar_t ch : segmentBreaksAfter_[rangeEnd - 1]) {
+                        if (ch != L'\r') piece.push_back(ch);
+                    }
+                }
+                piece += request_.segments[rangeEnd].text;
+                if (rangeEnd > nextSegmentIndex_ &&
+                    merged.size() + piece.size() > kMaxBatchChars) {
+                    break;
+                }
+                merged += piece;
+                ++rangeEnd;
+                if (merged.size() >= kMaxBatchChars) break;
             }
-            continue;
+            batch.segments.push_back({request_.segments[nextSegmentIndex_].id, std::move(merged)});
+            batch.preferStreaming = true;
+            batch.plainTextStreamAllowed = true;
+            lastIssuedBatch_.endIndex = rangeEnd;
+            lastIssuedBatch_.mergedStreamingChunk = true;
+            break;
         }
-        for (size_t index = nextSegmentIndex_; index < rangeEnd; ++index) {
-            if (!IsUntranslatableIndex(index)) {
-                batch.segments.push_back(request_.segments[index]);
+    } else {
+        for (;;) {
+            size_t rangeEnd = nextSegmentIndex_;
+            size_t characters = 0;
+            size_t batchSegments = 0;
+            while (rangeEnd < request_.segments.size()) {
+                if (IsUntranslatableIndex(rangeEnd)) {
+                    ++rangeEnd;
+                    continue;
+                }
+                const std::wstring& text = request_.segments[rangeEnd].text;
+                if (batchSegments > 0 && (singleSegmentOnly || characters + text.size() > kMaxBatchChars))
+                    break;
+                characters += text.size();
+                ++batchSegments;
+                ++rangeEnd;
+                if (characters >= kMaxBatchChars)
+                    break;
             }
+            if (batchSegments == 0) {
+                AppendUntranslatableRange(nextSegmentIndex_, rangeEnd);
+                nextSegmentIndex_ = rangeEnd;
+                if (nextSegmentIndex_ >= request_.segments.size()) {
+                    FinalizePlainTranslation(generation);
+                    return;
+                }
+                continue;
+            }
+            for (size_t index = nextSegmentIndex_; index < rangeEnd; ++index) {
+                if (!IsUntranslatableIndex(index)) {
+                    batch.segments.push_back(request_.segments[index]);
+                }
+            }
+            lastIssuedBatch_.endIndex = rangeEnd;
+            break;
         }
-        lastIssuedBatch_.endIndex = rangeEnd;
-        break;
     }
     if (batch.segments.empty()) return;
     // A new batch restarts both retry quotas and the total-budget window. The
@@ -1592,17 +2063,51 @@ void TranslationCoordinator::IssueTranslationBatch(TranslationRequest batch) {
     const auto reviewDeliveryFailed = sourceMode_ == TranslationSourceMode::OcrReview
         ? ocrReviewDeliveryFailed_ : nullptr;
     const std::wstring batchRequestId = batch.requestId;
+    lastStreamSeq_ = 0;
     // Some adapters report configuration/content failures synchronously and
     // return no operation. Track that callback explicitly so a valid
     // synchronous result is not mistaken for a transport start failure.
     const auto completionObserved = std::make_shared<std::atomic<bool>>(false);
+    const size_t prefixUtf8Bytes = batch.preferStreaming ? WideToUtf8(translatedBuffer_).size() : 0;
+    const auto streamLimitExceeded = std::make_shared<std::atomic<bool>>(false);
+    const auto lastSafeMutex = std::make_shared<std::mutex>();
+    const auto lastSafePartial = std::make_shared<std::wstring>();
+    const auto activeOpWeak = std::make_shared<std::weak_ptr<AsyncHttpRequest>>();
+    const auto opWeakMutex = std::make_shared<std::mutex>();
+    std::shared_ptr<StreamProgressThrottler> throttler;
+    if (batch.preferStreaming) {
+        throttler = std::make_shared<StreamProgressThrottler>(
+            [generation, batchRequestId,
+             completionMessage = completionTranslationMessage_,
+             sessionId = sessionId_](uint64_t seq, const std::wstring& cumulativeText) {
+                TranslationResult partial;
+                partial.streaming = true;
+                partial.streamSeq = seq;
+                partial.requestId = batchRequestId;
+                partial.partialText = cumulativeText;
+                PostTranslationResult(generation, std::move(partial), completionMessage, sessionId);
+            });
+        streamThrottler_ = throttler;
+    }
     try {
-        translationOperation_ = engine->Translate(batch,
+        auto onDone =
             [engine, generation, resultWindow, batchRequestId, completionObserved, reviewDeliveryFailed,
+             throttler, streamLimitExceeded, lastSafeMutex, lastSafePartial,
              completionMessage = completionTranslationMessage_,
              sessionId = sessionId_](
                 TranslationResult result) {
+            if (throttler) throttler->Stop();
             completionObserved->store(true, std::memory_order_release);
+            if (streamLimitExceeded->load(std::memory_order_acquire)) {
+                result.success = false;
+                result.streaming = false;
+                result.code = ErrorCode::OutputTruncated;
+                result.error = S::IsChinese()
+                    ? L"译文过长，已停止生成；请缩短原文后重试。"
+                    : L"Translation exceeded the 256 KiB output limit and was stopped.";
+                std::lock_guard<std::mutex> lock(*lastSafeMutex);
+                result.partialText = *lastSafePartial;
+            }
             // A few legacy/custom adapters omit requestId on errors. The
             // coordinator already owns the batch id, so restore that
             // correlation before crossing the WM_APP boundary; stale errors
@@ -1625,8 +2130,58 @@ void TranslationCoordinator::IssueTranslationBatch(TranslationRequest batch) {
                     L"Translation completed, but the result window could not receive the result.",
                     false, reviewDeliveryFailed);
             }
-        });
+        };
+        if (batch.preferStreaming && throttler) {
+            translationOperation_ = engine->TranslateStreaming(
+                batch,
+                [throttler, prefixUtf8Bytes, streamLimitExceeded, lastSafeMutex, lastSafePartial,
+                 opWeakMutex, activeOpWeak](
+                    const std::wstring& /*reqId*/, const std::wstring& cumulativeText) {
+                    if (streamLimitExceeded->load(std::memory_order_acquire)) return;
+                    const size_t remainingBudget = prefixUtf8Bytes < kMaxCumulativeStreamUtf8Bytes
+                        ? (kMaxCumulativeStreamUtf8Bytes - prefixUtf8Bytes) : 0;
+                    // Fast path: worst-case UTF-8 expansion is 3 bytes per BMP UTF-16 unit.
+                    // Avoid allocating a full UTF-8 string on every chunk until near the cap.
+                    bool exceedsBudget = false;
+                    if (cumulativeText.size() > remainingBudget / 3) {
+                        const int exactBytes = cumulativeText.empty() ? 0 : WideCharToMultiByte(
+                            CP_UTF8, 0, cumulativeText.data(), static_cast<int>(cumulativeText.size()),
+                            nullptr, 0, nullptr, nullptr);
+                        if (exactBytes < 0 || static_cast<size_t>(exactBytes) > remainingBudget) {
+                            exceedsBudget = true;
+                        }
+                    }
+                    if (exceedsBudget) {
+                        streamLimitExceeded->store(true, std::memory_order_release);
+                        throttler->Stop();
+                        std::shared_ptr<AsyncHttpRequest> op;
+                        {
+                            std::lock_guard<std::mutex> lock(*opWeakMutex);
+                            op = activeOpWeak->lock();
+                        }
+                        if (op) op->Cancel();
+                        return;
+                    }
+                    {
+                        std::lock_guard<std::mutex> lock(*lastSafeMutex);
+                        *lastSafePartial = cumulativeText;
+                    }
+                    throttler->Push(cumulativeText);
+                },
+                std::move(onDone));
+            std::lock_guard<std::mutex> lock(*opWeakMutex);
+            *activeOpWeak = translationOperation_;
+            if (streamLimitExceeded->load(std::memory_order_acquire) && translationOperation_) {
+                translationOperation_->Cancel();
+            }
+        } else {
+            translationOperation_ = engine->Translate(batch, std::move(onDone));
+        }
     } catch (const std::exception&) {
+        if (streamThrottler_) {
+            streamThrottler_->Stop();
+            streamThrottler_.reset();
+        }
         translationOperation_.reset();
         if (!completionObserved->load(std::memory_order_acquire) &&
             ((resultWindow_ && resultWindow_->IsValid()) ||
@@ -1637,6 +2192,10 @@ void TranslationCoordinator::IssueTranslationBatch(TranslationRequest batch) {
         }
         return;
     } catch (...) {
+        if (streamThrottler_) {
+            streamThrottler_->Stop();
+            streamThrottler_.reset();
+        }
         translationOperation_.reset();
         if (!completionObserved->load(std::memory_order_acquire) &&
             ((resultWindow_ && resultWindow_->IsValid()) ||
@@ -1647,13 +2206,18 @@ void TranslationCoordinator::IssueTranslationBatch(TranslationRequest batch) {
         }
         return;
     }
-    if (!translationOperation_ &&
-        !completionObserved->load(std::memory_order_acquire) &&
-        ((resultWindow_ && resultWindow_->IsValid()) ||
-         (embeddedMode_ && embeddedSink_))) {
-        ShowError(StageText(
-            L"无法启动翻译请求，请检查 Provider 配置后重试。",
-            L"The translation request could not be started. Check the provider configuration and try again."));
+    if (!translationOperation_) {
+        if (streamThrottler_) {
+            streamThrottler_->Stop();
+            streamThrottler_.reset();
+        }
+        if (!completionObserved->load(std::memory_order_acquire) &&
+            ((resultWindow_ && resultWindow_->IsValid()) ||
+             (embeddedMode_ && embeddedSink_))) {
+            ShowError(StageText(
+                L"无法启动翻译请求，请检查 Provider 配置后重试。",
+                L"The translation request could not be started. Check the provider configuration and try again."));
+        }
     }
 }
 
@@ -1734,6 +2298,8 @@ bool TranslationCoordinator::TryRetryFailedTranslation(
     // for a completed request; this makes the lifetime explicit rather than
     // relying on the destructor's implicit Cancel+Join.
     CancelActiveTranslation();
+    streamingStageShown_ = false;
+    lastStreamSeq_ = 0;
     IssueTranslationBatch(lastIssuedBatch_.request);
     return true;
 }
@@ -1752,15 +2318,36 @@ bool TranslationCoordinator::StartTranslationForSource(
     const std::wstring normalizedSource = NormalizeLanguageCode(sourceLanguage, true);
     const std::wstring selectedTarget = NormalizeLanguageCode(targetLanguage, false);
     const std::wstring normalizedText = NormalizeEditText(source);
-    const SourceSplitPlan sourcePlan = SplitSourceText(normalizedText, settings_.preserveParagraphs);
+    SourcePreprocessOptions preprocessOpts;
+    preprocessOpts.flattenNewlines = settings_.preprocessFlattenNewlines;
+    preprocessOpts.splitIdentifiers = settings_.preprocessSplitIdentifiers;
+    preprocessOpts.stripCodeComments = settings_.preprocessStripCodeComments;
+    preprocessOpts.stripMarkdown = settings_.preprocessStripMarkdown;
+    const std::wstring textForTranslation = preprocessOpts.AnyEnabled()
+        ? PreprocessTranslationSource(normalizedText, preprocessOpts)
+        : normalizedText;
+    const SourceSplitPlan sourcePlan = SplitSourceText(textForTranslation, settings_.preserveParagraphs);
     if (sourcePlan.chunks.empty()) {
-        ShowError(StageText(L"请输入要翻译的文字。", L"Enter text to translate."));
+        if (resultWindow_ && resultWindow_->IsValid()) {
+            if (sourceMode_ != TranslationSourceMode::OcrReview) resultWindow_->SetSourceText(normalizedText);
+            resultWindow_->SetTranslationText(L"");
+            resultWindow_->SetDetectedSourceLanguage(L"");
+        }
+        ShowError(preprocessOpts.AnyEnabled()
+            ? StageText(L"清理后的原文为空，请修改原文或调整预处理设置。",
+                        L"Source text is empty after preprocessing. Adjust preprocessing settings or edit the source.")
+            : StageText(L"请输入要翻译的文字。", L"Enter text to translate."));
         return false;
     }
 
     const std::wstring resolvedTarget = ResolveTargetLanguageForText(
-        selectedTarget, normalizedSource, normalizedText);
+        selectedTarget, normalizedSource, textForTranslation);
     if (normalizedSource != L"auto" && normalizedSource == resolvedTarget) {
+        if (resultWindow_ && resultWindow_->IsValid()) {
+            if (sourceMode_ != TranslationSourceMode::OcrReview) resultWindow_->SetSourceText(normalizedText);
+            resultWindow_->SetTranslationText(L"");
+            resultWindow_->SetDetectedSourceLanguage(L"");
+        }
         ShowError(StageText(L"源语言和目标语言不能相同。",
                             L"Source and target languages must be different."));
         return false;
@@ -1794,6 +2381,9 @@ bool TranslationCoordinator::StartTranslationForSource(
             resultWindow_->BeginOcrReviewTranslation();
         }
         resultWindow_->SetTranslationText(L"");
+        resultWindow_->SetDetectedSourceLanguage(L"");
+        resultWindow_->SetResolvedTargetLanguage(resolvedTargetLanguage_);
+        resultWindow_->SetShowNamingChips(settings_.showNamingChips);
         resultWindow_->ClearTranslationElapsed();
         resultWindow_->SetBusy(true);
         resultWindow_->SetStage(StageText(L"正在翻译…", L"Translating..."));
@@ -2127,6 +2717,7 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
         ClearTranslationTextState();
         if (resultWindow_ && resultWindow_->IsValid()) {
             resultWindow_->SetBusy(false);
+            resultWindow_->FinalizeStreamingPreview();
             resultWindow_->SetRetryOcrMode(retryOcr);
             resultWindow_->SetStage(StageText(L"已取消", L"Cancelled"));
         }
@@ -2324,6 +2915,9 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
         resultWindow_->SetOcrRouteSelection(route);
         resultWindow_->SetRetryOcrMode(false);
         resultWindow_->SetTranslationText(L"");
+        resultWindow_->SetDetectedSourceLanguage(L"");
+        resultWindow_->SetResolvedTargetLanguage(resolvedTargetLanguage_);
+        resultWindow_->SetShowNamingChips(settings_.showNamingChips);
         resultWindow_->ClearTranslationElapsed();
         resultWindow_->SetBusy(true);
         resultWindow_->SetStage(StageText(L"正在识别文字…", L"Recognizing text..."));
@@ -2334,7 +2928,8 @@ void TranslationCoordinator::OnWindowCommand(TranslationResultWindow::Command co
     if (command == TranslationResultWindow::Command::Retranslate &&
         resultWindow_ && resultWindow_->IsValid()) {
         if (structuredPlan_ &&
-            resultWindow_->SourceText() == structuredPlan_->sourceMarkdown) {
+            NormalizeEditText(resultWindow_->SourceText()) ==
+                NormalizeEditText(structuredPlan_->sourceMarkdown)) {
             auto plan = structuredPlan_;
             ++generation_;
             active_ = true;

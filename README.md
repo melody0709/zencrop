@@ -1,4 +1,4 @@
-# ZenCrop v3.7.3
+# ZenCrop v3.7.4
 
 Browser webpage selection uses the optional [Chrome/Edge companion](extensions/browser-companion/README.md) (accessible via Settings ➔ General ➔ "Open Extension Folder..."); without it, standard full-window and manual box selection remain available with zero standby overhead.
 
@@ -55,7 +55,7 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 - **OCR & Document Parsing**: Four OCR engines — Windows OCR (built-in WinRT), **PP-OCRv6 Local** (ONNX Runtime CPU, small/medium models), **PaddleOCR-VL 1.6 Local** (llama.cpp VLM for complex layouts, formulas, tables, charts), and PaddleOCR Cloud (official API). Dual OCR hotkeys let you assign two engines to separate shortcuts. Includes PP-DocLayout layout detection, table/formula/chart/seal recognition, header/footer/footnote control, built-in model download manager (HuggingFace/ModelScope, resume, SHA-256 verification), idle auto-exit for local VLM, optional Recursive XY-Cut physical sorting for multi-column documents, and result-on-top floating window.
 - **OCR Dashboard**: Full-featured OCR workbench opened from the tray menu — persistent history with search/filter, image preview with zoom/pan and block highlighting, drag-and-drop image/folder import, PDF batch OCR with page range selection, batch queue monitoring with retry/recovery, Markdown/TXT/JSON output artifacts, WebView2 Markdown preview with KaTeX math, Mermaid diagrams, Chart.js, and HTML tables, Source/Preview toggle, and detected text/layout block overlay on source images.
 - **Quick OCR Results**: Open multiple editable result windows, change the OCR engine, and recognize the same capture again. Use **Translate** to open the translation card when needed. Plain text opens in the native editor. Rich results can use the WebView2 preview, with copy buttons for block formulas, code, and tables.
-- **Selection Translation**: Translate text selected in other applications with the customizable `Shift+A` hotkey. When no readable selection is found, the same non-modal result window opens a WYSIWYG input editor for typing or pasting text; move it aside and keep using `Shift+A` for later selections. Accessible-text acquisition is preferred; an optional simulated-copy fallback restores the previous clipboard contents. Results support direct machine-translation services and LLM providers.
+- **Selection Translation**: Translate text selected in other applications with the customizable `Shift+A` hotkey, with real-time **streaming output** across OpenAI Chat/Responses, Gemini, Ollama, and keyless Index-Translate. Choose either the full non-modal result window (with WYSIWYG fallback editor, **SAPI text-to-speech**, **Replace Original** clipboard-safe paste-back, and **coding naming chips** for `camelCase` / `snake_case` / `PascalCase` / `UPPER_SNAKE` / `kebab-case`) or the zero-button, zero-focus-stealing **Minimal Pure-Text Floating Overlay** supporting side-by-side multi-selection comparison, single-click copy, double-click expand, drag-to-pin, and `Ctrl+Wheel` / `Ctrl++/-/0` font zoom. Includes a bundled **offline MIT ECDICT English-Chinese dictionary** for instant single-word lookup, **Youdao Web** direct provider, configurable **source text preprocessors** (PDF/OCR line-break merge, camelCase/snake_case split, comment/Markdown stripping), and one-click **local LLM gateway discovery** (Ollama / LM Studio / vLLM). Accessible-text and browser-companion DOM acquisition are preferred; optional simulated-copy fallback restores the previous clipboard contents.
 - **Click to Accept**: Single-click accepts the smart suggestion; drag to manually draw a rectangle
 - **Crop Area Adjustment**: After drawing the crop rectangle, you can resize it by dragging edges/corners, move it by dragging inside, and double-click to confirm — no more accidental crops
   - **Arrow Key Control**: Fine-tune the crop box with keyboard in adjust mode — Arrow keys move 1px, Ctrl+Arrow expands, Shift+Arrow shrinks, Enter confirms
@@ -83,7 +83,7 @@ ZenCrop is rebuilt from scratch, runs completely standalone without PowerToys, a
 | `ESC` | Cancel current crop rectangle / cancel entire crop mode / close focused Thumbnail window |
 | Right-click tray icon | Open menu (toggle titlebar / OCR Dashboard / pin clipboard / restore click-through pins / close all pins / settings / exit) |
 
-> All global hotkeys are customizable in Settings (right-click tray → Settings), including optional hotkeys for Focused Window Capture, Current Fullscreen Capture, Delayed Capture, Pin Clipboard, and Toggle All Pins Click-Through.
+> All global hotkeys are customizable in Settings (right-click tray → Settings), including optional hotkeys for Focused Window Capture, Current Fullscreen Capture, Delayed Capture, Pin Clipboard, Toggle All Pins Click-Through, and Toggle Minimal Translation Overlay.
 > Inside screenshot **adjust mode**: `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z`) undo/redo, `Shift+D` pins the selection, `R` repeats the last selection, `F1` toggles shortcut hints, and double-clicking the dimension readout edits exact `X / Y / W / H`.
 
 ## Usage
@@ -138,8 +138,8 @@ Right-click the tray icon → **Settings** to open the tabbed settings dialog:
 - **Screenshot tab**: Output format (PNG/JPEG/BMP), JPEG quality, cursor inclusion, double-click confirm action, capture delay (`0/3/5s`), hide pinned images during capture, pin double-click/middle-click actions, keep editable vector annotations on pins, sync tool colors, crop guides, quick-save directory, filename template, annotation defaults (active tool, colors, pen widths, arrow style, text/font/watermark settings), toolbar layout (Always Show / More Tools / Always Hide), post-processing (rounded corners, shadow, border), and optional capture/pin hotkeys
 - **Always On Top tab**: Border visibility, color (system accent or custom), opacity, thickness, rounded corners, inset, AOT hotkey customization
 - **OCR tab**: OCR font size, result-on-top, OCR mode (Windows OCR / PP-OCRv6 Local / PaddleOCR-VL 1.6 Local / PaddleOCR Cloud), model directory with "Manage Models..." download button (HuggingFace/ModelScope, resume, SHA-256 verify), PP-OCRv6 variant (small/medium) & threads, PaddleOCR Cloud settings (PaddleOCR-VL-1.6, API URL/token, timeout), document parsing options (layout threshold profile, chart/image/seal recognition, header/footer/footnote control), dual OCR hotkey customization
-- **Translate tab**: Enable selection translation, configure the `Shift+A` hotkey and clipboard fallback, choose direct machine-translation or LLM providers, manage provider endpoints/models/credentials, and control result-window behavior
-  - Select **Index-Translate (Bilibili)** in **Settings → Translate → Provider** to translate selected text and OCR results without an API key. This experimental preset uses `Index-Translate-35B-A3B` and sends the text to Bilibili's public service.
+- **Translate tab**: Enable selection translation, configure the `Shift+A` hotkey, optional minimal-overlay toggle hotkey, and clipboard fallback, choose direct machine-translation (including **Youdao Web**) or LLM providers (with one-click **local gateway discovery**), manage provider endpoints/models/credentials, toggle streaming display, minimal pure-text floating overlay, auto-hide on blur, offline ECDICT instant lookup, coding naming chips, and source preprocessing options
+  - Select **Index-Translate (Bilibili)** in **Settings → Translate → Provider** to translate selected text and OCR results without an API key. This experimental preset uses `Index-Translate-35B-A3B` with streaming support and sends the text to Bilibili's public service.
 
 Local OCR engines require model files. Use the **Manage Models...** button in Settings → OCR to download them in-app. See [docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md](docs/03_ocr_system/00_OCR_MODEL_DOWNLOAD.md) for manual download instructions.
 
@@ -244,10 +244,21 @@ zencrop/
 │   │   │   ├── dashboard/                # Dashboard: history, batch, PDF, preview logic
 │   │   │   └── webview_assets/           # WebView2 static assets (KaTeX, Mermaid, Chart.js)
 │   │   └── templates/                    # PP-OCRv6 recognition dictionary (built-in)
-│   ├── translation/          # Selection translation & LLM/MT adapters
-│   │   ├── TranslationCoordinator.h/cpp  # Translation pipeline & coordinator
-│   │   ├── TranslationEngineFactory.h/cpp # Provider/engine factory
-│   │   └── TranslationSettingsPage.h/cpp # Translate & provider/prompt settings UI
+│   ├── selection/            # Selection acquisition & in-place replacement
+│   │   ├── SelectionTextAcquirer.h/cpp       # Browser DOM / UIA / clipboard acquisition
+│   │   ├── SelectionTranslationController.h/cpp # Selection-to-translation orchestration
+│   │   └── SelectionReplacementController.h/cpp # Clipboard-safe original text replacement
+│   ├── translation/          # Selection translation, streaming & LLM/MT adapters
+│   │   ├── TranslationCoordinator.h/cpp      # Translation pipeline & coordinator
+│   │   ├── TranslationEngineFactory.h/cpp    # Provider/engine factory
+│   │   ├── TranslationSseParser.h/cpp        # SSE / NDJSON / Gemini streaming parser
+│   │   ├── MinimalTranslationOverlayWindow.h/cpp # Zero-focus minimal pure-text floating overlay
+│   │   ├── OfflineDictionaryStore.h/cpp      # Bundled MIT ECDICT instant lookup store
+│   │   ├── TranslationSourcePreprocessor.h/cpp # Line-break, identifier & markup cleaner
+│   │   ├── TranslationNamingFormatter.h/cpp  # Coding identifier naming-style chips
+│   │   ├── TranslationSpeechPlayer.h/cpp     # Local Windows SAPI TTS playback
+│   │   ├── LocalGatewayDiscovery.h/cpp       # Local Ollama / LM Studio / vLLM discovery
+│   │   └── TranslationSettingsPage.h/cpp     # Translate & provider/prompt settings UI
 │   ├── net/                  # Network module
 │   │   ├── Network.h/cpp             # WinHTTP wrapper
 │   │   ├── TcpHelper.h/cpp           # TCP helper (port allocation)
@@ -256,6 +267,8 @@ zencrop/
 │   │   └── MiniHttpServer.h/cpp      # HTTP image server (preview cache)
 │   └── image/                # Bitmap codec
 │       └── BitmapCodec.h/cpp         # PNG/JPEG/BMP encoding/decoding
+├── assets/
+│   └── dict/                 # Offline MIT ECDICT dictionary subset (`ecdict.csv.gz` + `LICENSE.txt`)
 ├── third_party/
 │   └── miniz/                # miniz single-file ZIP library (model extraction)
 ├── build.bat             # MSVC build script

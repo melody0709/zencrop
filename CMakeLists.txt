@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.7.3)
+project(ZenCrop VERSION 3.7.4)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -405,6 +405,7 @@ add_library(zencrop_translate STATIC
     src/selection/ClipboardStructuredContentReader.h src/selection/ClipboardStructuredContentReader.cpp
     src/selection/ClipboardCopyTransaction.h src/selection/ClipboardCopyTransaction.cpp
     src/selection/SelectionTextAcquirer.h src/selection/SelectionTextAcquirer.cpp
+    src/selection/SelectionReplacementController.h src/selection/SelectionReplacementController.cpp
     src/selection/SelectionTranslationToastWindow.h src/selection/SelectionTranslationToastWindow.cpp
     src/selection/SelectionTranslationController.h src/selection/SelectionTranslationController.cpp
     src/translation/TranslationTypes.h
@@ -425,6 +426,11 @@ add_library(zencrop_translate STATIC
     src/translation/TranslationModelListing.h src/translation/TranslationModelListing.cpp
     src/translation/TranslationModelPickerDialog.h src/translation/TranslationModelPickerDialog.cpp
     src/translation/TranslationPromptComposer.h src/translation/TranslationPromptComposer.cpp
+    src/translation/TranslationSseParser.h src/translation/TranslationSseParser.cpp
+    src/translation/TranslationSourcePreprocessor.h src/translation/TranslationSourcePreprocessor.cpp
+    src/translation/TranslationNamingFormatter.h src/translation/TranslationNamingFormatter.cpp
+    src/translation/OfflineDictionaryStore.h src/translation/OfflineDictionaryStore.cpp
+    src/translation/LocalGatewayDiscovery.h src/translation/LocalGatewayDiscovery.cpp
     src/translation/OpenAICompatibleTranslationEngine.h src/translation/OpenAICompatibleTranslationEngine.cpp
     src/translation/MachineTranslationEngine.h src/translation/MachineTranslationEngine.cpp
     src/translation/TranslationEngineFactory.h src/translation/TranslationEngineFactory.cpp
@@ -436,6 +442,8 @@ add_library(zencrop_translate STATIC
     src/translation/TranslationResultWindow.ManualEntry.cpp
     src/translation/TranslationResultWindow.Lifecycle.cpp
     src/translation/TranslationResultWindow.StructuredSelection.cpp
+    src/translation/MinimalTranslationOverlayWindow.h src/translation/MinimalTranslationOverlayWindow.cpp
+    src/translation/TranslationSpeechPlayer.h src/translation/TranslationSpeechPlayer.cpp
     src/translation/TranslationCoordinator.h src/translation/TranslationCoordinator.cpp
     src/translation/TranslationCoordinator.StructuredSelection.cpp
     src/translation/TranslationSettingsCodec.h src/translation/TranslationSettingsCodec.cpp
@@ -450,6 +458,10 @@ target_link_libraries(zencrop_translate PUBLIC
     zencrop_ocr
     zencrop_platform
     zencrop_core
+    bcrypt
+    dwmapi
+    gdiplus
+    ole32
 )
 
 # ── L4 Feature UI static library ───────────────────────────────────────────

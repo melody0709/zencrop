@@ -80,6 +80,15 @@ void TranslationCoordinator::HandlePreparedStructuredSelection(
     }
     auto plan = std::make_shared<const selection::StructuredSelectionPlan>(
         std::move(parsed));
+    if (settings_.streamingEnabled && ActiveEngineSupportsStreaming() &&
+        !plan->sourceMarkdown.empty()) {
+        resultWindow_->UpdateReplacementOriginalSource(plan->sourceMarkdown);
+        StartTranslationForSource(
+            plan->sourceMarkdown, settings_.sourceLanguage,
+            settings_.targetLanguage);
+        return;
+    }
+    resultWindow_->UpdateReplacementOriginalSource(plan->sourceMarkdown);
     resultWindow_->SetSourceText(plan->sourceMarkdown);
     StartStructuredTranslation(
         std::move(plan), settings_.sourceLanguage,
@@ -197,6 +206,9 @@ void TranslationCoordinator::StartStructuredTranslation(
     }
 
     resultWindow_->SetTranslationText(L"");
+    resultWindow_->SetDetectedSourceLanguage(L"");
+    resultWindow_->SetResolvedTargetLanguage(resolvedTargetLanguage_);
+    resultWindow_->SetShowNamingChips(settings_.showNamingChips);
     resultWindow_->ClearTranslationElapsed();
     resultWindow_->SetBusy(true);
     resultWindow_->SetStage(StageText(L"正在翻译…", L"Translating..."));
@@ -333,6 +345,7 @@ void TranslationCoordinator::FinalizeStructuredTranslation(bool degraded) {
             GetTickCount64() - translationStartedTick_;
         resultWindow_->SetTranslationElapsed(static_cast<DWORD>((std::min)(
             elapsed, static_cast<ULONGLONG>(MAXDWORD))));
+        resultWindow_->SetDetectedSourceLanguage(detectedSourceLanguage_);
         resultWindow_->SetStage(degraded
             ? StageText(L"部分内容保留原文（格式已保护）",
                         L"Some text was kept in the source language; formatting is intact")

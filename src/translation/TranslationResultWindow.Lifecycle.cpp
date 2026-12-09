@@ -1,5 +1,6 @@
 #include "TranslationResultWindow.h"
 
+#include "TranslationSpeechPlayer.h"
 #include "core/Settings.h"
 #include "ocr/OcrMarkdownPreviewHost.h"
 #include "window/AlwaysOnTop.h"
@@ -22,18 +23,33 @@ void TranslationResultWindow::ResumeRetainedWindow() {
     sourcePreviewMetricsValid_ = translationPreviewMetricsValid_ = false;
     sourcePreviewRenderReady_ = translationPreviewRenderReady_ = false;
     sourcePreviewContentHeight_ = translationPreviewContentHeight_ = 0;
+    translationPreviewStreamSeeded_ = false;
     sourcePreviewSelectionGeneration_ = translationPreviewSelectionGeneration_ = 0;
     recentPreviewSelectionHost_ = PreviewSelectionHost::None;
     sourcePreviewEditorActive_ = false;
     sourcePreviewEditorContentUnits_ = 0;
     sourcePreviewEditorHasText_ = false;
     sourceDisplayMode_ = SourceDisplayMode::Preview;
+    detectedSourceLanguage_.clear();
+    resolvedTargetLanguage_.clear();
+    replacementTopLevel_ = nullptr;
+    replacementFocus_ = nullptr;
+    replacementProcessId_ = 0;
+    replacementOriginalSource_.clear();
+    namingChipsAvailable_ = false;
+    namingChipValues_.fill({});
+    namingChipToolTips_.fill({});
+    if (replaceOriginalButton_) ShowWindow(replaceOriginalButton_, SW_HIDE);
+    for (HWND chip : namingChipButtons_) {
+        if (chip) ShowWindow(chip, SW_HIDE);
+    }
     windowSizeManuallyAdjusted_ = false;
     windowSizeMoveActive_ = false;
     requestedWindowSizeValid_ = false;
     SetStage(L"");
     ClearTranslationElapsed();
     const auto settings = LoadTranslationSettings();
+    showNamingChips_ = settings.showNamingChips;
     sourceFontSize_ =
         (std::clamp)(settings.sourceFontSize, kTranslationSourceFontSizeMin, kTranslationSourceFontSizeMax);
     sourceEditFontSize_ = sourceFontSize_;
@@ -81,7 +97,27 @@ void TranslationResultWindow::CloseFromUser() {
     pendingStructuredSelectionCallback_ = {};
     CancelPendingStructuredSelection(L"closed");
     EndTextEntry();
+    if (speakSourceButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakSourceButton_));
+    }
+    if (speakTranslationButton_) {
+        TranslationSpeechPlayer::Shared().Stop(reinterpret_cast<uintptr_t>(speakTranslationButton_));
+    }
     SetBusy(false);
+    translationPreviewStreamSeeded_ = false;
+    detectedSourceLanguage_.clear();
+    resolvedTargetLanguage_.clear();
+    replacementTopLevel_ = nullptr;
+    replacementFocus_ = nullptr;
+    replacementProcessId_ = 0;
+    replacementOriginalSource_.clear();
+    namingChipsAvailable_ = false;
+    namingChipValues_.fill({});
+    namingChipToolTips_.fill({});
+    if (replaceOriginalButton_) ShowWindow(replaceOriginalButton_, SW_HIDE);
+    for (HWND chip : namingChipButtons_) {
+        if (chip) ShowWindow(chip, SW_HIDE);
+    }
     sourceSplitterDragging_ = false;
     sourceSplitterHot_ = false;
     if (GetCapture() == hwnd)

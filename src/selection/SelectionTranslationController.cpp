@@ -1,11 +1,14 @@
 #include "SelectionTranslationController.h"
 
 #include "AppMessages.h"
+#include "SelectionReplacementController.h"
 #include "core/HotkeyEdit.h"
 #include "core/Settings.h"
 #include "core/Strings.h"
+#include "translation/OfflineDictionaryStore.h"
 #include "translation/TranslationLaunchContext.h"
 #include "translation/TranslationPreflight.h"
+#include "translation/TranslationSpeechPlayer.h"
 
 #include <memory>
 #include <string>
@@ -75,6 +78,10 @@ bool SelectionTranslationController::CaptureTarget(
     snapshot.copyShortcutConflict = copyShortcutConflict;
     snapshot.generation = generation_;
     snapshot.deadlineTick = GetTickCount64() + kSelectionAcquireDeadlineMs;
+    lastCapturedTopLevel_ = topLevel;
+    lastCapturedFocus_ = snapshot.focusWindow;
+    lastCapturedProcessId_ = processId;
+    lastCapturedGeneration_ = generation_;
     return true;
 }
 
@@ -83,6 +90,7 @@ void SelectionTranslationController::Start(
     if (shuttingDown_ || triggerHotkey.IsEmpty()) return;
     ++generation_;
     acquirer_->Cancel();
+    minimalOverlays_.CancelPendingSingleClickCopies();
     translation_.CleanupInvalid();
     // A new generation supersedes any short-lived feedback from the previous
     // attempt. The reusable toast still coalesces repeated errors by resetting
@@ -109,6 +117,7 @@ void SelectionTranslationController::Start(
     const HotkeySettings hotkeys = LoadHotkeySettings();
     snapshot.copyFallbackEnabled =
         translationSettings.selectionCopyFallbackEnabled;
+    snapshot.preferPlainText = translationSettings.minimalOverlayMode;
     snapshot.copyShortcutConflict =
         translationSettings.selectionCopyFallbackEnabled &&
         HasExactCtrlCHotkey(hotkeys);
@@ -192,12 +201,53 @@ void SelectionTranslationController::HandleTranslationResult(
 
 void SelectionTranslationController::StartAcquiredSelection(
     SelectionAcquisitionResult result) {
+    const TranslationSettings latestSettings = LoadTranslationSettings();
+    const POINT cursor = result.cursor;
+    const ClipboardDisposition disposition = result.clipboardDisposition;
+    if (latestSettings.minimalOverlayMode && !result.content.plainText.empty() &&
+        result.content.plainText.size() <= 12000) {
+        const RECT anchor = result.anchorRect;
+        const HWND repTop = (lastCapturedGeneration_ == result.generation) ? lastCapturedTopLevel_ : nullptr;
+        const HWND repFocus = (lastCapturedGeneration_ == result.generation) ? lastCapturedFocus_ : nullptr;
+        const DWORD repPid = (lastCapturedGeneration_ == result.generation) ? lastCapturedProcessId_ : 0;
+        const HWND overlayHwnd = minimalOverlays_.ShowTranslation(
+            result.content.plainText,
+            anchor,
+            latestSettings,
+            [this, repTop, repFocus, repPid](const translation::MinimalOverlayHandover& handover) {
+                if (shuttingDown_) return;
+                translation::TranslationLaunchContext ctx;
+                ctx.mode = translation::TranslationSourceMode::SelectedText;
+                ctx.anchorRect = handover.anchorRect;
+                ctx.replacementTopLevel = repTop;
+                ctx.replacementFocus = repFocus;
+                ctx.replacementProcessId = repPid;
+                const auto start = (handover.hasCompletedTranslation && !handover.translatedText.empty())
+                    ? translation_.OpenCompletedText(
+                        deliveryWindow_, ctx,
+                        handover.sourceText, handover.translatedText,
+                        handover.detectedSourceLanguage, handover.resolvedTargetLanguage)
+                    : translation_.StartText(deliveryWindow_, ctx, handover.sourceText);
+                if (!start.started) {
+                    ShowPreflightError(start.error, CurrentCursor());
+                }
+            });
+        RECT overlayRect = {};
+        const bool hasOverlayRect = overlayHwnd && IsWindow(overlayHwnd) &&
+            GetWindowRect(overlayHwnd, &overlayRect);
+        ShowClipboardDispositionWarning(disposition, cursor, hasOverlayRect ? &overlayRect : nullptr);
+        return;
+    }
+
     translation::TranslationLaunchContext context;
     context.mode = translation::TranslationSourceMode::SelectedText;
     context.anchorRect = result.anchorRect;
+    if (lastCapturedGeneration_ == result.generation) {
+        context.replacementTopLevel = lastCapturedTopLevel_;
+        context.replacementFocus = lastCapturedFocus_;
+        context.replacementProcessId = lastCapturedProcessId_;
+    }
     result.content.requestGeneration = result.generation;
-    const POINT cursor = result.cursor;
-    const ClipboardDisposition disposition = result.clipboardDisposition;
     const auto start = translation_.StartSelection(
         deliveryWindow_, context, std::move(result.content));
     if (!start.started) {
@@ -238,14 +288,39 @@ void SelectionTranslationController::OpenManualEntry(
 }
 
 void SelectionTranslationController::NotifyHotkeyRegistrationFailed(
-    const HotkeyConfig& hotkey) {
+    const HotkeyConfig& hotkey, bool isMinimalToggle) {
     if (hotkey.IsEmpty() || shuttingDown_) return;
-    toast_.Show(StageText(
-        (L"划词翻译快捷键 " + hotkey.ToString() +
-            L" 已被其他程序占用，请在 Translate 设置页更换。").c_str(),
-        (L"The selection translation hotkey " + hotkey.ToString() +
-            L" is already in use. Change it on the Translate settings page.").c_str()),
-        CurrentCursor(), SelectionToastKind::Warning);
+    const std::wstring msg = isMinimalToggle
+        ? StageText(
+            (L"简约浮窗切换快捷键 " + hotkey.ToString() +
+                L" 已被其他程序占用，请在 Translate 设置页更换。").c_str(),
+            (L"The minimal overlay toggle hotkey " + hotkey.ToString() +
+                L" is already in use. Change it on the Translate settings page.").c_str())
+        : StageText(
+            (L"划词翻译快捷键 " + hotkey.ToString() +
+                L" 已被其他程序占用，请在 Translate 设置页更换。").c_str(),
+            (L"The selection translation hotkey " + hotkey.ToString() +
+                L" is already in use. Change it on the Translate settings page.").c_str());
+    toast_.Show(msg, CurrentCursor(), SelectionToastKind::Warning);
+}
+
+void SelectionTranslationController::ToggleMinimalOverlayMode() {
+    if (shuttingDown_) return;
+    const bool nextMode = !LoadTranslationSettings().minimalOverlayMode;
+    std::wstring saveError;
+    if (!UpdateMinimalOverlayMode(nextMode, &saveError)) {
+        toast_.Show(
+            saveError.empty()
+                ? StageText(L"无法保存简约模式设置。", L"Failed to save minimal overlay mode.")
+                : saveError,
+            CurrentCursor(), SelectionToastKind::Error);
+        return;
+    }
+    toast_.Show(
+        nextMode
+            ? StageText(L"已切换为简约纯译文浮窗模式", L"Minimal floating translation overlay enabled")
+            : StageText(L"已切回完整翻译结果窗口", L"Full translation result window restored"),
+        CurrentCursor(), SelectionToastKind::Info);
 }
 
 void SelectionTranslationController::ShowPreflightError(
@@ -393,13 +468,14 @@ void SelectionTranslationController::ShowAcquisitionError(
 }
 
 void SelectionTranslationController::ShowClipboardDispositionWarning(
-    ClipboardDisposition disposition, POINT anchor) {
+    ClipboardDisposition disposition, POINT anchor, const RECT* explicitAvoid) {
     // The result window was opened just before this call, and the mouse cursor
     // sits next to it, so an anchored toast would land on top of the translation
     // the user is waiting for.
     RECT resultWindow = {};
-    const RECT* avoid = translation_.ResultWindowRect(resultWindow)
-        ? &resultWindow : nullptr;
+    const RECT* avoid = explicitAvoid
+        ? explicitAvoid
+        : (translation_.ResultWindowRect(resultWindow) ? &resultWindow : nullptr);
     if (disposition == ClipboardDisposition::RestoreIncomplete) {
         toast_.Show(StageText(
             L"剪贴板原内容未能还原，可能被其他程序占用。",
@@ -423,7 +499,10 @@ void SelectionTranslationController::ShowClipboardDispositionWarning(
 }
 
 void SelectionTranslationController::CleanupInvalid() {
-    if (!shuttingDown_) translation_.CleanupInvalid();
+    if (!shuttingDown_) {
+        translation_.CleanupInvalid();
+        minimalOverlays_.CleanupClosed();
+    }
 }
 
 void SelectionTranslationController::Shutdown() {
@@ -431,6 +510,10 @@ void SelectionTranslationController::Shutdown() {
     shuttingDown_ = true;
     ++generation_;
     toast_.Hide();
+    minimalOverlays_.CloseAll();
+    ShutdownSelectionReplacement();
+    translation::TranslationSpeechPlayer::Shared().Shutdown();
+    translation::OfflineDictionaryStore::Shared().Shutdown();
     if (acquirer_) {
         acquirer_->Shutdown();
         acquirer_.reset();

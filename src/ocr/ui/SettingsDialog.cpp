@@ -315,6 +315,7 @@ bool ApplySettings(SettingsState* state) {
     CollectScreenshotPage(state->m_pages[4], state->draft);
 
     state->draft.pending.hotkeys.selectionTranslate = state->hotkeyDraft.hotkeys.selectionTranslate;
+    state->draft.pending.hotkeys.toggleMinimalTranslation = state->hotkeyDraft.hotkeys.toggleMinimalTranslation;
     // Needed before cross-page validation; CollectTranslationPageDraft below
     // reads the same checkbox into the page draft.
     state->draft.pending.translation.selectionCopyFallbackEnabled = state->hotkeyDraft.selectionCopyFallbackEnabled;

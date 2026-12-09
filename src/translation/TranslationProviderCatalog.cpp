@@ -362,6 +362,32 @@ std::vector<TranslationProviderPreset> BuildPresets() {
     deepLx.capabilities.maxSegmentsPerRequest = 1;
     deepLx.capabilities.maturity = ProviderMaturity::SelfHosted;
     deepLx.capabilities.policyRevision = 2;
+
+    auto offlineDictionary = buildMachinePreset(
+        L"offline-dictionary",
+        L"Offline Dictionary (ECDICT)",
+        L"http://127.0.0.1/offline-dictionary",
+        L"127.0.0.1",
+        MachineTranslationProtocol::OfflineDictionary);
+    offlineDictionary.capabilities.authModes = {TranslationAuthMode::None};
+    offlineDictionary.capabilities.requiresApiKey = false;
+    offlineDictionary.capabilities.loopbackHttpOnly = true;
+    offlineDictionary.capabilities.supportsBatch = false;
+    offlineDictionary.capabilities.maxSegmentsPerRequest = 1;
+    offlineDictionary.capabilities.maturity = ProviderMaturity::Supported;
+
+    auto youdaoWeb = buildMachinePreset(
+        L"youdao-web-community",
+        L"Youdao Web Dictionary",
+        L"https://dict.youdao.com/jsonapi_s?doctype=json&jsonversion=4",
+        L"dict.youdao.com",
+        MachineTranslationProtocol::YoudaoWeb);
+    youdaoWeb.capabilities.authModes = {TranslationAuthMode::None};
+    youdaoWeb.capabilities.requiresApiKey = false;
+    youdaoWeb.capabilities.supportsBatch = false;
+    youdaoWeb.capabilities.maxSegmentsPerRequest = 1;
+    youdaoWeb.capabilities.maturity = ProviderMaturity::Experimental;
+
     std::vector<TranslationProviderPreset> result = {
         deepseek,
         openai,
@@ -390,6 +416,8 @@ std::vector<TranslationProviderPreset> BuildPresets() {
         azure,
         microsoftCommunity,
         googleCommunity,
+        youdaoWeb,
+        offlineDictionary,
         deepLx,
     };
 

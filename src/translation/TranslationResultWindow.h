@@ -6,6 +6,7 @@
 #include <windows.h>
 #include "core/GdiHandles.h"
 
+#include <array>
 #include <atomic>
 #include <cstdint>
 #include <functional>
@@ -78,6 +79,13 @@ public:
     void SetOcrEngineRoute(const std::wstring& route);
     void SetSourceText(const std::wstring& text);
     void SetTranslationText(const std::wstring& text);
+    void FinalizeStreamingPreview();
+    void SetDetectedSourceLanguage(const std::wstring& sourceLanguage);
+    void SetResolvedTargetLanguage(const std::wstring& targetLanguage);
+    void SetShowNamingChips(bool show);
+    void SetReplacementTarget(HWND topLevel, HWND focus, DWORD processId,
+                              const std::wstring& originalSource);
+    void UpdateReplacementOriginalSource(const std::wstring& originalSource);
     void SetTranslationElapsed(DWORD elapsedMs);
     void ClearTranslationElapsed();
     void BeginOcrElapsed();
@@ -185,11 +193,25 @@ private:
     HWND modelCombo_ = nullptr;
     HWND copySourceButton_ = nullptr;
     HWND copyTranslationButton_ = nullptr;
+    HWND speakSourceButton_ = nullptr;
+    HWND speakTranslationButton_ = nullptr;
     HWND sourceEditorCancelButton_ = nullptr;
     HWND sourceEditorSaveButton_ = nullptr;
     HWND recognizeButton_ = nullptr;
     HWND retranslateButton_ = nullptr;
     HWND cancelButton_ = nullptr;
+    HWND replaceOriginalButton_ = nullptr;
+    HWND replacementTopLevel_ = nullptr;
+    HWND replacementFocus_ = nullptr;
+    DWORD replacementProcessId_ = 0;
+    std::wstring replacementOriginalSource_;
+    std::array<HWND, 5> namingChipButtons_{};
+    std::array<std::wstring, 5> namingChipValues_{};
+    std::array<std::wstring, 5> namingChipToolTips_{};
+    std::wstring detectedSourceLanguage_;
+    std::wstring resolvedTargetLanguage_;
+    bool showNamingChips_ = true;
+    bool namingChipsAvailable_ = false;
     // Quick OCR review: the single card's primary action and its footer status.
     HWND translateButton_ = nullptr;
     HWND sourceStatusLabel_ = nullptr;
@@ -261,6 +283,7 @@ private:
     bool translationPreviewMetricsValid_ = false;
     bool sourcePreviewRenderReady_ = false;
     bool translationPreviewRenderReady_ = false;
+    bool translationPreviewStreamSeeded_ = false;
     bool switchToSourceAfterDocumentSave_ = false;
     bool resolvingDocumentEditorSwitch_ = false;
     bool manualEntryMode_ = false;
@@ -360,6 +383,10 @@ private:
     static constexpr int kModelCombo = 3125;
     static constexpr int kTranslate = 3126;
     static constexpr int kSourceStatus = 3127;
+    static constexpr int kNamingChipBase = 3130; // 3130..3134 for 5 naming styles
+    static constexpr int kReplaceOriginal = 3135;
+    static constexpr int kSpeakSource = 3136;
+    static constexpr int kSpeakTranslation = 3137;
     static constexpr UINT_PTR kOcrElapsedTimer = 1;
     static constexpr UINT_PTR kResizeAnimationTimer = 2;
     static constexpr UINT_PTR kStructuredSelectionTimer = 3;
@@ -451,6 +478,9 @@ private:
     void CopyControlText(HWND control);
     void MarkDirty();
     void UpdateActionAvailability();
+    void RefreshNamingChips();
+    bool CanReplaceOriginalNow() const;
+    void TriggerReplaceOriginal();
     void UpdatePinAccessibleState();
     void InvokeCommandSafely(Command command) noexcept;
     void NotifyClose();
