@@ -21,6 +21,9 @@ Testing/
 /datetime
 /review_diff.patch
 
+# 基准测试的构建产物与样张副本（exe / dll / 导出图 / 图片），只保留报告与源码
+/benchmark/out/
+
 /reverse/
 /.research/
 /docs/screenshot/reverse_sources/
