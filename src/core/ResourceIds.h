@@ -373,3 +373,5 @@
 #define IDC_PADDLE_LOCAL_VERSION_LABEL      2412
 #define IDC_PADDLE_LOCAL_VERSION            2413
 #define IDC_DOC_USE_LAYOUT_DEFORM           2414
+#define IDC_OCR_PARAM_TARGET_LABEL          2415
+#define IDC_OCR_PARAM_TARGET                2416

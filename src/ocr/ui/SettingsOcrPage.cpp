@@ -690,9 +690,51 @@ void UpdateOcrAltIdleControls(HWND hPage) {
     EnableWindow(GetDlgItem(hPage, IDC_OCR_ALT_IDLE_UNIT), usesLlama);
 }
 
-void ApplyOcrModeFields(HWND hPage, const OcrSettings& s) {
-    int modeSel = (int)SendDlgItemMessageW(hPage, IDC_OCR_MODE, CB_GETCURSEL, 0, 0);
-    if (modeSel == 3) {
+// Which engine's parameters the shared rows below edit. Deliberately independent of
+// OCR Mode: tuning PaddleOCR-VL must not force the screenshot / quick OCR engine to
+// change, because that engine is what every Shift+X / toolbar / in-place run uses.
+enum class OcrParamTarget { PaddleVl = 0, PpOcrV6 = 1 };
+
+const wchar_t kSettingsOcrParamTargetProp[] = L"ZenCrop.SettingsOcrParamTarget";
+
+OcrParamTarget GetOcrParamTarget(HWND hPage) {
+    const int sel = (int)SendDlgItemMessageW(hPage, IDC_OCR_PARAM_TARGET, CB_GETCURSEL, 0, 0);
+    return sel == 1 ? OcrParamTarget::PpOcrV6 : OcrParamTarget::PaddleVl;
+}
+
+// CBN_SELCHANGE already carries the new selection, so the outgoing target that the
+// shared controls still hold has to come from the page, not from the combo.
+OcrParamTarget GetAppliedOcrParamTarget(HWND hPage) {
+    const auto stored = reinterpret_cast<INT_PTR>(
+        GetPropW(hPage, kSettingsOcrParamTargetProp));
+    if (stored == static_cast<INT_PTR>(OcrParamTarget::PpOcrV6)) {
+        return OcrParamTarget::PpOcrV6;
+    }
+    if (stored == static_cast<INT_PTR>(OcrParamTarget::PaddleVl)) {
+        return OcrParamTarget::PaddleVl;
+    }
+    return GetOcrParamTarget(hPage);
+}
+
+void SetAppliedOcrParamTarget(HWND hPage, OcrParamTarget target) {
+    SetPropW(hPage, kSettingsOcrParamTargetProp,
+        reinterpret_cast<HANDLE>(static_cast<INT_PTR>(target)));
+}
+
+void InitOcrParamTargetCombo(HWND hPage, const std::wstring& mode) {
+    HWND hCombo = GetDlgItem(hPage, IDC_OCR_PARAM_TARGET);
+    if (!hCombo) return;
+    const bool zh = S::IsChinese();
+    SendMessageW(hCombo, CB_RESETCONTENT, 0, 0);
+    SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)OcrRouteDisplayLabel(2, zh));
+    SendMessageW(hCombo, CB_ADDSTRING, 0, (LPARAM)OcrRouteDisplayLabel(3, zh));
+    // Default to the engine OCR Mode selects; local / cloud keep PP-OCRv6.
+    SendMessageW(hCombo, CB_SETCURSEL, mode == L"paddle_local" ? 0 : 1, 0);
+    SetAppliedOcrParamTarget(hPage, GetOcrParamTarget(hPage));
+}
+
+void ApplyOcrParamFields(HWND hPage, const OcrSettings& s, OcrParamTarget target) {
+    if (target == OcrParamTarget::PpOcrV6) {
         SetWindowTextW(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_LABEL), L"Model Dir:");
         SetWindowTextW(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT_LABEL), L"Variant:");
         SetWindowTextW(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_LABEL), L"Threads:");
@@ -708,37 +750,46 @@ void ApplyOcrModeFields(HWND hPage, const OcrSettings& s) {
         PopulatePaddleVlVersionCombo(hPage, s.paddleVlVersion);
         PopulatePaddlePromptCombo(hPage, s.paddleLocalPrompt);
     }
+    SetAppliedOcrParamTarget(hPage, target);
 }
 
-void CaptureOcrModeFields(HWND hPage, OcrSettings& settings) {
-    if (settings.mode != L"paddle_local" && settings.mode != L"ppocrv6_onnx") return;
+void CaptureOcrParamFields(HWND hPage, OcrSettings& settings, OcrParamTarget target) {
     wchar_t modelDir[MAX_PATH] = {};
     GetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DIR, modelDir, MAX_PATH);
     const int selection = static_cast<int>(SendDlgItemMessageW(
         hPage, IDC_PADDLE_LOCAL_PROMPT, CB_GETCURSEL, 0, 0));
-    if (settings.mode == L"ppocrv6_onnx") {
+    if (target == OcrParamTarget::PpOcrV6) {
         settings.ppocrv6ModelDir = modelDir;
         settings.ppocrv6Variant = selection == 1 ? L"medium" : L"small";
         settings.ppocrv6CpuThreads = ReadDlgIntClamped(hPage, IDC_PADDLE_LOCAL_PORT, 4, 1, 16);
-    } else {
-        const wchar_t* prompts[] = { L"OCR:", L"Table Recognition:",
-            L"Formula Recognition:", L"Chart Recognition:",
-            L"Seal Recognition:", L"Spotting:" };
-        settings.paddleLocalModelDir = modelDir;
-        settings.paddleVlVersion = GetPaddleVlVersionFromCombo(
-            GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION));
-        settings.paddleLocalPort = GetDlgItemInt(hPage, IDC_PADDLE_LOCAL_PORT, nullptr, FALSE);
-        settings.paddleLocalPrompt = selection >= 0 && selection < 6
-            ? prompts[selection] : L"OCR:";
+        return;
     }
+    const wchar_t* prompts[] = { L"OCR:", L"Table Recognition:",
+        L"Formula Recognition:", L"Chart Recognition:",
+        L"Seal Recognition:", L"Spotting:" };
+    settings.paddleLocalModelDir = modelDir;
+    settings.paddleVlVersion = GetPaddleVlVersionFromCombo(
+        GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION));
+    settings.paddleLocalPort = GetDlgItemInt(hPage, IDC_PADDLE_LOCAL_PORT, nullptr, FALSE);
+    settings.paddleLocalPrompt = selection >= 0 && selection < 6
+        ? prompts[selection] : L"OCR:";
+    // Idle minutes and document parsing belong to the VL target only, so they must be
+    // captured here: leaving them to the submit path would drop in-progress edits
+    // whenever the user switches the parameter target.
+    settings.paddleLocalIdleTimeoutMin =
+        ReadDlgIntClamped(hPage, IDC_PADDLE_LOCAL_IDLE_TIMEOUT, 10, 0, 240);
+    settings.enableDocParsing =
+        IsDlgButtonChecked(hPage, IDC_PADDLE_LOCAL_DOC) == BST_CHECKED;
 }
 
 void UpdateOcrControls(HWND hPage) {
-    int modeSel = (int)SendDlgItemMessageW(hPage, IDC_OCR_MODE, CB_GETCURSEL, 0, 0);
-    bool isLocal = (modeSel == 0);
-    bool isCloud = (modeSel == 1);
-    bool isPaddleLocal = (modeSel == 2);
-    bool isPPOcrV6 = (modeSel == 3);
+    const int modeSel = (int)SendDlgItemMessageW(hPage, IDC_OCR_MODE, CB_GETCURSEL, 0, 0);
+    const bool isLocal = (modeSel == 0);
+    const bool isCloud = (modeSel == 1);
+    // The parameter rows follow the edit target, never the selected engine.
+    const OcrParamTarget target = GetOcrParamTarget(hPage);
+    const bool isPaddleLocal = (target == OcrParamTarget::PaddleVl);
+    const bool isPPOcrV6 = (target == OcrParamTarget::PpOcrV6);
 
     int localShow = isLocal ? SW_SHOW : SW_HIDE;
     ShowWindow(GetDlgItem(hPage, IDC_OCR_LANGUAGE_LABEL), localShow);
@@ -757,17 +808,18 @@ void UpdateOcrControls(HWND hPage) {
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_TEST), cloudShow);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_CHART_RECOGNITION), cloudShow);
 
-    int plShow = (isPaddleLocal || isPPOcrV6) ? SW_SHOW : SW_HIDE;
-    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_LABEL), plShow);
-    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR), plShow);
-    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_BROWSE), plShow);
+    // Shared parameter rows stay visible for every engine: the edit target below
+    // OCR Mode decides which engine they edit.
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_LABEL), SW_SHOW);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR), SW_SHOW);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_BROWSE), SW_SHOW);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_DOWNLOAD), SW_SHOW);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION_LABEL), isPaddleLocal ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION), isPaddleLocal ? SW_SHOW : SW_HIDE);
-    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT_LABEL), plShow);
-    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT), plShow);
-    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_LABEL), plShow);
-    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT), plShow);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT_LABEL), SW_SHOW);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT), SW_SHOW);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_LABEL), SW_SHOW);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT), SW_SHOW);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_AUTO), isPaddleLocal ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_TEST), isPaddleLocal ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_IDLE_LABEL), isPaddleLocal ? SW_SHOW : SW_HIDE);
@@ -787,6 +839,7 @@ void UpdateOcrControls(HWND hPage) {
 void RelayoutOcrPage(HWND hPage, UINT dpi) {
     if (!hPage) return;
     int modeSel = (int)SendDlgItemMessageW(hPage, IDC_OCR_MODE, CB_GETCURSEL, 0, 0);
+    const OcrParamTarget target = GetOcrParamTarget(hPage);
 
     SettingsPageLayout layout(hPage, dpi);
 
@@ -804,7 +857,10 @@ void RelayoutOcrPage(HWND hPage, UINT dpi) {
     // Row 1: Mode + Manage Models
     layout.AddRowWithButton(IDC_OCR_MODE_LABEL, IDC_OCR_MODE, IDC_PADDLE_LOCAL_DIR_DOWNLOAD, 110);
 
-    // Dynamic mode rows:
+    // Row 2: which engine the parameter rows below edit (independent of OCR Mode)
+    layout.AddRow(IDC_OCR_PARAM_TARGET_LABEL, IDC_OCR_PARAM_TARGET);
+
+    // Engine-specific rows follow OCR Mode.
     if (modeSel == 0) {
         layout.AddRow(IDC_OCR_LANGUAGE_LABEL, IDC_OCR_LANGUAGE);
     } else if (modeSel == 1) {
@@ -825,7 +881,10 @@ void RelayoutOcrPage(HWND hPage, UINT dpi) {
         if (hTestBtn) MoveWindow(hTestBtn, layout.CtrlX() + sliderW + valW + layout.Scale(8), layout.CurrentY(), testW, layout.RowH(), TRUE);
         layout.AdvanceRow();
         layout.AddCheckbox(IDC_PADDLE_CHART_RECOGNITION);
-    } else if (modeSel == 2) {
+    }
+
+    // Parameter rows follow the edit target, never the selected engine.
+    if (target == OcrParamTarget::PaddleVl) {
         layout.AddRowWithButton(IDC_PADDLE_LOCAL_DIR_LABEL, IDC_PADDLE_LOCAL_DIR, IDC_PADDLE_LOCAL_DIR_BROWSE, 32);
         layout.AddRow(IDC_PADDLE_LOCAL_VERSION_LABEL, IDC_PADDLE_LOCAL_VERSION);
         layout.AddRow(IDC_PADDLE_LOCAL_PROMPT_LABEL, IDC_PADDLE_LOCAL_PROMPT);
@@ -851,7 +910,7 @@ void RelayoutOcrPage(HWND hPage, UINT dpi) {
         if (hDocCheck) MoveWindow(hDocCheck, layout.PadX(), layout.CurrentY(), docW, layout.RowH(), TRUE);
         if (hDocOptions) MoveWindow(hDocOptions, layout.PadX() + docW + layout.Scale(8), layout.CurrentY(), layout.Scale(80), layout.RowH(), TRUE);
         layout.AdvanceRow();
-    } else if (modeSel == 3) {
+    } else {
         layout.AddRowWithButton(IDC_PADDLE_LOCAL_DIR_LABEL, IDC_PADDLE_LOCAL_DIR, IDC_PADDLE_LOCAL_DIR_BROWSE, 32);
         layout.AddRow(IDC_PADDLE_LOCAL_PROMPT_LABEL, IDC_PADDLE_LOCAL_PROMPT);
         HWND hThrLabel = GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_LABEL);
@@ -887,6 +946,20 @@ void RelayoutOcrPage(HWND hPage, UINT dpi) {
     layout.Finish();
 }
 
+// Both the engine combo and the parameter-target combo change which rows exist, so
+// they share the scroll-reset + relayout tail.
+void RefreshOcrPageLayout(HWND hPage) {
+    SCROLLINFO si = { sizeof(si), SIF_POS };
+    GetScrollInfo(hPage, SB_VERT, &si);
+    if (si.nPos > 0) {
+        ScrollWindowEx(hPage, 0, si.nPos, nullptr, nullptr, nullptr, nullptr,
+            SW_ERASE | SW_INVALIDATE | SW_SCROLLCHILDREN);
+        si.nPos = 0;
+        SetScrollInfo(hPage, SB_VERT, &si, TRUE);
+    }
+    RelayoutOcrPage(hPage, GetPageDpi(hPage));
+}
+
 INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam) {
     switch (msg) {
     case WM_INITDIALOG: {
@@ -912,6 +985,7 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         else if (ocrInit.mode == L"paddle_local") modeSel = 2;
         else if (ocrInit.mode == L"ppocrv6_onnx") modeSel = 3;
         SendMessageW(hModeCombo, CB_SETCURSEL, modeSel, 0);
+        InitOcrParamTargetCombo(hPage, ocrInit.mode);
 
         HWND hLangCombo = GetDlgItem(hPage, IDC_OCR_LANGUAGE);
         for (int i = 0; i < 6; ++i) {
@@ -935,7 +1009,8 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         // I18N: 静态标签与动作按钮。技术字段名（API URL / Token / Timeout (s) / Model Dir /
         // Prompt / Port / Idle / Alt Model / Variant / Threads）按 §10.2 保留英文。
         SetDlgItemTextW(hPage, IDC_OCR_FONT_SIZE_LABEL, zhLabels ? L"字号：" : L"Font Size:");
-        SetDlgItemTextW(hPage, IDC_OCR_MODE_LABEL, zhLabels ? L"OCR 模式：" : L"OCR Mode:");
+        SetDlgItemTextW(hPage, IDC_OCR_MODE_LABEL, zhLabels ? L"快速 OCR：" : L"Quick OCR:");
+        SetDlgItemTextW(hPage, IDC_OCR_PARAM_TARGET_LABEL, zhLabels ? L"编辑参数：" : L"Edit Params:");
         SetDlgItemTextW(hPage, IDC_OCR_LANGUAGE_LABEL, zhLabels ? L"语言：" : L"Language:");
         SetDlgItemTextW(hPage, IDC_PADDLE_TASK_LABEL, zhLabels ? L"任务：" : L"Task:");
         SetDlgItemTextW(hPage, IDC_OCR_RESULT_ON_TOP, zhLabels ? L"结果窗口置顶" : L"Results on top");
@@ -988,7 +1063,7 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         SendDlgItemMessageW(hPage, IDC_HK_OCR_EDIT, WM_SETFONT, (WPARAM)pageFont, 0);
         SendDlgItemMessageW(hPage, IDC_HK_OCR_ALT_EDIT, WM_SETFONT, (WPARAM)pageFont, 0);
 
-        ApplyOcrModeFields(hPage, ocrInit);
+        ApplyOcrParamFields(hPage, ocrInit, GetOcrParamTarget(hPage));
         UpdateOcrControls(hPage);
         UpdateOcrAltIdleControls(hPage);
 
@@ -1004,6 +1079,7 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
 
     case WM_NCDESTROY:
         RemovePropW(hPage, kSettingsOcrPendingProp);
+        RemovePropW(hPage, kSettingsOcrParamTargetProp);
         RemovePropW(hPage, kSettingsHotkeyDraftProperty);
         break;
 
@@ -1024,28 +1100,34 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         }
         if (LOWORD(wParam) == IDC_OCR_MODE && HIWORD(wParam) == CBN_SELCHANGE) {
             if (pOcr) {
-                CaptureOcrModeFields(hPage, *pOcr);
+                CaptureOcrParamFields(hPage, *pOcr, GetAppliedOcrParamTarget(hPage));
                 int modeSel = (int)SendDlgItemMessageW(hPage, IDC_OCR_MODE, CB_GETCURSEL, 0, 0);
                 if (modeSel == 1) pOcr->mode = L"paddle_cloud";
                 else if (modeSel == 2) pOcr->mode = L"paddle_local";
                 else if (modeSel == 3) pOcr->mode = L"ppocrv6_onnx";
                 else pOcr->mode = L"local";
-                ApplyOcrModeFields(hPage, *pOcr);
+                // Follow the engine just picked so its parameters are the ones on
+                // screen; local / cloud leave the parameter target untouched.
+                if (modeSel == 2 || modeSel == 3) {
+                    SendDlgItemMessageW(hPage, IDC_OCR_PARAM_TARGET, CB_SETCURSEL,
+                        modeSel == 2 ? 0 : 1, 0);
+                }
+                ApplyOcrParamFields(hPage, *pOcr, GetOcrParamTarget(hPage));
             }
             UpdateOcrControls(hPage);
-            SCROLLINFO si = { sizeof(si), SIF_POS };
-            GetScrollInfo(hPage, SB_VERT, &si);
-            if (si.nPos > 0) {
-                ScrollWindowEx(hPage, 0, si.nPos, nullptr, nullptr, nullptr, nullptr, SW_ERASE | SW_INVALIDATE | SW_SCROLLCHILDREN);
-                si.nPos = 0;
-                SetScrollInfo(hPage, SB_VERT, &si, TRUE);
+            RefreshOcrPageLayout(hPage);
+            PropSheet_Changed(GetParent(hPage), hPage);
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDC_OCR_PARAM_TARGET && HIWORD(wParam) == CBN_SELCHANGE) {
+            if (pOcr) {
+                // The shared rows still hold the outgoing target, so capture before
+                // they are refilled; otherwise switching would drop in-progress edits.
+                CaptureOcrParamFields(hPage, *pOcr, GetAppliedOcrParamTarget(hPage));
+                ApplyOcrParamFields(hPage, *pOcr, GetOcrParamTarget(hPage));
             }
-            UINT dpi = 96;
-            HMODULE hUser32 = GetModuleHandleW(L"user32.dll");
-            auto pfnGetDpiForWindow = (UINT(WINAPI*)(HWND))GetProcAddress(hUser32, "GetDpiForWindow");
-            if (pfnGetDpiForWindow) dpi = pfnGetDpiForWindow(hPage);
-            if (dpi == 0) dpi = 96;
-            RelayoutOcrPage(hPage, dpi);
+            UpdateOcrControls(hPage);
+            RefreshOcrPageLayout(hPage);
             PropSheet_Changed(GetParent(hPage), hPage);
             return TRUE;
         }
@@ -1160,28 +1242,19 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
             return TRUE;
         }
         if (LOWORD(wParam) == IDC_PADDLE_LOCAL_DIR_DOWNLOAD) {
-            int modeSel = (int)SendDlgItemMessageW(hPage, IDC_OCR_MODE, CB_GETCURSEL, 0, 0);
+            // Manage Models serves the parameter target, not the selected engine.
+            const bool vlTarget = GetOcrParamTarget(hPage) == OcrParamTarget::PaddleVl;
             OcrModelBundleId initialBundle = OcrModelBundleId::PpOcrV6Small;
             std::wstring initialRoot;
-            if (modeSel == 2) {
+            if (vlTarget) {
                 initialBundle = (pOcr && NormalizeOcrVlVersionId(pOcr->paddleVlVersion) == L"paddleocr-vl-1.6")
                     ? OcrModelBundleId::PaddleOcrVl16
                     : OcrModelBundleId::PaddleOcrVl18;
                 if (pOcr) initialRoot = pOcr->paddleLocalModelDir;
-            } else if (modeSel == 3) {
-                initialBundle = (pOcr && WideToLower(pOcr->ppocrv6Variant) == L"medium")
+            } else if (pOcr) {
+                initialBundle = (WideToLower(pOcr->ppocrv6Variant) == L"medium")
                     ? OcrModelBundleId::PpOcrV6Medium
                     : OcrModelBundleId::PpOcrV6Small;
-                if (pOcr) {
-                    const std::wstring& md = pOcr->ppocrv6ModelDir;
-                    if (!md.empty()) {
-                        size_t pos = md.find_last_of(L"\\/");
-                        if (pos != std::wstring::npos && pos > 0) {
-                            initialRoot = md.substr(0, pos);
-                        }
-                    }
-                }
-            } else if (pOcr) {
                 const std::wstring& md = pOcr->ppocrv6ModelDir;
                 if (!md.empty()) {
                     size_t pos = md.find_last_of(L"\\/");
@@ -1197,7 +1270,7 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
             OcrModelInstallResult installResult;
             if (ShowOcrModelDownloadDialog(hPage, initialBundle, initialRoot, installResult)) {
                 if (pOcr) {
-                    CaptureOcrModeFields(hPage, *pOcr);
+                    CaptureOcrParamFields(hPage, *pOcr, GetAppliedOcrParamTarget(hPage));
                     if (!installResult.paddleLocalModelDir.empty()) pOcr->paddleLocalModelDir = installResult.paddleLocalModelDir;
                     if (!installResult.paddleVlVersion.empty()) pOcr->paddleVlVersion = installResult.paddleVlVersion;
                     if (!installResult.ppocrv6ModelDir.empty()) pOcr->ppocrv6ModelDir = installResult.ppocrv6ModelDir;
@@ -1206,7 +1279,7 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
                     if (!installResult.layoutModelFamily.empty() && pOcr->layoutModelFamily != L"auto") {
                         pOcr->layoutModelFamily = installResult.layoutModelFamily;
                     }
-                    ApplyOcrModeFields(hPage, *pOcr);
+                    ApplyOcrParamFields(hPage, *pOcr, GetOcrParamTarget(hPage));
                 }
                 PropSheet_Changed(GetParent(hPage), hPage);
             }
@@ -1346,15 +1419,14 @@ void CollectOcrPage(HWND page, SettingsDraft& draft) {
     const int timeout = static_cast<int>(SendDlgItemMessageW(page, IDC_PADDLE_TIMEOUT, TBM_GETPOS, 0, 0));
     draft.ocrPending.timeoutMs = timeout * 1000;
 
-    CaptureOcrModeFields(page, draft.ocrPending);
-    if (draft.ocrPending.mode == L"ppocrv6_onnx") {
+    // Only the edited target is captured; the other engine keeps its draft values,
+    // which capture-on-switch already wrote when the target last changed.
+    const OcrParamTarget target = GetOcrParamTarget(page);
+    CaptureOcrParamFields(page, draft.ocrPending, target);
+    if (target == OcrParamTarget::PpOcrV6) {
         draft.ocrPending.ppocrv6Provider = L"cpu";
         DowngradePPOcrV6PresetIfDiverged(draft.ocrPending);
     }
-    draft.ocrPending.paddleLocalIdleTimeoutMin =
-        ReadDlgIntClamped(page, IDC_PADDLE_LOCAL_IDLE_TIMEOUT, 10, 0, 240);
-    draft.ocrPending.enableDocParsing =
-        IsDlgButtonChecked(page, IDC_PADDLE_LOCAL_DOC) == BST_CHECKED;
     draft.ocrPending.ocrFontSize = ReadDlgIntClamped(page, IDC_OCR_FONT_SIZE, 12, 8, 32);
     draft.ocrPending.resultOnTop =
         IsDlgButtonChecked(page, IDC_OCR_RESULT_ON_TOP) == BST_CHECKED;
