@@ -761,7 +761,7 @@ void CaptureOcrParamFields(HWND hPage, OcrSettings& settings, OcrParamTarget tar
     if (target == OcrParamTarget::PpOcrV6) {
         settings.ppocrv6ModelDir = modelDir;
         settings.ppocrv6Variant = selection == 1 ? L"medium" : L"small";
-        settings.ppocrv6CpuThreads = ReadDlgIntClamped(hPage, IDC_PADDLE_LOCAL_PORT, 4, 1, 16);
+        settings.ppocrv6CpuThreads = ReadDlgIntClamped(hPage, IDC_PADDLE_LOCAL_PORT, 8, 1, 16);
         return;
     }
     const wchar_t* prompts[] = { L"OCR:", L"Table Recognition:",

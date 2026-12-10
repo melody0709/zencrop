@@ -458,7 +458,11 @@ struct OcrSettings {
     std::wstring ppocrv6ModelDir;
     std::wstring ppocrv6Variant = L"small";
     std::wstring ppocrv6Provider = L"cpu";
-    int ppocrv6CpuThreads = 4;
+    // 实测（2026-12-10，Ryzen 7 9700X 8C/16T，7 张样张交错 3 轮）：det / rec / layout
+    // 三条链路均在 **8 线程（= 物理核数）** 达到最优；16 线程因 SMT 争用反而更慢
+    // （layout V4 128 ms → 157 ms，det 123 ms → 146 ms，rec 74 ms → 92 ms）。
+    // 原默认 4 线程使 layout 慢 1.46×、rec 慢 1.21×、det 慢 1.08×。
+    int ppocrv6CpuThreads = 8;
     // 0 = Auto (resolved to 6 at runtime); 1..8 fixed batch size.
     int ppocrv6RecBatchSize = 1;
     // Scheme 1 Balanced default: min/64 short-side floor (native res for normal shots).

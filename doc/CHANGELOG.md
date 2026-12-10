@@ -1,5 +1,15 @@
 # Changelog
 
+## V3.7.8 (2026-12-10)
+
+- **OCR 推理线程预算修复与优化**（`LayoutEngine.cpp`、`OcrEngine.cpp`、`Settings.h`）：
+  - **修复版面分析线程数假生效缺陷**：`LayoutEngine` 创建 session 时硬编码 `SetIntraOpNumThreads(opts, 4)`，导致设置页调整 Threads 对 PP-DocLayoutV3/V4 完全无效；现改为读取 `ppocrv6CpuThreads`（`LoadOcrSettings()` 调用点前移到 session 创建之前，并移除原位置的重复调用）。
+  - **默认线程预算 4 → 8**：基于本机（Ryzen 7 9700X，8 物理核 / 16 逻辑核）7 张样张 × 3 runs × **交错 3 轮** 实测，det / rec / layout 三条链路**全部在 8 线程（= 物理核数）最优**，16 线程因 SMT 争用一律更慢。实测收益 **PP-DocLayoutV4 1.46×**（187.7 ms → 128.2 ms）、**PP-DocLayoutV3 1.31×**、**rec 1.21×**、**det 1.08×**。
+  - 线程预算上限同时受硬件约束：`clamp(setting, 1, min(16, 逻辑处理器数))`（`GetNativeSystemInfo`），避免在少核机器上默认 8 线程造成超订。
+  - **注**：已保存旧默认值 4 的既有用户不会自动获得新默认值，需在设置页手动调整 Threads 至 8。
+- **基线与方案文档**：`benchmark/ort-thread-baseline-2026-12-10.md`（完整数据与方法学）、`.plan/feat/ocr-inference-runtime-optimization-plan.md`。
+  - 方法学铁律：**顺序单轮扫描会给出错误结论**——首轮 1→2→4→8→16 顺序扫描误判 layout 16 线程最优（157 ms），ABBA 交错复测推翻为 8 线程最优（128 ms）。所有性能结论必须交错多轮。
+
 ## V3.7.7 (2026-12-10)
 
 - **`llama.cpp` 共享运行时稳定性升级至 `b11000`**（`OcrLlamaRuntimeCatalog.h`、`OcrModelRegistry.h`、`OcrModelDownloadTypes.h`、`OcrModelDownloadCatalog.cpp`、`OcrModelInstaller.cpp`、`setup_zencrop_models.ps1`）：

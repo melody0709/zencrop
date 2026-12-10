@@ -199,11 +199,22 @@ bool LayoutEngine::Initialize(const std::wstring& modelPath) {
     if (status) { g_ort->ReleaseStatus(status); return false; }
     m_env = env;
 
+    // 线程预算与 PP-OCRv6 共用同一设置项与同一套夹取规则（OcrEngine.cpp）。
+    // 此前此处硬编码 4，导致设置页调整 Threads 对版面分析完全无效（假生效）。
+    // 实测 layout V4 在 8 线程（物理核数）最优：4 线程 187.7 ms → 8 线程 128.2 ms（1.46×），
+    // 16 线程因 SMT 争用回退到 156.8 ms。
+    OcrSettings settings = LoadOcrSettings();
+    SYSTEM_INFO sysInfo = {};
+    GetNativeSystemInfo(&sysInfo);
+    const int hwCap = sysInfo.dwNumberOfProcessors > 0 ? (int)sysInfo.dwNumberOfProcessors : 16;
+    const int intraOpThreads =
+        (std::max)(1, (std::min)((std::min)(settings.ppocrv6CpuThreads, 16), hwCap));
+
     OrtSessionOptions* opts = nullptr;
     g_ort->CreateSessionOptions(&opts);
     g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
     g_ort->SetInterOpNumThreads(opts, 1);
-    g_ort->SetIntraOpNumThreads(opts, 4);
+    g_ort->SetIntraOpNumThreads(opts, intraOpThreads);
 
     OrtSession* session = nullptr;
     status = g_ort->CreateSession(env, modelPath.c_str(), opts, &session);
@@ -222,7 +233,6 @@ bool LayoutEngine::Initialize(const std::wstring& modelPath) {
     g_ort->GetAllocatorWithDefaultOptions(&allocator);
     m_allocator = allocator;
 
-    OcrSettings settings = LoadOcrSettings();
     m_modelPath = modelPath;
     m_modelBytes = GetFileByteSize(modelPath);
     m_modelSha256.clear();
