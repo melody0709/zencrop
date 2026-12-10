@@ -323,6 +323,18 @@ inline bool OcrModelRegistryFindPaddleVlServerForVersion(
         }
     }
 
+    // 1b. Tested-compatible older slot (only when the primary slot is absent).
+    if (runtimeDesc && runtimeDesc->fallbackSlotDir && runtimeDesc->fallbackSlotDir[0] != L'\0') {
+        const std::wstring fallbackRel =
+            WideJoinPath(L"shared\\llama", runtimeDesc->fallbackSlotDir);
+        for (const auto& base : bases) {
+            if (OcrModelRegistryFindPaddleVlServerInDirectory(
+                    WideJoinPath(base, fallbackRel), exePath)) {
+                return true;
+            }
+        }
+    }
+
     // 2. Dedicated version llama dir: <base>\<versionDir>\llama
     if (desc != nullptr) {
         for (const auto& base : bases) {

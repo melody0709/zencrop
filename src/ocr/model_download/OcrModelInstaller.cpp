@@ -35,10 +35,10 @@ std::wstring LlamaReceiptFileName(const OcrModelArtifactSpec& artifact)
             return desc->receiptFileName;
         }
     }
-    return L".zencrop-llama-b9128.receipt";
+    return L".zencrop-llama-b11000.receipt";
 }
 
-const std::array<const wchar_t*, 22>& LlamaRuntimeFiles()
+const std::array<const wchar_t*, 22>& LlamaRuntimeFilesB9128()
 {
     static const std::array<const wchar_t*, 22> kFiles = {
         L"ggml-base.dll",
@@ -65,6 +65,55 @@ const std::array<const wchar_t*, 22>& LlamaRuntimeFiles()
         L"llama-server.exe",
     };
     return kFiles;
+}
+
+// b11000 splits llama-server into a tiny launcher exe plus llama-server-impl.dll
+// and ships the generic OpenMP runtime as libomp.dll.  The ggml-cpu-* set is
+// identical to b9128, so only these entries differ.  The file set is per runtime
+// so a future slot never invalidates an older slot's whitelist.
+const std::array<const wchar_t*, 22>& LlamaRuntimeFilesB11000()
+{
+    static const std::array<const wchar_t*, 22> kFiles = {
+        L"ggml-base.dll",
+        L"ggml-cpu-alderlake.dll",
+        L"ggml-cpu-cannonlake.dll",
+        L"ggml-cpu-cascadelake.dll",
+        L"ggml-cpu-cooperlake.dll",
+        L"ggml-cpu-haswell.dll",
+        L"ggml-cpu-icelake.dll",
+        L"ggml-cpu-ivybridge.dll",
+        L"ggml-cpu-piledriver.dll",
+        L"ggml-cpu-sandybridge.dll",
+        L"ggml-cpu-sapphirerapids.dll",
+        L"ggml-cpu-skylakex.dll",
+        L"ggml-cpu-sse42.dll",
+        L"ggml-cpu-x64.dll",
+        L"ggml-cpu-zen4.dll",
+        L"ggml-rpc.dll",
+        L"ggml.dll",
+        L"libomp.dll",
+        L"llama-common.dll",
+        L"llama.dll",
+        L"llama-server-impl.dll",
+        L"mtmd.dll",
+    };
+    return kFiles;
+}
+
+// Required files for the runtime named by artifact.id (llama-server.exe is the
+// launcher and is appended for every runtime).
+std::vector<const wchar_t*> LlamaRuntimeFiles(const OcrModelArtifactSpec& artifact)
+{
+    std::vector<const wchar_t*> files;
+    if (OcrLlamaRuntimeEqualsNoCase(artifact.id, L"llama-b9128-cpu-x64")) {
+        const auto& legacy = LlamaRuntimeFilesB9128();
+        files.assign(legacy.begin(), legacy.end());
+        return files;
+    }
+    const auto& current = LlamaRuntimeFilesB11000();
+    files.assign(current.begin(), current.end());
+    files.push_back(L"llama-server.exe");
+    return files;
 }
 
 bool IsDirectory(const std::wstring& path)
@@ -309,10 +358,10 @@ std::string WideToAscii(const std::wstring& value)
     return ascii;
 }
 
-std::set<std::string> RequiredLlamaRuntimeNames()
+std::set<std::string> RequiredLlamaRuntimeNames(const OcrModelArtifactSpec& artifact)
 {
     std::set<std::string> names;
-    for (const wchar_t* name : LlamaRuntimeFiles()) names.insert(WideToAscii(name));
+    for (const wchar_t* name : LlamaRuntimeFiles(artifact)) names.insert(WideToAscii(name));
     return names;
 }
 
@@ -526,7 +575,7 @@ bool OcrModelInstaller::InstallLlamaRuntime(
         return false;
     }
 
-    const std::set<std::string> required = RequiredLlamaRuntimeNames();
+    const std::set<std::string> required = RequiredLlamaRuntimeNames(artifact);
     std::set<std::string> present;
     std::set<std::string> seen;
     std::uint64_t totalExpanded = 0;
@@ -738,7 +787,7 @@ static bool LlamaRuntimeInstalledInDir(
         receipt != WideToAscii(artifact.sha256) + "\n") {
         return false;
     }
-    for (const wchar_t* name : LlamaRuntimeFiles()) {
+    for (const wchar_t* name : LlamaRuntimeFiles(artifact)) {
         if (!IsRegularFile(WideJoinPath(runtimeRoot, name))) return false;
     }
     return true;
@@ -769,7 +818,7 @@ bool OcrModelInstaller::TrySeedSharedLlamaFromLegacy(
     const std::wstring targetRoot = WideJoinPath(modelRoot, artifact.relativeInstallPath);
     const std::wstring stageDir = targetRoot + L".seed.tmp";
     auto cleanupStage = [&]() {
-        for (const wchar_t* name : LlamaRuntimeFiles()) {
+        for (const wchar_t* name : LlamaRuntimeFiles(artifact)) {
             DeleteFileW(WideJoinPath(stageDir, name).c_str());
         }
         RemoveDirectoryW(stageDir.c_str());
@@ -779,7 +828,7 @@ bool OcrModelInstaller::TrySeedSharedLlamaFromLegacy(
         return false;
     }
 
-    for (const wchar_t* name : LlamaRuntimeFiles()) {
+    for (const wchar_t* name : LlamaRuntimeFiles(artifact)) {
         const std::wstring srcFile = WideJoinPath(sourceDir, name);
         const std::wstring dstTemp = WideJoinPath(stageDir, name);
         if (!CopyFileW(srcFile.c_str(), dstTemp.c_str(), FALSE)) {
@@ -791,7 +840,7 @@ bool OcrModelInstaller::TrySeedSharedLlamaFromLegacy(
         cleanupStage();
         return false;
     }
-    for (const wchar_t* name : LlamaRuntimeFiles()) {
+    for (const wchar_t* name : LlamaRuntimeFiles(artifact)) {
         if (!PublishFile(
                 WideJoinPath(stageDir, name),
                 WideJoinPath(targetRoot, name),

@@ -1,5 +1,11 @@
 # Changelog
 
+## V3.7.7 (2026-12-10)
+
+- **`llama.cpp` 共享运行时稳定性升级至 `b11000`**（`OcrLlamaRuntimeCatalog.h`、`OcrModelRegistry.h`、`OcrModelDownloadTypes.h`、`OcrModelDownloadCatalog.cpp`、`OcrModelInstaller.cpp`、`setup_zencrop_models.ps1`）：
+  - 基于多版本 A/B 实测，将默认共享运行时从 `b9128` 升级至 `b11000`（`shared\llama\b11000\`），修复 `b9128` 在双列公式文档上出现的贪心解码重复循环问题，同时避开 `b11232+`（含 `v1.1.1-dev`）CPU 视觉路径变更导致的双语混排内容丢失与幻觉回归。
+  - `OcrLlamaRuntimeCatalog` 与 `OcrModelRegistry` 新增 `fallbackSlotDir` 兜底机制，已安装旧版 `b9128` 的用户无需立即重下即可继续使用；`OcrModelInstaller` 改为按 `artifact.id` 维护 `b11000`（23 个文件）与 `b9128`（22 个文件）独立白名单。
+
 ## V3.7.6 (2026-12-10)
 
 - **PaddleOCR-VL 1.8 与 PP-DocLayoutV4 插件化多版本并存**（`OcrVlModelVersionCatalog.*`、`OcrLayoutModelCatalog.h`、`OcrLlamaRuntimeCatalog.h`、`PaddleDocLayoutPluginRegistry.*`、`PaddleDocLayoutV4Plugin.cpp`、`PaddleDocLayoutD2Ro.*`、`PaddleDocPageRectify.*`、`PaddleVlProtocolAdapter.*`）：

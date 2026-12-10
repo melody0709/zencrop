@@ -204,7 +204,7 @@ const std::vector<OcrModelBundleSpec>& OcrModelDownloadCatalog()
                     OcrModelArtifactKind::File,
                     L"https://modelscope.cn/api/v1/models/PaddlePaddle/PaddleOCR-VL-1.6-GGUF/repo?Revision=dea493a839bfee633c4014ddad016ab7f0336b6f&FilePath=PaddleOCR-VL-1.6-GGUF-mmproj.gguf"),
             },
-            { OcrModelBundleId::LlamaRuntimeB9128 },
+            { OcrModelBundleId::LlamaRuntimeB11000 },
             true,
         },
         {
@@ -231,7 +231,7 @@ const std::vector<OcrModelBundleSpec>& OcrModelDownloadCatalog()
                     OcrModelArtifactKind::File,
                     L"https://modelscope.cn/api/v1/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/repo?Revision=c4d04eb93b9ddd7f36bac9343710b4419affeb23&FilePath=PaddleOCR-VL-1.8-GGUF-mmproj.gguf"),
             },
-            { OcrModelBundleId::LlamaRuntimeB9128 },
+            { OcrModelBundleId::LlamaRuntimeB11000 },
             true,
         },
         {
@@ -273,18 +273,18 @@ const std::vector<OcrModelBundleSpec>& OcrModelDownloadCatalog()
             true,
         },
         {
-            OcrModelBundleId::LlamaRuntimeB9128,
-            L"llama_runtime_b9128",
-            L"llama.cpp Runtime (b9128)",
+            OcrModelBundleId::LlamaRuntimeB11000,
+            L"llama_runtime_b11000",
+            L"llama.cpp Runtime (b11000)",
             L"Shared pinned llama.cpp CPU runtime for PaddleOCR-VL 1.6 / 1.8",
             L"MIT",
             {
                 File(
-                    L"llama-b9128-cpu-x64",
-                    L"https://github.com/ggml-org/llama.cpp/releases/download/b9128/llama-b9128-bin-win-cpu-x64.zip",
-                    L"shared\\llama\\b9128",
-                    16061464ULL,
-                    L"75bf3dbeb83733b413c18216ad21e51afe4bd6ff8d3d516137f0b48353dccca5",
+                    L"llama-b11000-cpu-x64",
+                    L"https://github.com/ggml-org/llama.cpp/releases/download/b11000/llama-b11000-bin-win-cpu-x64.zip",
+                    L"shared\\llama\\b11000",
+                    18434702ULL,
+                    L"b6f6896d2e98c8af9ec89b2e05db05f469f295019a62446aa7472ce2b52abb29",
                     OcrModelArtifactKind::LlamaRuntimeZip),
             },
             {},
@@ -450,7 +450,7 @@ OcrModelInstallResult OcrModelDownloadBuildInstallResult(
             WideJoinPath(modelRoot, L"shared"), L"PP-DocLayoutV4.onnx");
         result.layoutModelFamily = L"pp_doclayout_v4";
         break;
-    case OcrModelBundleId::LlamaRuntimeB9128:
+    case OcrModelBundleId::LlamaRuntimeB11000:
         break;
     }
     return result;

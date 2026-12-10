@@ -11,7 +11,7 @@ enum class OcrModelBundleId {
     PaddleOcrVl18,
     DocLayout,
     DocLayoutV4,
-    LlamaRuntimeB9128,
+    LlamaRuntimeB11000,
 };
 
 // Mirror source preference for download URL ordering.

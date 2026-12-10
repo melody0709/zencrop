@@ -1,4 +1,4 @@
-# ZenCrop v3.7.6
+# ZenCrop v3.7.7
 
 Browser webpage selection uses the optional [Chrome/Edge companion](extensions/browser-companion/README.md) (accessible via Settings ➔ General ➔ "Open Extension Folder..."); without it, standard full-window and manual box selection remain available with zero standby overhead.
 

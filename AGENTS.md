@@ -38,6 +38,8 @@ ZenCrop 的构建、架构、踩坑规则等开发文档已迁移至 `docs/01_ar
 
 **v3.7.5** 落地截图取色器重构与 WASD/方向键 1px 精确操控（`HoverMagnifierWidget.*` GDI+ 32bpp PARGB 预乘绘制 + `Shift` 格式循环 + `hoverMagnifierFormatVersion=2` + `M` 键持久显隐）。
 
+**v3.7.7** 将 `llama.cpp` 默认共享运行时从 `b9128` 升级至 **b11000**（`shared\llama\b11000\`），修复双列公式文档贪心解码重复循环并避开 `b11232+` 双语混排内容丢失回归；`OcrLlamaRuntimeCatalog` 与 `OcrModelRegistry` 支持 `fallbackSlotDir = L"b9128"` 兜底，已装旧版用户可无缝继续使用，`OcrModelInstaller` 按 `artifact.id` 区分 `b11000`（23 文件）与 `b9128`（22 文件）白名单。
+
 **v3.7.6** 落地 **PaddleOCR-VL 1.8 与 PP-DocLayoutV4 插件化多版本并存与共享 llama.cpp 运行时**（方案 `.plan/feat/paddleocr-vl-1.8-plugin-versioning-plan.md` 与 `.plan/feat/llama-shared-runtime-versioning-plan.md`）：L0 新增 `OcrVlModelVersionCatalog.*`、`OcrLayoutModelCatalog.h`、`OcrLlamaRuntimeCatalog.h` 作为版本与共享运行时唯一权威（严格隔离 1.6 与 1.8，显式选定版本永不跨版本静默回退、同目录拒绝跨版本混配）；`LayoutEngine` 拆为薄宿主 + 家族插件（`PaddleDocLayoutV4Plugin` / 冻结 `V3` / `V2` / `Legacy`，`fetch_name_2` 张量契约校验，V4 接入四边形后处理、D²RO 排序与可选 `use_layout_deform` 纠偏，阈值对齐官方 `0.9 / 2.0°`）；共享运行时 `shared\llama\b9128\` 优先发现并在安装 1.8 时从老 `paddleocr-vl-1.6\llama` 原子本地迁移免重下；`ComposePaddleDocRecognitionGroup` 在文档模式多块垂直拼接时插入 `16px` 白色留白消除 V4 贴边导致的接缝公式双重下标错误；`llama-server` 显式传 `--ctx-size 32768 --parallel 3`（每槽 `11,008` tokens，对齐 `kMaxConcurrent=3`，实测内存 ~4.0 GB → ~2.26 GB 零精度损失），表格请求发 `"skip_special_tokens":false` 对齐 PaddleX 3.8；`Shift+Alt+X` 与 Dashboard 下拉框动态显示激活版本（移除 Dashboard `OCR:` 前缀），历史与批量/PDF manifest 持久化真实 `engineModelLabel`（老记录回退 `PaddleOCR-VL 1.6 Local`）。**未签收**：多 DPI / 真实拍照歪斜页纠偏与在线增量升级下载矩阵待实机签收。
 
 ## 可选公共参考仓库

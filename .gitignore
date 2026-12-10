@@ -35,3 +35,4 @@ tmp_*.py
 
 # 规划文档已纳入追踪，仅历史归档保留在本地
 /.plan/Archive/
+.tmp_ab/

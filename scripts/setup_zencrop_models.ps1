@@ -58,10 +58,10 @@ $script:ModelScopeBase = 'https://modelscope.cn/api/v1/models/{0}/repo?Revision=
 $script:HfBase = 'https://huggingface.co/{0}/resolve/{2}/{1}'
 
 # llama.cpp release（不参与镜像探测，固定 GitHub）
-$script:LlamaVersion = 'b9128'
+$script:LlamaVersion = 'b11000'
 $script:LlamaZipName = 'llama-{0}-bin-win-cpu-x64.zip' -f $script:LlamaVersion
 $script:LlamaZipUrl = 'https://github.com/ggml-org/llama.cpp/releases/download/{0}/{1}' -f $script:LlamaVersion, $script:LlamaZipName
-$script:LlamaZipSha256 = '75bf3dbeb83733b413c18216ad21e51afe4bd6ff8d3d516137f0b48353dccca5'
+$script:LlamaZipSha256 = 'b6f6896d2e98c8af9ec89b2e05db05f469f295019a62446aa7472ce2b52abb29'
 
 # ============================================================================
 # 配置：bundle 文件清单与期望 SHA-256
@@ -86,7 +86,7 @@ $script:BundleFiles = @{
     paddle_vl_16 = @(
         @{ Repo = 'PaddlePaddle/PaddleOCR-VL-1.6-GGUF'; Revision = '511b09642bb324401f15f97cc23bc67e8f0a291d'; File = 'PaddleOCR-VL-1.6-GGUF.gguf';         DestRel = 'paddleocr-vl-1.6\model\PaddleOCR-VL-1.6-GGUF.gguf';         Sha256 = 'f3ae46ec885050acf4b3d31944431e1fd90d50664fb09126af4a3c050ba14ee8' },
         @{ Repo = 'PaddlePaddle/PaddleOCR-VL-1.6-GGUF'; Revision = '511b09642bb324401f15f97cc23bc67e8f0a291d'; File = 'PaddleOCR-VL-1.6-GGUF-mmproj.gguf';  DestRel = 'paddleocr-vl-1.6\model\PaddleOCR-VL-1.6-GGUF-mmproj.gguf';  Sha256 = '204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a' }
-        # llama-server.exe + ggml*.dll 从 GitHub release zip 解压到 shared\llama\b9128，单独处理
+        # llama-server.exe + ggml*.dll 从 GitHub release zip 解压到 shared\llama\b11000，单独处理
     )
     paddle_vl_18 = @(
         @{ Repo = 'PaddlePaddle/PaddleOCR-VL-1.8-GGUF'; Revision = '160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2'; File = 'PaddleOCR-VL-1.8-GGUF.gguf';         DestRel = 'paddleocr-vl-1.8\model\PaddleOCR-VL-1.8-GGUF.gguf';         Sha256 = '01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac' },

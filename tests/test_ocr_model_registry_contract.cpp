@@ -78,9 +78,9 @@ static void TestDownloadCatalog() {
     Expect(vl != nullptr, "find PaddleOCR-VL download bundle");
     Expect(vl && vl->artifacts.size() == 2, "PaddleOCR-VL 1.6 direct artifact count");
     Expect(vl && vl->requiredDependencies.size() == 1 &&
-        vl->requiredDependencies[0] == OcrModelBundleId::LlamaRuntimeB9128,
+        vl->requiredDependencies[0] == OcrModelBundleId::LlamaRuntimeB11000,
         "PaddleOCR-VL 1.6 shared llama dependency");
-    Expect(vl && OcrModelDownloadBundleBytes(*vl) == 1833601080ULL,
+    Expect(vl && OcrModelDownloadBundleBytes(*vl) == 1835974318ULL,
         "PaddleOCR-VL pinned download bytes");
 
     const auto smallResult = OcrModelDownloadBuildInstallResult(
