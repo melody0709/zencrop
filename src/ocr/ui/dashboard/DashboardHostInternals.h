@@ -117,3 +117,5 @@ void PopulateOcrModeCombo(
     HWND combo,
     const std::wstring& selectedMode,
     bool includeDashboardPrefix = false);
+std::wstring DashboardActiveOcrModeLabel(const std::wstring& mode);
+std::wstring DashboardPendingEngineModelLabel(const std::wstring& engineMode);

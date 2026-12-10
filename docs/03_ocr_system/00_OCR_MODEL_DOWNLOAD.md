@@ -1,13 +1,13 @@
 # ZenCrop OCR 模型下载指南
 
-更新日期：2026-07-30
+更新日期：2026-12-10
 
 ZenCrop 的 MSI/Portable 包不内置 OCR 模型。产品内的模型安装由原生 C++ 下载管理器完成，不依赖 PowerShell、Python、PyYAML 或外部解压命令。
 
 ## 应用内安装
 
 1. 打开 `Settings -> OCR`。
-2. 选择 `PaddleOCR-VL 1.6 Local` 或 `PP-OCRv6 Local`。
+2. 选择 `PaddleOCR-VL 1.8 Local` / `PaddleOCR-VL 1.6 Local` 或 `PP-OCRv6 Local`。
 3. 点击 `Manage Models...`。
 4. 选择 bundle 和模型根目录，然后点击 `Download`。
 5. 安装一个或多个 bundle 后关闭管理器；返回的非空路径只更新当前设置草稿，最终仍由设置页的 Apply 提交。
@@ -20,8 +20,12 @@ ZenCrop 的 MSI/Portable 包不内置 OCR 模型。产品内的模型安装由�
 |---|---|---:|---|
 | `pp_ocrv6_small` | small det + rec ONNX | 31,039,890 | `pp-ocrv6\small` |
 | `pp_ocrv6_medium` | medium det + rec ONNX | 138,587,816 | `pp-ocrv6\medium` |
-| `paddle_vl_16` | VL model、mmproj、llama.cpp b9128 runtime | 1,833,601,080 | `paddleocr-vl-1.6` |
+| `paddle_vl_16` | VL 1.6 model + mmproj（自动依赖共享 llama.cpp b9128） | 1,817,539,616 | `paddleocr-vl-1.6\model` + `shared\llama\b9128` |
+| `paddle_vl_18` | VL 1.8 model + mmproj（自动依赖共享 llama.cpp b9128） | 1,817,539,296 | `paddleocr-vl-1.8\model` + `shared\llama\b9128` |
 | `doc_layout` | PP-DocLayoutV3 ONNX | 130,502,049 | `shared\PP-DocLayoutV3.onnx` |
+| `doc_layout_v4` | PP-DocLayoutV4 ONNX（quad + D²RO + 页面纠偏） | 136,864,450 | `shared\PP-DocLayoutV4.onnx` |
+
+> **共享运行时免重下**：`llama.cpp b9128` 已拆为内部共享依赖（`shared\llama\b9128\`）。老用户已有已校验的 `paddleocr-vl-1.6\llama\` 时，安装 `paddle_vl_18` 会先本地原子迁入共享目录，跳过 16 MB 运行时重复下载。
 
 PP-OCRv6 字典不从网络生成。ZenCrop 随运行时发布固定的 `ocr_templates\ppocrv6_rec_dict.txt`，安装时验证其 74,947 字节和 SHA-256，再复制到所选 variant 并由 C++ 原子生成 `manifest.json`。
 
@@ -35,10 +39,13 @@ PP-OCRv6 字典不从网络生成。ZenCrop 随运行时发布固定的 `ocr_tem
 | small rec | `PaddlePaddle/PP-OCRv6_small_rec_onnx@b8f84f0b80c529de40b4fbb3544b84fa7233a513` | `5435fd747c9e0efe15a96d0b378d5bd157e9492ed8fd80edf08f30d02fa24634` |
 | medium det | `PaddlePaddle/PP-OCRv6_medium_det_onnx@61323801669c338b7891481ec7bac61ce31b576a` | `eb13b44b25bb36f89528b68720af8a61d9cf381176107f465db1757b65d086e1` |
 | medium rec | `PaddlePaddle/PP-OCRv6_medium_rec_onnx@50c7eacafc52fa7bcf4194e8cd08e46f8558504b` | `9c09abf0957f7968c7586464b7397b84ad2387a0497a351af40e9acc71b673ba` |
-| VL model | `PaddlePaddle/PaddleOCR-VL-1.6-GGUF@511b09642bb324401f15f97cc23bc67e8f0a291d` | `f3ae46ec885050acf4b3d31944431e1fd90d50664fb09126af4a3c050ba14ee8` |
-| VL mmproj | 同上 | `204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a` |
+| VL 1.6 model | `PaddlePaddle/PaddleOCR-VL-1.6-GGUF@511b09642bb324401f15f97cc23bc67e8f0a291d` | `f3ae46ec885050acf4b3d31944431e1fd90d50664fb09126af4a3c050ba14ee8` |
+| VL 1.6 mmproj | 同上 | `204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a` |
+| VL 1.8 model | `PaddlePaddle/PaddleOCR-VL-1.8-GGUF@160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2` | `01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac` |
+| VL 1.8 mmproj | 同上 | `7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567` |
 | llama.cpp runtime ZIP | GitHub release `b9128` | `75bf3dbeb83733b413c18216ad21e51afe4bd6ff8d3d516137f0b48353dccca5` |
-| DocLayout | `PaddlePaddle/PP-DocLayoutV3_onnx@46bbdf188bb0a772c08aed74882ce7e51a8f1ea6` | `45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba` |
+| DocLayout V3 | `PaddlePaddle/PP-DocLayoutV3_onnx@46bbdf188bb0a772c08aed74882ce7e51a8f1ea6` | `45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba` |
+| DocLayout V4 | `PaddlePaddle/PP-DocLayoutV4_onnx@70eac53301e3c064b848e7c9ec89b30a6f8d65ff` | `88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a` |
 
 当前 catalog 只使用满足不可变 revision 要求的 HTTPS 源。每个 artifact（llama.cpp runtime ZIP 除外）同时携带 HuggingFace commit hash URL 和 ModelScope commit hash URL 两个镜像；llama.cpp runtime ZIP 只有 GitHub release tag 单源（ModelScope 上没有对应 release）。
 
@@ -54,8 +61,10 @@ PP-OCRv6 字典不从网络生成。ZenCrop 随运行时发布固定的 `ocr_tem
 | small rec | `b8f84f0b80c529de40b4fbb3544b84fa7233a513` | `ba215b1cc49d9ed4459d161b96778e8643fe0c1f` |
 | medium det | `61323801669c338b7891481ec7bac61ce31b576a` | `8cb026ecab7a28b7f7e479dccd7f93ebe3ff47c1` |
 | medium rec | `50c7eacafc52fa7bcf4194e8cd08e46f8558504b` | `4b0e4965d5d68d048ec6ff9e1fdaaaaed0b7abd5` |
-| VL model + mmproj | `511b09642bb324401f15f97cc23bc67e8f0a291d` | `dea493a839bfee633c4014ddad016ab7f0336b6f` |
-| DocLayout | `46bbdf188bb0a772c08aed74882ce7e51a8f1ea6` | `afe9e948f9492ae88399f7b6f734a784fc1a80c6` |
+| VL 1.6 model + mmproj | `511b09642bb324401f15f97cc23bc67e8f0a291d` | `dea493a839bfee633c4014ddad016ab7f0336b6f` |
+| VL 1.8 model + mmproj | `160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2` | `c4d04eb93b9ddd7f36bac9343710b4419affeb23` |
+| DocLayout V3 | `46bbdf188bb0a772c08aed74882ce7e51a8f1ea6` | `afe9e948f9492ae88399f7b6f734a784fc1a80c6` |
+| DocLayout V4 | `70eac53301e3c064b848e7c9ec89b30a6f8d65ff` | `22a15de40785ff01b40332a5576d68bfe2f0e593` |
 
 ## 目录布局
 
@@ -80,11 +89,17 @@ PP-OCRv6 字典不从网络生成。ZenCrop 随运行时发布固定的 `ocr_tem
     model/
       PaddleOCR-VL-1.6-GGUF.gguf
       PaddleOCR-VL-1.6-GGUF-mmproj.gguf
-    llama/
-      llama-server.exe
-      required runtime DLLs
+  paddleocr-vl-1.8/
+    model/
+      PaddleOCR-VL-1.8-GGUF.gguf
+      PaddleOCR-VL-1.8-GGUF-mmproj.gguf
   shared/
+    llama/
+      b9128/
+        llama-server.exe
+        required runtime DLLs
     PP-DocLayoutV3.onnx
+    PP-DocLayoutV4.onnx
 ```
 
 ## 完整性与发布
@@ -102,8 +117,10 @@ PP-OCRv6 字典不从网络生成。ZenCrop 随运行时发布固定的 `ocr_tem
 |---|---|
 | `pp_ocrv6_small` | `ppocrv6ModelDir=<modelRoot>\pp-ocrv6`，`ppocrv6Variant=small` |
 | `pp_ocrv6_medium` | `ppocrv6ModelDir=<modelRoot>\pp-ocrv6`，`ppocrv6Variant=medium` |
-| `paddle_vl_16` | `paddleLocalModelDir=<modelRoot>` |
-| `doc_layout` | `docLayoutModelPath=<modelRoot>\shared\PP-DocLayoutV3.onnx` |
+| `paddle_vl_16` | `paddleLocalModelDir=<modelRoot>`，`paddleVlVersion=paddleocr-vl-1.6` |
+| `paddle_vl_18` | `paddleLocalModelDir=<modelRoot>`，`paddleVlVersion=paddleocr-vl-1.8` |
+| `doc_layout` | `docLayoutModelPath=<modelRoot>\shared\PP-DocLayoutV3.onnx`，`layoutModelFamily=pp_doclayout_v3` |
+| `doc_layout_v4` | `docLayoutModelPath=<modelRoot>\shared\PP-DocLayoutV4.onnx`，`layoutModelFamily=pp_doclayout_v4` |
 
 安装不会修改 OCR mode、prompt、port、timeout、hotkey 或其他无关字段。若用户在设置页点击 Cancel，已验证的模型文件保留，但本次设置草稿不写入 `settings.json`。
 

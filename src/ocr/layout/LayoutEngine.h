@@ -22,6 +22,7 @@ struct LayoutRegion {
     int headingLevel = 0;
     std::vector<OcrBlockPoint> polygon;
     bool polygonFromMask = false;
+    bool hasCustomPolygon = false;
     size_t queryIndex = 0;
     // Populated only by the long-document fallback. It lets reconciliation
     // distinguish a real page edge from a crop seam.
@@ -30,10 +31,21 @@ struct LayoutRegion {
 };
 
 struct OcrSettings;
+class IPaddleDocLayoutPlugin;
+struct LayoutTensorBinding;
 // Narrow friend used only by the deterministic tile reconciliation contract.
 // Keeping the fusion methods private avoids exposing long-document internals
 // through the production LayoutEngine API.
 struct LayoutEngineContractProbe;
+
+struct LayoutPageWarpParams {
+    bool valid = false;
+    float rollDeg = 0.0f;
+    float quadrantConf = 0.0f;
+    float shearDeg = 0.0f;
+    float kx = 0.0f;
+    float ky = 0.0f;
+};
 
 struct LayoutDetectionStageCounts {
     size_t raw = 0;
@@ -57,6 +69,7 @@ struct LayoutDetectionDiagnostics {
     std::wstring modelSha256Error;
     LayoutDetectionStageCounts full;
     LayoutDetectionStageCounts tiled;
+    LayoutPageWarpParams pageWarp;
     bool tiledTriggered = false;
     bool usedTiled = false;
     size_t returnedRegions = 0;
@@ -83,8 +96,9 @@ private:
     std::vector<float> Preprocess(HBITMAP hBitmap, int& origW, int& origH,
                                    float& scaleH, float& scaleW);
     std::vector<LayoutRegion> DetectSingle(HBITMAP hBitmap, LONG offsetX, LONG offsetY,
-                                           int orderBase, bool logDetails,
-                                           LayoutDetectionStageCounts* stageCounts = nullptr);
+                                           int orderBase, bool logDetails, bool isTile,
+                                           LayoutDetectionStageCounts* stageCounts = nullptr,
+                                           LayoutPageWarpParams* warpParams = nullptr);
     std::vector<LayoutRegion> DetectTiled(HBITMAP hBitmap, int origW, int origH,
                                           LayoutDetectionStageCounts* stageCounts = nullptr);
     void PostprocessRegions(std::vector<LayoutRegion>& regions, bool sortByPosition);
@@ -109,7 +123,6 @@ private:
     PaddleDocLayoutProfile m_profile;
     std::vector<std::string> m_inputNames;
     std::vector<std::string> m_outputNames;
-    int m_boxesOutputIndex = -1;
-    int m_bboxNumOutputIndex = -1;
-    int m_masksOutputIndex = -1;
+    const IPaddleDocLayoutPlugin* m_plugin = nullptr;
+    std::unique_ptr<LayoutTensorBinding> m_binding;
 };

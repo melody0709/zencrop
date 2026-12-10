@@ -190,9 +190,13 @@ std::wstring SourceRailMetaWithElapsed(std::wstring text, DWORD elapsedMs) {
 
 std::wstring SourceRailMetaWithEngine(
     std::wstring text,
-    const std::wstring& engineMode)
+    const std::wstring& engineMode,
+    const std::wstring& engineModelLabel)
 {
-    if (!engineMode.empty()) {
+    if (!engineModelLabel.empty()) {
+        if (!text.empty()) text += L" \x00b7 ";
+        text += engineModelLabel;
+    } else if (!engineMode.empty()) {
         if (!text.empty()) text += L" \x00b7 ";
         text += DashboardOcrModeLabel(engineMode);
     }
@@ -276,7 +280,8 @@ std::vector<OcrDashboardWindow::SourceRailViewRow> OcrDashboardWindow::BuildSour
                 // Rebuild the live suffix without dropping the selected OCR model.
                 row.metaText = L"Image \x00b7 " + liveMeta;
                 row.metaText = SourceRailMetaWithEngine(std::move(row.metaText),
-                    imageTask ? imageTask->job.engineMode : L"");
+                    imageTask ? imageTask->job.engineMode : L"",
+                    imageTask ? imageTask->job.engineModelLabel : L"");
             }
             continue;
         }
@@ -339,7 +344,7 @@ std::vector<OcrDashboardWindow::SourceRailViewRow> OcrDashboardWindow::BuildSour
                 row.metaText = prefix + L" \x00b7 " + liveMeta;
                 if (pdfJob != nullptr) {
                     row.metaText = SourceRailMetaWithEngine(
-                        std::move(row.metaText), pdfJob->engineMode);
+                        std::move(row.metaText), pdfJob->engineMode, pdfJob->engineModelLabel);
                 }
             }
         }

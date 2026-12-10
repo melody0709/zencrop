@@ -349,7 +349,11 @@ std::wstring BuildImageManifest(const BatchOcrImageJob& job, BatchOcrTaskStatus 
     if (IsValidBatchOcrSourceInstanceId(job.sourceInstanceId)) ss << L"  \"sourceInstanceId\": " << JsonString(job.sourceInstanceId) << L",\n";
     ss << L"  \"sourcePath\": " << JsonString(job.sourcePath) << L",\n  \"outputDir\": " << JsonString(job.outputDir) << L",\n";
     ss << L"  \"outputArtifacts\": " << OutputArtifactsToJson(job.outputArtifacts, 2) << L",\n";
-    ss << L"  \"engineMode\": " << JsonString(engineMode) << L",\n  \"status\": " << JsonString(BatchOcrTaskStatusToString(status)) << L",\n";
+    ss << L"  \"engineMode\": " << JsonString(engineMode) << L",\n";
+    if (!job.engineModelLabel.empty()) {
+        ss << L"  \"engineModelLabel\": " << JsonString(job.engineModelLabel) << L",\n";
+    }
+    ss << L"  \"status\": " << JsonString(BatchOcrTaskStatusToString(status)) << L",\n";
     ss << L"  \"createdAt\": " << JsonString(job.createdAt) << L",\n  \"updatedAt\": " << JsonString(NowLocalTimestamp()) << L",\n";
     ss << L"  \"pages\": [{\n    \"index\": 1,\n";
     ss << L"    \"sourceImage\": " << JsonString(status == BatchOcrTaskStatus::Pending ? L"" : L"source.png") << L",\n";
@@ -538,6 +542,17 @@ std::wstring BuildPdfManifest(const BatchOcrPdfJob& job) {
         }
     }
     ss << L"  \"engineMode\": " << JsonString(FirstPdfEngineMode(job)) << L",\n";
+    std::wstring firstModelLabel;
+    for (const auto& page : job.pages) {
+        if (!page.engineModelLabel.empty()) {
+            firstModelLabel = page.engineModelLabel;
+            break;
+        }
+    }
+    if (firstModelLabel.empty()) firstModelLabel = job.engineModelLabel;
+    if (!firstModelLabel.empty()) {
+        ss << L"  \"engineModelLabel\": " << JsonString(firstModelLabel) << L",\n";
+    }
     ss << L"  \"status\": " << JsonString(BatchOcrTaskStatusToString(status)) << L",\n";
     ss << L"  \"createdAt\": " << JsonString(job.createdAt) << L",\n";
     ss << L"  \"updatedAt\": " << JsonString(
@@ -574,6 +589,9 @@ std::wstring BuildPdfManifest(const BatchOcrPdfJob& job) {
         ss << L"      \"jsonPath\": " << JsonString(PdfPageRootRelative(L"pages", page.contentJsonPath)) << L",\n";
         ss << L"      \"status\": " << JsonString(BatchOcrTaskStatusToString(page.status)) << L",\n";
         ss << L"      \"engineMode\": " << JsonString(page.engineMode) << L",\n";
+        if (!page.engineModelLabel.empty()) {
+            ss << L"      \"engineModelLabel\": " << JsonString(page.engineModelLabel) << L",\n";
+        }
         ss << L"      \"elapsedMs\": " << page.elapsedMs << L",\n";
         ss << L"      \"width\": " << page.width << L",\n";
         ss << L"      \"height\": " << page.height << L",\n";

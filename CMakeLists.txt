@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.7.5)
+project(ZenCrop VERSION 3.7.6)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -131,6 +131,10 @@ add_library(zencrop_core STATIC
     src/core/BrowserCompanionRegistration.h src/core/BrowserCompanionRegistration.cpp
     src/core/BrowserCompanionPairing.h src/core/BrowserCompanionPairing.cpp
     src/core/Settings.h src/core/Settings.cpp
+    src/core/OcrLlamaRuntimeCatalog.h
+    src/core/OcrVlModelVersionCatalog.h src/core/OcrVlModelVersionCatalog.cpp
+    src/core/OcrLayoutModelCatalog.h
+    src/core/OcrModelRegistry.h
     src/core/SettingsFileIo.h
     src/core/ResourceIds.h
     src/core/SettingsHotkeyDraft.h
@@ -283,11 +287,20 @@ add_library(zencrop_ocr STATIC
     src/ocr/engine/PaddleDocRecognitionImage.h src/ocr/engine/PaddleDocRecognitionImage.cpp
     src/ocr/engine/PaddleDocEnginePolicy.h
     src/ocr/engine/PaddleVlLlamaClient.h src/ocr/engine/PaddleVlLlamaClient.cpp
+    src/ocr/engine/PaddleVlProtocolAdapter.h src/ocr/engine/PaddleVlProtocolAdapter.cpp
     src/ocr/engine/OcrEngine_PPOCRv6_ONNX.h src/ocr/engine/OcrEngine_PPOCRv6_ONNX.cpp
     src/ocr/layout/LayoutEngine.h src/ocr/layout/LayoutEngine.cpp
     src/ocr/layout/PaddleDocLayoutPreprocessor.h src/ocr/layout/PaddleDocLayoutPreprocessor.cpp
     src/ocr/layout/PaddleDocLayoutProfile.h
     src/ocr/layout/PaddleDocLayoutPostprocess.h src/ocr/layout/PaddleDocLayoutPostprocess.cpp
+    src/ocr/layout/PaddleDocLayoutPlugin.h
+    src/ocr/layout/PaddleDocLayoutPluginRegistry.h src/ocr/layout/PaddleDocLayoutPluginRegistry.cpp
+    src/ocr/layout/PaddleDocLayoutV2Plugin.cpp
+    src/ocr/layout/PaddleDocLayoutV3Plugin.cpp
+    src/ocr/layout/PaddleDocLayoutV4Plugin.cpp
+    src/ocr/layout/PaddleDocLayoutLegacyPlugin.cpp
+    src/ocr/layout/PaddleDocLayoutD2Ro.h src/ocr/layout/PaddleDocLayoutD2Ro.cpp
+    src/ocr/layout/PaddleDocPageRectify.h src/ocr/layout/PaddleDocPageRectify.cpp
     src/ocr/model_download/OcrModelDownloadTypes.h
     src/ocr/model_download/OcrModelDownloadCatalog.h src/ocr/model_download/OcrModelDownloadCatalog.cpp
     src/ocr/model_download/OcrModelInstaller.h src/ocr/model_download/OcrModelInstaller.cpp

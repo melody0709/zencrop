@@ -8,7 +8,10 @@ enum class OcrModelBundleId {
     PpOcrV6Small = 0,
     PpOcrV6Medium,
     PaddleOcrVl16,
+    PaddleOcrVl18,
     DocLayout,
+    DocLayoutV4,
+    LlamaRuntimeB9128,
 };
 
 // Mirror source preference for download URL ordering.
@@ -40,6 +43,8 @@ struct OcrModelBundleSpec {
     std::wstring description;
     std::wstring upstreamLicense;
     std::vector<OcrModelArtifactSpec> artifacts;
+    std::vector<OcrModelBundleId> requiredDependencies;
+    bool userVisible = true;
 };
 
 enum class OcrModelDownloadState {
@@ -88,9 +93,11 @@ struct OcrModelInstallResult {
     OcrModelBundleId bundle = OcrModelBundleId::PpOcrV6Small;
     std::wstring modelRoot;
     std::wstring paddleLocalModelDir;
+    std::wstring paddleVlVersion;
     std::wstring ppocrv6ModelDir;
     std::wstring ppocrv6Variant;
     std::wstring docLayoutModelPath;
+    std::wstring layoutModelFamily;
 };
 
 struct OcrModelDownloadSnapshot {

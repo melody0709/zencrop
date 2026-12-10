@@ -32,7 +32,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('pp_ocrv6_small', 'pp_ocrv6_medium', 'paddle_vl_16', 'doc_layout', 'all')]
+    [ValidateSet('pp_ocrv6_small', 'pp_ocrv6_medium', 'paddle_vl_16', 'paddle_vl_18', 'doc_layout', 'doc_layout_v4', 'all')]
     [string]$Bundle,
 
     [string]$TargetDir = (Join-Path $env:LOCALAPPDATA 'ZenCrop\models'),
@@ -86,10 +86,17 @@ $script:BundleFiles = @{
     paddle_vl_16 = @(
         @{ Repo = 'PaddlePaddle/PaddleOCR-VL-1.6-GGUF'; Revision = '511b09642bb324401f15f97cc23bc67e8f0a291d'; File = 'PaddleOCR-VL-1.6-GGUF.gguf';         DestRel = 'paddleocr-vl-1.6\model\PaddleOCR-VL-1.6-GGUF.gguf';         Sha256 = 'f3ae46ec885050acf4b3d31944431e1fd90d50664fb09126af4a3c050ba14ee8' },
         @{ Repo = 'PaddlePaddle/PaddleOCR-VL-1.6-GGUF'; Revision = '511b09642bb324401f15f97cc23bc67e8f0a291d'; File = 'PaddleOCR-VL-1.6-GGUF-mmproj.gguf';  DestRel = 'paddleocr-vl-1.6\model\PaddleOCR-VL-1.6-GGUF-mmproj.gguf';  Sha256 = '204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a' }
-        # llama-server.exe + ggml*.dll 从 GitHub release zip 解压，单独处理
+        # llama-server.exe + ggml*.dll 从 GitHub release zip 解压到 shared\llama\b9128，单独处理
+    )
+    paddle_vl_18 = @(
+        @{ Repo = 'PaddlePaddle/PaddleOCR-VL-1.8-GGUF'; Revision = '160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2'; File = 'PaddleOCR-VL-1.8-GGUF.gguf';         DestRel = 'paddleocr-vl-1.8\model\PaddleOCR-VL-1.8-GGUF.gguf';         Sha256 = '01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac' },
+        @{ Repo = 'PaddlePaddle/PaddleOCR-VL-1.8-GGUF'; Revision = '160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2'; File = 'PaddleOCR-VL-1.8-GGUF-mmproj.gguf';  DestRel = 'paddleocr-vl-1.8\model\PaddleOCR-VL-1.8-GGUF-mmproj.gguf';  Sha256 = '7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567' }
     )
     doc_layout = @(
         @{ Repo = 'PaddlePaddle/PP-DocLayoutV3_onnx'; Revision = '46bbdf188bb0a772c08aed74882ce7e51a8f1ea6'; File = 'inference.onnx'; DestRel = 'shared\PP-DocLayoutV3.onnx'; Sha256 = '45bf71750b00739a41fc209f132eb104a4d6b5bb29483c9078164d8b87cf28ba' }
+    )
+    doc_layout_v4 = @(
+        @{ Repo = 'PaddlePaddle/PP-DocLayoutV4_onnx'; Revision = '70eac53301e3c064b848e7c9ec89b30a6f8d65ff'; File = 'inference.onnx'; DestRel = 'shared\PP-DocLayoutV4.onnx'; Sha256 = '88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a' }
     )
 }
 
@@ -336,7 +343,14 @@ function Invoke-PPocrv6DictExport {
 function Expand-LlamaCpp {
     param([string]$DestDir)
 
-    Write-Step "下载并解压 llama.cpp $script:LlamaVersion ..."
+    $llamaTargetDir = Join-Path $DestDir ("shared\llama\{0}" -f $script:LlamaVersion)
+    $targetServerExe = Join-Path $llamaTargetDir 'llama-server.exe'
+    if (-not $Force -and (Test-Path $targetServerExe)) {
+        Write-Info "  共享 llama.cpp 运行时已存在，跳过：$llamaTargetDir"
+        return $true
+    }
+
+    Write-Step "下载并解压共享 llama.cpp $script:LlamaVersion ..."
     $stagingDir = Join-Path $DestDir '.staging'
     if (-not (Test-Path $stagingDir)) {
         New-Item -ItemType Directory -Path $stagingDir -Force | Out-Null
@@ -376,8 +390,7 @@ function Expand-LlamaCpp {
         return $false
     }
 
-    # llama.cpp release zip 内是扁平结构，直接把所有 exe/dll 复制到目标 llama/ 目录
-    $llamaTargetDir = Join-Path $DestDir 'paddleocr-vl-1.6\llama'
+    # llama.cpp release zip 内是扁平结构，直接把所有 exe/dll 复制到共享 shared\llama\<ver>\ 目录
     if (-not (Test-Path $llamaTargetDir)) {
         New-Item -ItemType Directory -Path $llamaTargetDir -Force | Out-Null
     }
@@ -446,8 +459,22 @@ function Write-SettingsJson {
         switch ($b) {
             'pp_ocrv6_small' { $settings.ocr['ppocrv6ModelDir'] = (Join-Path $TargetDir 'pp-ocrv6') }
             'pp_ocrv6_medium' { $settings.ocr['ppocrv6ModelDir'] = (Join-Path $TargetDir 'pp-ocrv6') }
-            'paddle_vl_16' { $settings.ocr['paddleLocalModelDir'] = $TargetDir }
-            'doc_layout' { $settings.ocr['docLayoutModelPath'] = (Join-Path $TargetDir 'shared\PP-DocLayoutV3.onnx') }
+            'paddle_vl_16' {
+                $settings.ocr['paddleLocalModelDir'] = $TargetDir
+                $settings.ocr['paddleVlVersion'] = 'paddleocr-vl-1.6'
+            }
+            'paddle_vl_18' {
+                $settings.ocr['paddleLocalModelDir'] = $TargetDir
+                $settings.ocr['paddleVlVersion'] = 'paddleocr-vl-1.8'
+            }
+            'doc_layout' {
+                $settings.ocr['docLayoutModelPath'] = (Join-Path $TargetDir 'shared\PP-DocLayoutV3.onnx')
+                $settings.ocr['layoutModelFamily'] = 'pp_doclayout_v3'
+            }
+            'doc_layout_v4' {
+                $settings.ocr['docLayoutModelPath'] = (Join-Path $TargetDir 'shared\PP-DocLayoutV4.onnx')
+                $settings.ocr['layoutModelFamily'] = 'pp_doclayout_v4'
+            }
         }
     }
 
@@ -490,15 +517,15 @@ Write-Host ''
 # 解析 bundle 列表
 $bundlesToInstall = @()
 if ($Bundle -eq 'all') {
-    $bundlesToInstall = @('pp_ocrv6_small', 'pp_ocrv6_medium', 'paddle_vl_16', 'doc_layout')
+    $bundlesToInstall = @('pp_ocrv6_small', 'pp_ocrv6_medium', 'paddle_vl_16', 'paddle_vl_18', 'doc_layout', 'doc_layout_v4')
 } else {
     $bundlesToInstall = @($Bundle)
 }
 
-# 镜像探测（doc_layout 和 paddle_vl_16 的 GGUF 部分需要镜像；llama.cpp 走 GitHub）
+# 镜像探测（doc_layout 和 paddle_vl_* 的 GGUF 部分需要镜像；llama.cpp 走 GitHub）
 $needMirror = $false
 foreach ($b in $bundlesToInstall) {
-    if ($b -in @('pp_ocrv6_small', 'pp_ocrv6_medium', 'paddle_vl_16', 'doc_layout')) {
+    if ($b -in @('pp_ocrv6_small', 'pp_ocrv6_medium', 'paddle_vl_16', 'paddle_vl_18', 'doc_layout', 'doc_layout_v4')) {
         $needMirror = $true
         break
     }
@@ -543,8 +570,8 @@ foreach ($b in $bundlesToInstall) {
         Write-Info "    -> $($f.DestRel)  [$shaShort]"
         $totalFiles++
     }
-    if ($b -eq 'paddle_vl_16') {
-        Write-Info "    -> paddleocr-vl-1.6\llama\  (llama.cpp $script:LlamaVersion zip)"
+    if ($b -in @('paddle_vl_16', 'paddle_vl_18')) {
+        Write-Info "    -> shared\llama\$script:LlamaVersion\  (llama.cpp $script:LlamaVersion zip)"
         $totalFiles++
     }
 }
@@ -600,9 +627,17 @@ foreach ($b in $bundlesToInstall) {
                 exit 7
             }
         }
+        'paddle_vl_18' {
+            if (-not (Expand-LlamaCpp -DestDir $TargetDir)) {
+                exit 7
+            }
+        }
         'doc_layout' {
             # 文件已在循环中下载并重命名（DestRel = shared\PP-DocLayoutV3.onnx）
             Write-Ok "  PP-DocLayoutV3.onnx 已就位"
+        }
+        'doc_layout_v4' {
+            Write-Ok "  PP-DocLayoutV4.onnx 已就位"
         }
     }
 

@@ -8,6 +8,8 @@
 #include "WideFormatConfig.h"
 #include "WideColorUtils.h"
 #include "HotkeyEdit.h"
+#include "OcrLayoutModelCatalog.h"
+#include "OcrVlModelVersionCatalog.h"
 #include <nlohmann/json.hpp>
 #include <shlwapi.h>
 #include <shlobj.h>
@@ -1153,6 +1155,7 @@ const BoolField<OcrSettings> kOcrOwnedBools[] = {
     { L"docIgnorePageDecorations", &OcrSettings::docIgnorePageDecorations, true },
     { L"docKeepFootnotes", &OcrSettings::docKeepFootnotes, true },
     { L"docUsePhysicalSorting", &OcrSettings::docUsePhysicalSorting, true },
+    { L"docUseLayoutDeform", &OcrSettings::docUseLayoutDeform, true },
     { L"resultOnTop", &OcrSettings::resultOnTop, true },
 };
 
@@ -1249,23 +1252,24 @@ const TransformField<OcrSettings> kOcrOwnedTransforms[] = {
           if (raw.empty()) return;
           s.localRasterMaxMegapixels = ClampPdfRenderMaxMegapixels(WideParseJsonIntToken(raw));
       } },
+    { L"paddleVlVersion",
+      [](const OcrSettings& s) -> std::wstring {
+          return L"\"" + EscapeJsonString(NormalizeOcrVlVersionId(s.paddleVlVersion)) + L"\"";
+      },
+      &MergeMember<&OcrSettings::paddleVlVersion, OcrSettings>,
+      [](const std::wstring& raw, OcrSettings& s) {
+          if (raw.empty()) return;
+          s.paddleVlVersion = NormalizeOcrVlVersionId(raw);
+      } },
     { L"layoutModelFamily",
       [](const OcrSettings& s) -> std::wstring {
-          std::wstring family = s.layoutModelFamily;
-          if (family != L"pp_doclayout_v3" && family != L"pp_doclayout_v2") {
-              family = L"auto";
-          }
+          const std::wstring family = NormalizeLayoutModelFamilySetting(s.layoutModelFamily);
           return L"\"" + EscapeJsonString(family) + L"\"";
       },
       &MergeMember<&OcrSettings::layoutModelFamily, OcrSettings>,
       [](const std::wstring& raw, OcrSettings& s) {
-          if (raw == L"pp_doclayout_v3" || raw == L"pp-doclayoutv3" || raw == L"v3") {
-              s.layoutModelFamily = L"pp_doclayout_v3";
-          } else if (raw == L"pp_doclayout_v2" || raw == L"pp-doclayoutv2" || raw == L"v2") {
-              s.layoutModelFamily = L"pp_doclayout_v2";
-          } else if (!raw.empty()) {
-              s.layoutModelFamily = L"auto";
-          }
+          if (raw.empty()) return;
+          s.layoutModelFamily = NormalizeLayoutModelFamilySetting(raw);
       } },
     { L"layoutThresholdProfile",
       [](const OcrSettings& s) -> std::wstring {

@@ -707,6 +707,30 @@ zencrop_add_simple_hermetic(test_ocr_model_registry_contract
     LIBS zencrop_build_flags zencrop_ocr bcrypt
 )
 
+# PaddleOCR-VL 1.8 + PP-DocLayoutV4 plugin versioning & shared llama runtime contracts
+zencrop_add_simple_hermetic(test_ocr_version_plugin_catalog_contract
+    INCLUDES ${CMAKE_SOURCE_DIR}/src/ocr/layout
+    LIBS zencrop_build_flags zencrop_ocr bcrypt
+)
+zencrop_add_simple_hermetic(test_llama_shared_runtime_contract
+    LIBS zencrop_build_flags zencrop_ocr bcrypt
+)
+zencrop_add_simple_hermetic(test_paddle_doc_layout_v4_d2ro_contract
+    INCLUDES ${CMAKE_SOURCE_DIR}/src/ocr/layout
+    LIBS zencrop_build_flags zencrop_ocr
+)
+zencrop_add_simple_hermetic(test_paddle_doc_layout_v4_quad_postprocess_contract
+    INCLUDES ${CMAKE_SOURCE_DIR}/src/ocr/layout
+    LIBS zencrop_build_flags zencrop_ocr
+)
+zencrop_add_simple_hermetic(test_paddle_doc_page_rectify_contract
+    INCLUDES ${CMAKE_SOURCE_DIR}/src/ocr/layout
+    LIBS zencrop_build_flags zencrop_ocr
+)
+zencrop_add_simple_hermetic(test_settings_ocr_version_persistence_contract
+    LIBS zencrop_build_flags zencrop_core
+)
+
 # Stage 2 S-G seed: pure action catalog
 zencrop_add_simple_hermetic(test_screenshot_action_catalog_contract
     INCLUDES

@@ -234,6 +234,7 @@ std::vector<OcrDashboardHistoryItem> DashboardHistoryParseJson(const std::wstrin
         }
         item.originManifestPath = UnescapeJsonString(ExtractJsonField(objStr, L"originManifestPath"));
         item.engineMode = UnescapeJsonString(ExtractJsonField(objStr, L"engineMode"));
+        item.engineModelLabel = UnescapeJsonString(ExtractJsonField(objStr, L"engineModelLabel"));
         item.timestamp = UnescapeJsonString(ExtractJsonField(objStr, L"timestamp"));
         item.imagePath = UnescapeJsonString(ExtractJsonField(objStr, L"imagePath"));
         item.text = UnescapeJsonString(ExtractJsonField(objStr, L"text"));
@@ -297,6 +298,9 @@ std::wstring DashboardHistorySerializeJson(const std::vector<OcrDashboardHistory
         }
         if (!item.engineMode.empty()) {
             json += L"    \"engineMode\": \"" + EscapeJsonString(item.engineMode) + L"\",\n";
+        }
+        if (!item.engineModelLabel.empty()) {
+            json += L"    \"engineModelLabel\": \"" + EscapeJsonString(item.engineModelLabel) + L"\",\n";
         }
         json += L"    \"timestamp\": \"" + EscapeJsonString(item.timestamp) + L"\",\n";
         json += L"    \"imagePath\": \"" + EscapeJsonString(item.imagePath) + L"\",\n";

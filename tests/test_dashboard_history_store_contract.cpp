@@ -53,6 +53,25 @@ int wmain() {
         Expect(items2[0].elapsedMs == items[0].elapsedMs, "round-trip elapsed");
     }
 
+    if (!items2.empty() && !items.empty()) {
+        Expect(items2[0].engineModelLabel.empty(), "legacy history keeps empty engineModelLabel");
+    }
+
+    OcrDashboardHistoryItem v18Item;
+    v18Item.originKind = L"Capture";
+    v18Item.engineMode = L"paddle_local";
+    v18Item.engineModelLabel = L"PaddleOCR-VL 1.8 (V4)";
+    v18Item.timestamp = L"2026-12-10 18:30:00";
+    v18Item.imagePath = L"C:\\tmp\\v18.png";
+    v18Item.text = L"hi";
+    v18Item.elapsedMs = 2400;
+    const auto v18Json = DashboardHistorySerializeJson({v18Item});
+    Expect(v18Json.find(L"\"engineModelLabel\": \"PaddleOCR-VL 1.8 (V4)\"") != std::wstring::npos,
+        "serialize writes engineModelLabel");
+    const auto v18Parsed = DashboardHistoryParseJson(v18Json);
+    Expect(v18Parsed.size() == 1 && v18Parsed[0].engineModelLabel == L"PaddleOCR-VL 1.8 (V4)",
+        "round-trip preserves engineModelLabel");
+
     std::set<std::wstring> keys = {L"manifest:c:\\a\\m.json", L"manifest:c:\\b\\m.json"};
     auto djson = DashboardHistorySerializeDismissedManifests(keys);
     std::set<std::wstring> parsed;

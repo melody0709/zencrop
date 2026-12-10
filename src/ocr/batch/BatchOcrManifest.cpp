@@ -455,6 +455,7 @@ bool BatchOcrManifestStore::LoadImageJob(
     job.sourcePath = JsonText(json, L"sourcePath");
     job.createdAt = JsonText(json, L"createdAt");
     job.engineMode = JsonText(json, L"engineMode");
+    job.engineModelLabel = JsonText(json, L"engineModelLabel");
     job.outputArtifacts = ParseOutputArtifactOptions(json);
     job.status = status;
     job.elapsedMs = (DWORD)(std::max)(0, WideParseJsonIntToken(ExtractJsonField(json, L"elapsedMs")));
@@ -525,6 +526,7 @@ bool BatchOcrManifestStore::LoadPdfJob(
     job.createdAt = JsonText(json, L"createdAt");
     job.updatedAt = JsonText(json, L"updatedAt");
     job.engineMode = JsonText(json, L"engineMode");
+    job.engineModelLabel = JsonText(json, L"engineModelLabel");
     job.status = status;
     job.elapsedMs = (DWORD)(std::max)(0, JsonInt(json, L"elapsedMs"));
     job.requiresPassword = JsonBool(json, L"requiresPassword");
@@ -684,6 +686,7 @@ bool BatchOcrManifestStore::LoadPdfJob(
             return false;
         }
         page.engineMode = JsonText(pageJson, L"engineMode");
+        page.engineModelLabel = JsonText(pageJson, L"engineModelLabel");
         page.elapsedMs = (DWORD)(std::max)(0, JsonInt(pageJson, L"elapsedMs"));
         page.width = (uint32_t)(std::max)(0, JsonInt(pageJson, L"width"));
         page.height = (uint32_t)(std::max)(0, JsonInt(pageJson, L"height"));

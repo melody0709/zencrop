@@ -36,7 +36,8 @@ private:
     bool StartServer();
     bool WaitForServerReady(int timeoutMs);
     int FindFreePort();
-    void ExtractModelName(const std::wstring& modelPath);
+    void ExtractModelName(const std::wstring& modelPath, const struct OcrVlVersionDescriptor* desc = nullptr);
+    std::wstring BuildLaunchSignature(const struct OcrSettings& settings) const;
     static DWORD WINAPI IdleShutdownThread(LPVOID param);
     void ScheduleIdleShutdownLocked(int timeoutMs);
     void StopServerLocked();
@@ -55,8 +56,9 @@ private:
     ULONGLONG m_lastActivityTick = 0;
     CRITICAL_SECTION m_cs;
     bool m_csInitialized = false;
-    std::wstring m_lastModelDir;
-    std::wstring m_lastPortStr;
+    std::wstring m_lastLaunchSignature;
+    std::wstring m_pendingLaunchSignature;
+    std::wstring m_failedLaunchSignature;
     std::string m_modelName;
     LlamaServerLaunchDiagnostics m_launchDiagnostics;
     HANDLE m_hJob = nullptr;  // Job Object 绑定子进程生命期，ZenCrop 异常退出时一并 kill

@@ -557,17 +557,27 @@ std::wstring QueryServerVersion(const std::wstring& serverExe) {
     return result;
 }
 
-std::wstring FindPaddle16ChatTemplate(const std::wstring& modelPath) {
-    if (LowerCopy(modelPath).find(L"paddleocr-vl-1.6") == std::wstring::npos) return L"";
+std::wstring FindPaddleVlChatTemplate(
+    const std::wstring& modelPath,
+    const OcrVlVersionDescriptor* desc)
+{
+    const OcrVlVersionDescriptor* resolved = desc
+        ? desc
+        : DetectOcrVlVersionFromFilename(modelPath);
+    if (!resolved || !resolved->chatTemplateFilename ||
+        resolved->chatTemplateFilename[0] == L'\0') {
+        return L"";
+    }
+    const std::wstring templateName = resolved->chatTemplateFilename;
     wchar_t executable[MAX_PATH] = {};
     GetModuleFileNameW(nullptr, executable, MAX_PATH);
     // OWN-96: pure parent + join (WideStringUtils).
     const std::wstring deployed = WideJoinPath(
         WideJoinPath(WideExeDirFromModulePath(executable), L"ocr_templates"),
-        L"paddleocr-vl-1.6.jinja");
+        templateName);
     if (PathFileExistsW(deployed.c_str())) return deployed;
     const std::wstring development =
-        L"src\\ocr\\chat_templates\\paddleocr-vl-1.6.jinja";
+        WideJoinPath(L"src\\ocr\\chat_templates", templateName);
     if (PathFileExistsW(development.c_str())) return development;
     return L"";
 }
@@ -629,29 +639,61 @@ void LlamaServerManager::EnsureJobObject() {
 
 bool LlamaServerManager::FindServerExe(std::wstring& exePath) {
     OcrSettings settings = LoadOcrSettings();
-    return OcrModelRegistryFindPaddleVlServer(
-        OcrModelRegistryBuildPlan(settings, OcrModelRegistryProcessDir()), exePath);
+    const OcrModelRegistryResolvedPaddleVl resolved = OcrModelRegistryResolvePaddleVl(
+        OcrModelRegistryBuildPlan(settings, OcrModelRegistryProcessDir()));
+    exePath = resolved.serverPath;
+    return resolved.serverPresent;
 }
 
 bool LlamaServerManager::FindModelFiles(std::wstring& modelPath, std::wstring& mmprojPath) {
     OcrSettings settings = LoadOcrSettings();
-    const bool found = OcrModelRegistryFindPaddleVlModelPair(
-        OcrModelRegistryBuildPlan(settings, OcrModelRegistryProcessDir()), modelPath, mmprojPath);
-    if (found) ExtractModelName(modelPath);
-    return found;
+    const OcrModelRegistryResolvedPaddleVl resolved = OcrModelRegistryResolvePaddleVl(
+        OcrModelRegistryBuildPlan(settings, OcrModelRegistryProcessDir()));
+    modelPath = resolved.modelPath;
+    mmprojPath = resolved.mmprojPath;
+    if (resolved.modelPairPresent) ExtractModelName(modelPath, resolved.descriptor);
+    return resolved.modelPairPresent;
 }
 
-void LlamaServerManager::ExtractModelName(const std::wstring& modelPath) {
-    std::wstring filename = modelPath;
-    size_t slash = filename.find_last_of(L"\\/");
-    if (slash != std::wstring::npos) filename = filename.substr(slash + 1);
-    size_t dot = filename.rfind(L".gguf");
-    if (dot != std::wstring::npos) filename = filename.substr(0, dot);
-    const wchar_t* ggufSuffix = L"-GGUF";
-    size_t suffixLen = 5;
-    if (filename.length() > suffixLen &&
-        filename.compare(filename.length() - suffixLen, suffixLen, ggufSuffix) == 0) {
-        filename = filename.substr(0, filename.length() - suffixLen);
+std::wstring LlamaServerManager::BuildLaunchSignature(const OcrSettings& settings) const {
+    const OcrModelRegistryPlan plan = OcrModelRegistryBuildPlan(
+        settings, OcrModelRegistryProcessDir());
+    const OcrModelRegistryResolvedPaddleVl resolved = OcrModelRegistryResolvePaddleVl(plan);
+    const std::wstring chatTemplate = FindPaddleVlChatTemplate(
+        resolved.modelPath, resolved.descriptor);
+    const int ctxSize = resolved.descriptor ? resolved.descriptor->recommendedCtxSize : 0;
+    const int parallelSlots = resolved.descriptor ? resolved.descriptor->recommendedParallelSlots : 0;
+    return resolved.requestedVersionId + L"|" +
+        resolved.resolvedVersionId + L"|" +
+        LowerCopy(settings.paddleLocalModelDir) + L"|" +
+        WideFormatIntLabel(settings.paddleLocalPort) + L"|" +
+        WideFormatIntLabel(ctxSize) + L"|" +
+        WideFormatIntLabel(parallelSlots) + L"|" +
+        LowerCopy(resolved.serverPath) + L"|" +
+        LowerCopy(resolved.modelPath) + L"|" +
+        LowerCopy(resolved.mmprojPath) + L"|" +
+        LowerCopy(chatTemplate);
+}
+
+void LlamaServerManager::ExtractModelName(
+    const std::wstring& modelPath,
+    const OcrVlVersionDescriptor* desc)
+{
+    std::wstring filename;
+    if (desc && desc->canonicalModelName && desc->canonicalModelName[0] != L'\0') {
+        filename = desc->canonicalModelName;
+    } else {
+        filename = modelPath;
+        size_t slash = filename.find_last_of(L"\\/");
+        if (slash != std::wstring::npos) filename = filename.substr(slash + 1);
+        size_t dot = filename.rfind(L".gguf");
+        if (dot != std::wstring::npos) filename = filename.substr(0, dot);
+        const wchar_t* ggufSuffix = L"-GGUF";
+        size_t suffixLen = 5;
+        if (filename.length() > suffixLen &&
+            filename.compare(filename.length() - suffixLen, suffixLen, ggufSuffix) == 0) {
+            filename = filename.substr(0, filename.length() - suffixLen);
+        }
     }
     int len = WideCharToMultiByte(CP_UTF8, 0, filename.c_str(), -1, nullptr, 0, nullptr, nullptr);
     if (len > 0) {
@@ -690,19 +732,24 @@ int LlamaServerManager::FindFreePort() {
 }
 
 bool LlamaServerManager::StartServer() {
-    std::wstring serverExe;
-    if (!FindServerExe(serverExe)) {
+    OcrSettings settings = LoadOcrSettings();
+    m_pendingLaunchSignature = BuildLaunchSignature(settings);
+    const OcrModelRegistryResolvedPaddleVl resolved = OcrModelRegistryResolvePaddleVl(
+        OcrModelRegistryBuildPlan(settings, OcrModelRegistryProcessDir()));
+    if (!resolved.serverPresent) {
         OutputDebugStringA("[LlamaServer] llama-server.exe not found\n");
         return false;
     }
-
-    std::wstring modelPath, mmprojPath;
-    if (!FindModelFiles(modelPath, mmprojPath)) {
+    if (!resolved.modelPairPresent) {
         OutputDebugStringA("[LlamaServer] GGUF model files not found\n");
         return false;
     }
 
-    OcrSettings settings = LoadOcrSettings();
+    const std::wstring& serverExe = resolved.serverPath;
+    const std::wstring& modelPath = resolved.modelPath;
+    const std::wstring& mmprojPath = resolved.mmprojPath;
+    ExtractModelName(modelPath, resolved.descriptor);
+
     m_port = (settings.paddleLocalPort > 0) ? settings.paddleLocalPort : FindFreePort();
 
     m_launchDiagnostics = {};
@@ -721,7 +768,7 @@ bool LlamaServerManager::StartServer() {
         mmprojPath,
         m_launchDiagnostics.imageMinPixels,
         m_launchDiagnostics.imageMaxPixels);
-    m_launchDiagnostics.chatTemplatePath = FindPaddle16ChatTemplate(modelPath);
+    m_launchDiagnostics.chatTemplatePath = FindPaddleVlChatTemplate(modelPath, resolved.descriptor);
 
     // OWN-112: pure int label for port (WideStringUtils).
     std::wstring portStr = WideFormatIntLabel(m_port);
@@ -734,6 +781,12 @@ bool LlamaServerManager::StartServer() {
         L" --temp 0"
         L" -ngl 99"
         L" --jinja";
+    if (resolved.descriptor && resolved.descriptor->recommendedCtxSize > 0) {
+        cmdLine += L" --ctx-size " + WideFormatIntLabel(resolved.descriptor->recommendedCtxSize);
+    }
+    if (resolved.descriptor && resolved.descriptor->recommendedParallelSlots > 0) {
+        cmdLine += L" --parallel " + WideFormatIntLabel(resolved.descriptor->recommendedParallelSlots);
+    }
     if (!m_launchDiagnostics.chatTemplatePath.empty()) {
         cmdLine += L" --chat-template-file \"" +
             m_launchDiagnostics.chatTemplatePath + L"\"";
@@ -887,6 +940,8 @@ void LlamaServerManager::StopServerLocked() {
     }
     m_serverStarted = false;
     m_serverFailed = false;
+    m_lastLaunchSignature.clear();
+    m_failedLaunchSignature.clear();
     m_port = 0;
 }
 
@@ -989,13 +1044,12 @@ void LlamaServerManager::RefreshIdleShutdown() {
 bool LlamaServerManager::EnsureServerStarted() {
     EnterCriticalSection(&m_cs);
 
+    OcrSettings settings = LoadOcrSettings();
+    const std::wstring currentSignature = BuildLaunchSignature(settings);
+
     if (m_serverStarted) {
-        OcrSettings settings = LoadOcrSettings();
-        std::wstring currentDir = settings.paddleLocalModelDir;
-        // OWN-124: pure int labels (WideStringUtils).
-        std::wstring currentPortStr = WideFormatIntLabel(settings.paddleLocalPort);
-        if (currentDir != m_lastModelDir || currentPortStr != m_lastPortStr) {
-            OutputDebugStringA("[LlamaServer] Config changed, restarting server\n");
+        if (currentSignature != m_lastLaunchSignature) {
+            OutputDebugStringA("[LlamaServer] Config or model version changed, restarting server\n");
             StopServerLocked();
         }
     }
@@ -1015,19 +1069,26 @@ bool LlamaServerManager::EnsureServerStarted() {
     }
 
     if (m_serverFailed) {
-        LeaveCriticalSection(&m_cs);
-        return false;
+        if (currentSignature != m_failedLaunchSignature) {
+            m_serverFailed = false;
+            m_failedLaunchSignature.clear();
+        } else {
+            LeaveCriticalSection(&m_cs);
+            return false;
+        }
     }
 
-    OcrSettings settings = LoadOcrSettings();
     int configuredPort = settings.paddleLocalPort;
     if (configuredPort > 0 && TcpPortIsOpen(L"127.0.0.1", configuredPort, 1000)) {
         OutputDebugStringA("[LlamaServer] Port already in use, reusing existing server\n");
+        const OcrModelRegistryResolvedPaddleVl resolved = OcrModelRegistryResolvePaddleVl(
+            OcrModelRegistryBuildPlan(settings, OcrModelRegistryProcessDir()));
+        if (resolved.modelPairPresent || resolved.descriptor) {
+            ExtractModelName(resolved.modelPath, resolved.descriptor);
+        }
         m_port = configuredPort;
         m_serverStarted = true;
-        m_lastModelDir = settings.paddleLocalModelDir;
-        // OWN-124: pure int labels (WideStringUtils).
-        m_lastPortStr = WideFormatIntLabel(settings.paddleLocalPort);
+        m_lastLaunchSignature = currentSignature;
         LeaveCriticalSection(&m_cs);
         return true;
     }
@@ -1045,13 +1106,17 @@ bool LlamaServerManager::EnsureServerStarted() {
     EnterCriticalSection(&m_cs);
     if (ok) {
         m_serverStarted = true;
-        settings = LoadOcrSettings();
-        m_lastModelDir = settings.paddleLocalModelDir;
-        // OWN-124: pure int labels (WideStringUtils).
-        m_lastPortStr = WideFormatIntLabel(settings.paddleLocalPort);
+        m_lastLaunchSignature = !m_pendingLaunchSignature.empty()
+            ? m_pendingLaunchSignature
+            : currentSignature;
+        m_failedLaunchSignature.clear();
     } else {
         m_serverFailed = true;
+        m_failedLaunchSignature = !m_pendingLaunchSignature.empty()
+            ? m_pendingLaunchSignature
+            : currentSignature;
     }
+    m_pendingLaunchSignature.clear();
     m_starting = false;
     LeaveCriticalSection(&m_cs);
     return ok;

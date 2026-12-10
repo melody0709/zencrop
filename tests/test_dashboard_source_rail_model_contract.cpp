@@ -124,13 +124,48 @@ int main() {
     historyOnly.timestamp = L"2026-01-15T10:30:00";
     historyOnly.imagePath = L"C:\\docs\\capture.png";
     historyOnly.engineMode = L"paddle_local";
+    OcrDashboardHistoryItem historyV18;
+    historyV18.timestamp = L"2026-12-10T18:30:00";
+    historyV18.imagePath = L"C:\\docs\\capture_18.png";
+    historyV18.engineMode = L"paddle_local";
+    historyV18.engineModelLabel = L"PaddleOCR-VL 1.8 (V4)";
     std::vector<DashboardBatchTaskItem> noTasks;
     auto historyRows = DashboardSourceRailBuildViewRows(
-        noTasks, pdfs, {historyOnly}, L"", expanded, pausedJobs, pausedPages,
+        noTasks, pdfs, {historyOnly, historyV18}, L"", expanded, pausedJobs, pausedPages,
         rendering, true, false, 16);
-    Expect(historyRows.size() == 1, "history-only row");
-    Expect(historyRows[0].metaText.find(L"PaddleOCR-VL 1.6 Local") != std::wstring::npos,
-        "history meta engine");
+    Expect(historyRows.size() == 2, "history-only rows");
+    Expect(historyRows[0].metaText.find(L"PaddleOCR-VL 1.8 (V4)") != std::wstring::npos,
+        "new history row shows real executed 1.8 (V4) model");
+    Expect(historyRows[1].metaText.find(L"PaddleOCR-VL 1.6 Local") != std::wstring::npos,
+        "legacy history row without engineModelLabel shows 1.6 Local");
+
+    auto filteredV18 = DashboardSourceRailBuildViewRows(
+        noTasks, pdfs, {historyOnly, historyV18}, L"1.8", expanded, pausedJobs, pausedPages,
+        rendering, true, false, 16);
+    Expect(filteredV18.size() == 1 &&
+        filteredV18[0].metaText.find(L"PaddleOCR-VL 1.8 (V4)") != std::wstring::npos,
+        "filter by model version 1.8 matches new history");
+
+    auto filteredV16 = DashboardSourceRailBuildViewRows(
+        noTasks, pdfs, {historyOnly, historyV18}, L"1.6", expanded, pausedJobs, pausedPages,
+        rendering, true, false, 16);
+    Expect(filteredV16.size() == 1 &&
+        filteredV16[0].metaText.find(L"PaddleOCR-VL 1.6 Local") != std::wstring::npos,
+        "filter by model version 1.6 matches legacy history");
+
+    DashboardBatchTaskItem taskV18;
+    taskV18.job.baseName = L"sheet";
+    taskV18.job.sourcePath = L"C:\\docs\\sheet.png";
+    taskV18.job.engineMode = L"paddle_local";
+    taskV18.job.engineModelLabel = L"PaddleOCR-VL 1.8 (V3)";
+    taskV18.status = BatchOcrTaskStatus::Completed;
+    taskV18.elapsedMs = 4200;
+    auto imageV18Rows = DashboardSourceRailBuildViewRows(
+        {taskV18}, pdfs, {}, L"", expanded, pausedJobs, pausedPages,
+        rendering, true, false, 16);
+    Expect(imageV18Rows.size() == 1 &&
+        imageV18Rows[0].metaText.find(L"PaddleOCR-VL 1.8 (V3)") != std::wstring::npos,
+        "image task row shows real executed 1.8 (V3) model");
 
     if (g_fail) {
         std::cerr << g_fail << " failure(s)\n";

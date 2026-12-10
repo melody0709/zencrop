@@ -37,10 +37,11 @@ void TestOfficialWireRequest() {
         "non-spotting request must skip special tokens");
 
     auto longRequest = BuildPaddleVlLlamaRequestFromPng(
-        png, "PaddleOCR-VL-1.6", L"Table Recognition:", 8192);
+        png, "PaddleOCR-VL-1.6", L"Table Recognition:", 8192, false);
     Expect(longRequest.error.empty() &&
-        longRequest.jsonBody.find("\"max_tokens\":8192") != std::string::npos,
-        "explicit long-content experiment must be selectable as 8192");
+        longRequest.jsonBody.find("\"max_tokens\":8192") != std::string::npos &&
+        longRequest.jsonBody.find("\"skip_special_tokens\":false") != std::string::npos,
+        "table request preserves OTSL special tokens and supports 8192 max tokens");
 
     auto jpegRequest = BuildPaddleVlLlamaRequestFromImageBytes(
         png, "image/jpeg", "PaddleOCR-VL-1.6", L"OCR:", 4096);

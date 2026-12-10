@@ -104,6 +104,9 @@ void MergeInstallResult(
     if (!source.paddleLocalModelDir.empty()) {
         target.paddleLocalModelDir = source.paddleLocalModelDir;
     }
+    if (!source.paddleVlVersion.empty()) {
+        target.paddleVlVersion = source.paddleVlVersion;
+    }
     if (!source.ppocrv6ModelDir.empty()) {
         target.ppocrv6ModelDir = source.ppocrv6ModelDir;
     }
@@ -112,6 +115,9 @@ void MergeInstallResult(
     }
     if (!source.docLayoutModelPath.empty()) {
         target.docLayoutModelPath = source.docLayoutModelPath;
+    }
+    if (!source.layoutModelFamily.empty()) {
+        target.layoutModelFamily = source.layoutModelFamily;
     }
 }
 
@@ -359,6 +365,7 @@ INT_PTR CALLBACK ModelDownloadDialogProc(
         int initialIndex = 0;
         int index = 0;
         for (const auto& bundle : OcrModelDownloadCatalog()) {
+            if (!bundle.userVisible) continue;
             const LRESULT item = SendDlgItemMessageW(
                 dialog, IDC_MODEL_DOWNLOAD_BUNDLE, CB_ADDSTRING, 0,
                 reinterpret_cast<LPARAM>(bundle.displayName.c_str()));

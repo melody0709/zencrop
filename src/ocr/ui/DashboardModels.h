@@ -85,6 +85,9 @@ struct OcrDashboardHistoryItem {
     std::wstring originManifestPath;
     // Normalized OCR engine/model used for this record; empty for legacy history.
     std::wstring engineMode;
+    // Concrete executed model label (e.g. "PaddleOCR-VL 1.8 (V4)"); empty for
+    // pre-v3.8 legacy history so paddle_local displays as "PaddleOCR-VL 1.6 Local".
+    std::wstring engineModelLabel;
     std::wstring timestamp;
     std::wstring imagePath;
     std::wstring text;
@@ -107,6 +110,7 @@ inline OcrDashboardHistoryItem DashboardBuildCaptureHistoryItem(
     OcrDashboardHistoryItem item;
     item.originKind = L"Capture";
     item.engineMode = output.engineMode;
+    item.engineModelLabel = output.engineModelLabel;
     item.timestamp = timestamp;
     item.imagePath = output.imagePath;
     item.text = output.text;

@@ -158,7 +158,7 @@ bool ApplyPolygonMask(
     const LayoutRegion& region,
     const RECT& sourceRect)
 {
-    if (!region.polygonFromMask || region.polygon.size() < 3) return false;
+    if ((!region.polygonFromMask && !region.hasCustomPolygon) || region.polygon.size() < 3) return false;
     std::vector<POINT> points;
     points.reserve(region.polygon.size());
     for (const auto& point : region.polygon) {
@@ -267,13 +267,174 @@ RECT ClampRect(RECT rect, int width, int height) {
     return rect;
 }
 
+#if PADDLE_DOC_IMAGE_HAVE_OPENCV
+bool TryRectifyShapeCrop(
+    HBITMAP source,
+    int sourceWidth,
+    int sourceHeight,
+    const LayoutRegion& region,
+    const RECT& clampedRect,
+    const std::array<double, 9>& homography,
+    Dib32& outCrop)
+{
+    outCrop = {};
+    std::vector<cv::Point2d> srcPts;
+    if ((region.polygonFromMask || region.hasCustomPolygon) && region.polygon.size() >= 3) {
+        srcPts.reserve(region.polygon.size());
+        for (const auto& p : region.polygon) {
+            if (!std::isfinite(p.x) || !std::isfinite(p.y)) return false;
+            srcPts.emplace_back(static_cast<double>(p.x), static_cast<double>(p.y));
+        }
+    } else {
+        srcPts = {
+            { static_cast<double>(clampedRect.left), static_cast<double>(clampedRect.top) },
+            { static_cast<double>(clampedRect.right), static_cast<double>(clampedRect.top) },
+            { static_cast<double>(clampedRect.right), static_cast<double>(clampedRect.bottom) },
+            { static_cast<double>(clampedRect.left), static_cast<double>(clampedRect.bottom) },
+        };
+    }
+
+    cv::Mat hMat(3, 3, CV_64FC1);
+    for (int r = 0; r < 3; ++r) {
+        for (int c = 0; c < 3; ++c) {
+            hMat.at<double>(r, c) = homography[static_cast<size_t>(r * 3 + c)];
+        }
+    }
+
+    std::vector<cv::Point2d> warpedPts;
+    cv::perspectiveTransform(srcPts, warpedPts, hMat);
+    if (warpedPts.size() < 3) return false;
+    for (const auto& p : warpedPts) {
+        if (!std::isfinite(p.x) || !std::isfinite(p.y)) return false;
+    }
+
+    auto shoelaceArea = [](const std::vector<cv::Point2d>& pts) -> double {
+        double sum = 0.0;
+        const size_t n = pts.size();
+        for (size_t i = 0; i < n; ++i) {
+            const auto& a = pts[i];
+            const auto& b = pts[(i + 1) % n];
+            sum += a.x * b.y - b.x * a.y;
+        }
+        return std::abs(sum) * 0.5;
+    };
+    const double areaSrc = shoelaceArea(srcPts);
+    const double areaDst = shoelaceArea(warpedPts);
+    double scale = (areaSrc > 0.0 && areaDst > 0.0) ? std::sqrt(areaSrc / areaDst) : 1.0;
+
+    auto extentPair = [](const std::vector<cv::Point2d>& pts) -> std::pair<double, double> {
+        double minX = pts[0].x, maxX = pts[0].x, minY = pts[0].y, maxY = pts[0].y;
+        for (const auto& p : pts) {
+            minX = (std::min)(minX, p.x);
+            maxX = (std::max)(maxX, p.x);
+            minY = (std::min)(minY, p.y);
+            maxY = (std::max)(maxY, p.y);
+        }
+        return { maxX - minX, maxY - minY };
+    };
+    auto [inW, inH] = extentPair(srcPts);
+    auto [outW, outH] = extentPair(warpedPts);
+    double inSides[2] = { (std::max)(inW, 1.0), (std::max)(inH, 1.0) };
+    double outSides[2] = { outW * scale, outH * scale };
+    if (inSides[0] > inSides[1]) std::swap(inSides[0], inSides[1]);
+    if (outSides[0] > outSides[1]) std::swap(outSides[0], outSides[1]);
+    const double grow = (std::max)(outSides[0] / inSides[0], outSides[1] / inSides[1]);
+    constexpr double kMaxScale = 4.0;
+    if (grow > kMaxScale && grow > 0.0) {
+        scale *= kMaxScale / grow;
+    }
+
+    double minWX = warpedPts[0].x * scale;
+    double maxWX = minWX;
+    double minWY = warpedPts[0].y * scale;
+    double maxWY = minWY;
+    for (const auto& p : warpedPts) {
+        const double x = p.x * scale;
+        const double y = p.y * scale;
+        minWX = (std::min)(minWX, x);
+        maxWX = (std::max)(maxWX, x);
+        minWY = (std::min)(minWY, y);
+        maxWY = (std::max)(maxWY, y);
+    }
+
+    const int width = static_cast<int>(std::llround(maxWX - minWX));
+    const int height = static_cast<int>(std::llround(maxWY - minWY));
+    if (width < 2 || height < 2 || width > 16384 || height > 16384) return false;
+
+    Dib32 fullSource = CropToDib(source, RECT{ 0, 0, sourceWidth, sourceHeight });
+    if (!fullSource.bitmap) return false;
+    zencrop::ScopedHBITMAP fullSourceGuard(fullSource.bitmap);
+
+    Dib32 dst = CreateDib32(width, height, true);
+    if (!dst.bitmap) return false;
+    zencrop::ScopedHBITMAP dstGuard(dst.bitmap);
+
+    cv::Mat scaleShift = (cv::Mat_<double>(3, 3) <<
+        scale, 0.0, -minWX,
+        0.0, scale, -minWY,
+        0.0, 0.0, 1.0);
+    cv::Mat matrix = scaleShift * hMat;
+
+    cv::Mat srcMat(fullSource.height, fullSource.width, CV_8UC4, fullSource.bits, fullSource.stride);
+    cv::Mat dstMat(dst.height, dst.width, CV_8UC4, dst.bits, dst.stride);
+    cv::warpPerspective(
+        srcMat, dstMat, matrix, cv::Size(width, height),
+        cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(255, 255, 255, 255));
+
+    std::vector<cv::Point2d> polyDst;
+    cv::perspectiveTransform(srcPts, polyDst, matrix);
+    std::vector<cv::Point> cvPoly;
+    cvPoly.reserve(polyDst.size());
+    for (const auto& p : polyDst) {
+        cvPoly.emplace_back(
+            static_cast<int>(std::llround(p.x)),
+            static_cast<int>(std::llround(p.y)));
+    }
+    cv::Mat mask(dst.height, dst.width, CV_8UC1, cv::Scalar(0));
+    const std::vector<std::vector<cv::Point>> polys{ std::move(cvPoly) };
+    cv::fillPoly(mask, polys, cv::Scalar(255));
+    if (cv::countNonZero(mask) > 0) {
+        dstMat.setTo(cv::Scalar(255, 255, 255, 255), mask == 0);
+    }
+    MakeOpaque(dst);
+    dst.bitmap = dstGuard.release();
+    outCrop = dst;
+    return true;
+}
+
+bool TryRotateDib90(Dib32& image, int rot90K)
+{
+    const int k = ((rot90K % 4) + 4) % 4;
+    if (k == 0 || !image.bitmap || !image.bits) return false;
+    const int newW = (k % 2 == 1) ? image.height : image.width;
+    const int newH = (k % 2 == 1) ? image.width : image.height;
+    Dib32 rotated = CreateDib32(newW, newH, true);
+    if (!rotated.bitmap) return false;
+    zencrop::ScopedHBITMAP rotatedGuard(rotated.bitmap);
+
+    cv::Mat srcMat(image.height, image.width, CV_8UC4, image.bits, image.stride);
+    cv::Mat dstMat(rotated.height, rotated.width, CV_8UC4, rotated.bits, rotated.stride);
+    const int rotateCode = (k == 1)
+        ? cv::ROTATE_90_COUNTERCLOCKWISE
+        : (k == 2 ? cv::ROTATE_180 : cv::ROTATE_90_CLOCKWISE);
+    cv::rotate(srcMat, dstMat, rotateCode);
+    MakeOpaque(rotated);
+
+    zencrop::ScopedHBITMAP oldGuard(image.bitmap);
+    rotated.bitmap = rotatedGuard.release();
+    image = rotated;
+    return true;
+}
+#endif
+
 } // namespace
 
 HBITMAP CropPaddleDocRecognitionRegion(
     HBITMAP source,
     const LayoutRegion& region,
     bool applyFormulaMargin,
-    PaddleDocRecognitionImageStats* outputStats)
+    PaddleDocRecognitionImageStats* outputStats,
+    const PaddleDocPageCorrection* pageCorrection)
 {
     PaddleDocRecognitionImageStats localStats;
     PaddleDocRecognitionImageStats& stats = outputStats ? *outputStats : localStats;
@@ -289,18 +450,43 @@ HBITMAP CropPaddleDocRecognitionRegion(
     stats.height = rect.bottom - rect.top;
     if (stats.width <= 0 || stats.height <= 0) return nullptr;
 
-    Dib32 crop = CropToDib(source, rect);
-    if (!crop.bitmap) return nullptr;
-    if (region.polygonFromMask) {
-        stats.polygonApplied = ApplyPolygonMask(crop, region, rect);
-        stats.polygonFallback = !stats.polygonApplied;
+    Dib32 crop;
+#if PADDLE_DOC_IMAGE_HAVE_OPENCV
+    if (pageCorrection && pageCorrection->hasHomography) {
+        if (TryRectifyShapeCrop(
+                source, sourceWidth, sourceHeight, region, rect,
+                pageCorrection->homography, crop)) {
+            stats.width = crop.width;
+            stats.height = crop.height;
+            stats.polygonApplied = true;
+            stats.pageRectified = true;
+        }
+    }
+#endif
+    if (!crop.bitmap) {
+        crop = CropToDib(source, rect);
+        if (!crop.bitmap) return nullptr;
+        if (region.polygonFromMask || region.hasCustomPolygon) {
+            stats.polygonApplied = ApplyPolygonMask(crop, region, rect);
+            stats.polygonFallback = !stats.polygonApplied;
+        }
+#if PADDLE_DOC_IMAGE_HAVE_OPENCV
+        if (pageCorrection && !pageCorrection->hasHomography &&
+            (pageCorrection->rot90K % 4) != 0) {
+            if (TryRotateDib90(crop, pageCorrection->rot90K)) {
+                stats.width = crop.width;
+                stats.height = crop.height;
+                stats.pageRectified = true;
+            }
+        }
+#endif
     }
 
     if (applyFormulaMargin) {
         HBITMAP result = ApplyFormulaMargin(
             crop, stats.formulaMarginApplied, stats.formulaMarginFallback);
         if (!result) {
-            if (crop.bitmap) DeleteObject(crop.bitmap);
+            zencrop::ScopedHBITMAP cleanup(crop.bitmap);
             return nullptr;
         }
         BitmapDimensions(result, stats.width, stats.height);
@@ -313,7 +499,9 @@ HBITMAP ComposePaddleDocRecognitionGroup(
     HBITMAP source,
     const std::vector<LayoutRegion>& regions,
     const PaddleDocRecognitionGroup& group,
-    PaddleDocRecognitionImageStats* outputStats)
+    PaddleDocRecognitionImageStats* outputStats,
+    const PaddleDocPageCorrection* pageCorrection,
+    int verticalGapPx)
 {
     PaddleDocRecognitionImageStats localStats;
     PaddleDocRecognitionImageStats& stats = outputStats ? *outputStats : localStats;
@@ -342,7 +530,7 @@ HBITMAP ComposePaddleDocRecognitionGroup(
         LayoutRegion legacyRegion;
         legacyRegion.bbox = ClampRect(unionRect, sourceWidth, sourceHeight);
         HBITMAP result = CropPaddleDocRecognitionRegion(
-            source, legacyRegion, false, &stats);
+            source, legacyRegion, false, &stats, pageCorrection);
         stats.memberCount = group.regionIndices.size();
         stats.legacyPad8Union = true;
         return result;
@@ -358,7 +546,7 @@ HBITMAP ComposePaddleDocRecognitionGroup(
         PaddleDocRecognitionImageStats cropStats;
         const bool formula = regions[index].vlmPrompt == L"Formula Recognition:";
         HBITMAP crop = CropPaddleDocRecognitionRegion(
-            source, regions[index], formula, &cropStats);
+            source, regions[index], formula, &cropStats, pageCorrection);
         if (!crop) {
             return nullptr;
         }
@@ -369,6 +557,7 @@ HBITMAP ComposePaddleDocRecognitionGroup(
         stats.polygonFallback |= cropStats.polygonFallback;
         stats.formulaMarginApplied |= cropStats.formulaMarginApplied;
         stats.formulaMarginFallback |= cropStats.formulaMarginFallback;
+        stats.pageRectified |= cropStats.pageRectified;
     }
 
     if (crops.size() == 1) {
@@ -405,9 +594,13 @@ HBITMAP ComposePaddleDocRecognitionGroup(
         xOffsets[index] = currentOffset;
         mergedWidth = stepWidth;
     }
+    const int safeGap = (std::max)(0, verticalGapPx);
     long long totalHeight64 = 0;
-    for (int height : heights) {
-        totalHeight64 += height;
+    for (size_t index = 0; index < heights.size(); ++index) {
+        if (index > 0) {
+            totalHeight64 += safeGap;
+        }
+        totalHeight64 += heights[index];
         if (totalHeight64 > INT_MAX) {
             return nullptr;
         }
@@ -438,6 +631,9 @@ HBITMAP ComposePaddleDocRecognitionGroup(
             copiedAll = false;
         }
         yOffset += heights[index];
+        if (index + 1 < crops.size()) {
+            yOffset += safeGap;
+        }
     }
     if (!copiedAll) {
         return nullptr;

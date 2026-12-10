@@ -5,6 +5,7 @@
 
 #include "core/AppMessages.h"
 #include "core/ClipboardUtils.h"
+#include "core/OcrModelRegistry.h"
 #include "core/Settings.h"
 #include "core/Strings.h"
 #include "core/Utils.h"
@@ -348,14 +349,14 @@ std::wstring FriendlyOcrProviderLabel(const std::wstring& provider) {
                               : L"Local (Windows OCR)";
     }
     if (provider == L"paddle_local_doc") {
-        // The route menu keeps the full Settings wording ("PaddleOCR-VL 1.6
+        // The route menu keeps the full Settings wording ("PaddleOCR-VL <ver>
         // Local"); the button/badge drops the " Local" suffix to fit the shared
         // one-row header.
-        return L"PaddleOCR-VL 1.6";
+        return OcrModelRegistryActivePaddleVlDisplayNameFromSettings();
     }
     if (provider == L"paddle_local") {
-        return S::IsChinese() ? L"PaddleOCR-VL 1.6 \u56fe\u50cf"
-                              : L"PaddleOCR-VL 1.6 Image";
+        return OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
+            (S::IsChinese() ? L" \u56fe\u50cf" : L" Image");
     }
     if (provider == L"paddle_cloud") {
         return S::IsChinese() ? L"PaddleOCR \u4e91\u7aef" : L"PaddleOCR Cloud";
@@ -1180,14 +1181,16 @@ void TranslationResultWindow::RebuildLocalizedMenuModels() {
     if (sourceMode_ == TranslationSourceMode::OcrImage ||
         sourceMode_ == TranslationSourceMode::OcrReview) {
         // Mirrors Settings > OCR "Mode" (same wording, same order). The local
-        // PaddleOCR entry is the PaddleOCR-VL 1.6 document-parsing route; there
-        // is no separate image entry, so the window cannot silently drop the
-        // user into plain image OCR.
+        // PaddleOCR entry is the active PaddleOCR-VL document-parsing route;
+        // there is no separate image entry, so the window cannot silently drop
+        // the user into plain image OCR.
+        const std::wstring activeVlLocalLabel =
+            OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
+            (zh ? L" \u672c\u5730" : L" Local");
         AddOcrRoute(zh ? L"\u5f53\u524d\u8bbe\u7f6e" : L"Current settings", L"current");
         AddOcrRoute(zh ? L"\u672c\u5730\uff08Windows OCR\uff09" : L"Local (Windows OCR)", L"local");
         AddOcrRoute(zh ? L"PaddleOCR \u4e91\u7aef" : L"PaddleOCR Cloud", L"paddle_cloud");
-        AddOcrRoute(zh ? L"PaddleOCR-VL 1.6 \u672c\u5730" : L"PaddleOCR-VL 1.6 Local",
-            L"paddle_local_doc");
+        AddOcrRoute(activeVlLocalLabel.c_str(), L"paddle_local_doc");
         AddOcrRoute(zh ? L"PP-OCRv6 \u672c\u5730" : L"PP-OCRv6 Local", L"ppocrv6_onnx");
     }
 }
@@ -1485,6 +1488,15 @@ void TranslationResultWindow::AddOcrRoute(const wchar_t* label, const wchar_t* v
 void TranslationResultWindow::ShowOcrRouteMenu() {
     if (!ShowsOcrControls() ||
         !engineLabel_ || ocrRoutes_.empty() || busy_) return;
+    const bool zh = S::IsChinese();
+    const std::wstring activeVlLocalLabel =
+        OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
+        (zh ? L" \u672c\u5730" : L" Local");
+    for (auto& route : ocrRoutes_) {
+        if (route.value == L"paddle_local_doc") {
+            route.label = activeVlLocalLabel;
+        }
+    }
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     ConfigureCompactPopupMenu(menu);

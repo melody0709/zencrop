@@ -211,6 +211,14 @@ void OcrModelDownloadService::RunImpl(
         return;
     }
 
+    const std::vector<const OcrModelBundleSpec*> bundleChain =
+        OcrModelDownloadResolveBundleChain(bundleId);
+    std::vector<OcrModelArtifactSpec> allArtifacts;
+    for (const OcrModelBundleSpec* step : bundleChain) {
+        if (!step) continue;
+        for (const auto& art : step->artifacts) allArtifacts.push_back(art);
+    }
+
     OcrModelInstaller installer(runtimeTemplateDir_);
     const std::uint64_t totalBytes = OcrModelDownloadBundleBytes(*bundle);
     OcrModelDownloadError error;
@@ -225,7 +233,7 @@ void OcrModelDownloadService::RunImpl(
     }
 
     std::uint64_t completedBytes = 0;
-    for (const auto& artifact : bundle->artifacts) {
+    for (const auto& artifact : allArtifacts) {
         if (cancelRequested_.load()) {
             SetCancelled();
             return;
@@ -236,6 +244,16 @@ void OcrModelDownloadService::RunImpl(
             snapshot_.completedBytes = completedBytes;
             snapshot_.statusText = (S::IsChinese() ? L"已校验已安装文件：" : L"Verified installed file: ") + artifact.id;
             continue;
+        }
+        if (artifact.kind == OcrModelArtifactKind::LlamaRuntimeZip) {
+            OcrModelDownloadError seedError;
+            if (installer.TrySeedSharedLlamaFromLegacy(modelRoot, artifact, seedError)) {
+                completedBytes += artifact.expectedBytes;
+                std::lock_guard<std::mutex> lock(mutex_);
+                snapshot_.completedBytes = completedBytes;
+                snapshot_.statusText = (S::IsChinese() ? L"已复用本地运行时：" : L"Reused local runtime: ") + artifact.id;
+                continue;
+            }
         }
 
         std::wstring stagingPath;
@@ -368,9 +386,12 @@ void OcrModelDownloadService::RunImpl(
         snapshot_.state = OcrModelDownloadState::Installing;
         snapshot_.statusText = S::IsChinese() ? L"正在完成模型包..." : L"Finalizing model bundle...";
     }
-    if (!installer.FinalizeBundle(modelRoot, *bundle, error)) {
-        SetFailed(error);
-        return;
+    for (const OcrModelBundleSpec* step : bundleChain) {
+        if (!step) continue;
+        if (!installer.FinalizeBundle(modelRoot, *step, error)) {
+            SetFailed(error);
+            return;
+        }
     }
 
     std::lock_guard<std::mutex> lock(mutex_);

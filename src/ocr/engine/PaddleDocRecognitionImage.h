@@ -1,6 +1,7 @@
 #pragma once
 
 #include "PaddleDocRegionGrouping.h"
+#include "PaddleDocPageRectify.h"
 
 #include <windows.h>
 
@@ -17,17 +18,21 @@ struct PaddleDocRecognitionImageStats {
     bool formulaMarginApplied = false;
     bool formulaMarginFallback = false;
     bool legacyPad8Union = false;
+    bool pageRectified = false;
 };
 
 HBITMAP CropPaddleDocRecognitionRegion(
     HBITMAP source,
     const LayoutRegion& region,
     bool applyFormulaMargin,
-    PaddleDocRecognitionImageStats* stats = nullptr);
+    PaddleDocRecognitionImageStats* stats = nullptr,
+    const PaddleDocPageCorrection* pageCorrection = nullptr);
 
 HBITMAP ComposePaddleDocRecognitionGroup(
     HBITMAP source,
     const std::vector<LayoutRegion>& regions,
     const PaddleDocRecognitionGroup& group,
-    PaddleDocRecognitionImageStats* stats = nullptr);
+    PaddleDocRecognitionImageStats* stats = nullptr,
+    const PaddleDocPageCorrection* pageCorrection = nullptr,
+    int verticalGapPx = 0);
 

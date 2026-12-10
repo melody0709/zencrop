@@ -1,6 +1,9 @@
 #include "OcrModelInstaller.h"
 
+#include "OcrModelDownloadCatalog.h"
 #include "core/AppDataPaths.h"
+#include "core/OcrLlamaRuntimeCatalog.h"
+#include "core/OcrVlModelVersionCatalog.h"
 #include "core/Sha256.h"
 #include "core/WideFormatWin32.h"
 #include "core/WidePathUtils.h"
@@ -24,7 +27,16 @@ namespace {
 constexpr std::uint64_t kPpOcrV6DictBytes = 74947ULL;
 constexpr wchar_t kPpOcrV6DictSha256[] =
     L"b5f2bfe2bdd9448429e3e82b51c789775d9b42f2403d082b00662eb77e401c5d";
-constexpr wchar_t kLlamaReceiptName[] = L".zencrop-llama-b9128.receipt";
+
+std::wstring LlamaReceiptFileName(const OcrModelArtifactSpec& artifact)
+{
+    if (const OcrLlamaRuntimeDescriptor* desc = FindOcrLlamaRuntimeById(artifact.id)) {
+        if (desc->receiptFileName && desc->receiptFileName[0] != L'\0') {
+            return desc->receiptFileName;
+        }
+    }
+    return L".zencrop-llama-b9128.receipt";
+}
 
 const std::array<const wchar_t*, 22>& LlamaRuntimeFiles()
 {
@@ -411,7 +423,7 @@ bool OcrModelInstaller::ArtifactInstalled(
     bool verifyContent) const
 {
     if (artifact.kind == OcrModelArtifactKind::LlamaRuntimeZip) {
-        return LlamaRuntimeInstalled(modelRoot, artifact);
+        return LlamaRuntimeInstalled(modelRoot, artifact, !verifyContent);
     }
     const std::wstring finalPath = WideJoinPath(modelRoot, artifact.relativeInstallPath);
     if (verifyContent) {
@@ -613,7 +625,7 @@ bool OcrModelInstaller::InstallLlamaRuntime(
     }
     RemoveDirectoryW(extractRoot.c_str());
     if (!WriteTextAtomic(
-            WideJoinPath(finalRoot, kLlamaReceiptName),
+            WideJoinPath(finalRoot, LlamaReceiptFileName(artifact)),
             WideToAscii(artifact.sha256) + "\n",
             detail)) {
         error.category = OcrModelDownloadErrorCategory::Publish;
@@ -716,13 +728,13 @@ bool OcrModelInstaller::FinalizeBundle(
     return true;
 }
 
-bool OcrModelInstaller::LlamaRuntimeInstalled(
-    const std::wstring& modelRoot,
-    const OcrModelArtifactSpec& artifact) const
+static bool LlamaRuntimeInstalledInDir(
+    const std::wstring& runtimeRoot,
+    const OcrModelArtifactSpec& artifact)
 {
-    const std::wstring runtimeRoot = WideJoinPath(modelRoot, artifact.relativeInstallPath);
     std::string receipt;
-    if (!ReadSmallAsciiFile(WideJoinPath(runtimeRoot, kLlamaReceiptName), receipt) ||
+    if (!ReadSmallAsciiFile(
+            WideJoinPath(runtimeRoot, LlamaReceiptFileName(artifact)), receipt) ||
         receipt != WideToAscii(artifact.sha256) + "\n") {
         return false;
     }
@@ -732,11 +744,104 @@ bool OcrModelInstaller::LlamaRuntimeInstalled(
     return true;
 }
 
+bool OcrModelInstaller::TrySeedSharedLlamaFromLegacy(
+    const std::wstring& modelRoot,
+    const OcrModelArtifactSpec& artifact,
+    OcrModelDownloadError& error) const
+{
+    error = {};
+    if (artifact.kind != OcrModelArtifactKind::LlamaRuntimeZip) return false;
+    if (LlamaRuntimeInstalled(modelRoot, artifact, false)) return true;
+
+    std::wstring sourceDir;
+    for (const auto& ver : OcrVlVersionCatalog()) {
+        if (!ver.supportsLocalGguf) continue;
+        if (!OcrLlamaRuntimeEqualsNoCase(ver.requiredLlamaRuntimeId, artifact.id)) continue;
+        const std::wstring candidate = WideJoinPath(
+            WideJoinPath(modelRoot, ver.relativeDir), L"llama");
+        if (LlamaRuntimeInstalledInDir(candidate, artifact)) {
+            sourceDir = candidate;
+            break;
+        }
+    }
+    if (sourceDir.empty()) return false;
+
+    const std::wstring targetRoot = WideJoinPath(modelRoot, artifact.relativeInstallPath);
+    const std::wstring stageDir = targetRoot + L".seed.tmp";
+    auto cleanupStage = [&]() {
+        for (const wchar_t* name : LlamaRuntimeFiles()) {
+            DeleteFileW(WideJoinPath(stageDir, name).c_str());
+        }
+        RemoveDirectoryW(stageDir.c_str());
+    };
+    std::wstring detail;
+    if (!EnsureDirectory(stageDir, detail)) {
+        return false;
+    }
+
+    for (const wchar_t* name : LlamaRuntimeFiles()) {
+        const std::wstring srcFile = WideJoinPath(sourceDir, name);
+        const std::wstring dstTemp = WideJoinPath(stageDir, name);
+        if (!CopyFileW(srcFile.c_str(), dstTemp.c_str(), FALSE)) {
+            cleanupStage();
+            return false;
+        }
+    }
+    if (!EnsureDirectory(targetRoot, detail)) {
+        cleanupStage();
+        return false;
+    }
+    for (const wchar_t* name : LlamaRuntimeFiles()) {
+        if (!PublishFile(
+                WideJoinPath(stageDir, name),
+                WideJoinPath(targetRoot, name),
+                error)) {
+            cleanupStage();
+            return false;
+        }
+    }
+    cleanupStage();
+    if (!WriteTextAtomic(
+            WideJoinPath(targetRoot, LlamaReceiptFileName(artifact)),
+            WideToAscii(artifact.sha256) + "\n",
+            detail)) {
+        error.category = OcrModelDownloadErrorCategory::Publish;
+        error.userMessage = L"The llama.cpp runtime receipt could not be written.";
+        error.technicalDetail = detail;
+        return false;
+    }
+    return true;
+}
+
+bool OcrModelInstaller::LlamaRuntimeInstalled(
+    const std::wstring& modelRoot,
+    const OcrModelArtifactSpec& artifact,
+    bool allowLegacyFallback) const
+{
+    const std::wstring runtimeRoot = WideJoinPath(modelRoot, artifact.relativeInstallPath);
+    if (LlamaRuntimeInstalledInDir(runtimeRoot, artifact)) return true;
+    if (!allowLegacyFallback) return false;
+    for (const auto& ver : OcrVlVersionCatalog()) {
+        if (!ver.supportsLocalGguf) continue;
+        if (!OcrLlamaRuntimeEqualsNoCase(ver.requiredLlamaRuntimeId, artifact.id)) continue;
+        const std::wstring candidate = WideJoinPath(
+            WideJoinPath(modelRoot, ver.relativeDir), L"llama");
+        if (LlamaRuntimeInstalledInDir(candidate, artifact)) return true;
+    }
+    return false;
+}
+
 bool OcrModelInstaller::BundleInstalled(
     const std::wstring& modelRoot,
     const OcrModelBundleSpec& bundle,
     bool verifyContent) const
 {
+    for (OcrModelBundleId depId : bundle.requiredDependencies) {
+        const OcrModelBundleSpec* depSpec = OcrModelDownloadFindBundle(depId);
+        if (!depSpec || !BundleInstalled(modelRoot, *depSpec, verifyContent)) {
+            return false;
+        }
+    }
     for (const auto& artifact : bundle.artifacts) {
         if (!ArtifactInstalled(modelRoot, artifact, verifyContent)) return false;
     }

@@ -1,5 +1,25 @@
 # Changelog
 
+## V3.7.6 (2026-12-10)
+
+- **PaddleOCR-VL 1.8 与 PP-DocLayoutV4 插件化多版本并存**（`OcrVlModelVersionCatalog.*`、`OcrLayoutModelCatalog.h`、`OcrLlamaRuntimeCatalog.h`、`PaddleDocLayoutPluginRegistry.*`、`PaddleDocLayoutV4Plugin.cpp`、`PaddleDocLayoutD2Ro.*`、`PaddleDocPageRectify.*`、`PaddleVlProtocolAdapter.*`）：
+  - 新增本地 **PaddleOCR-VL 1.8（GGUF）** 与 **PP-DocLayoutV4（ONNX）** 支持，与现有 **PaddleOCR-VL 1.6** 及 **PP-DocLayoutV3** 严格隔离并存，老用户升级后既有 1.6 / V3 模型无需重新下载即可继续使用，并支持随时切换做 A/B 对比。
+  - 版面引擎抽离为薄宿主 + 家族插件（V4 / V3 / V2 / Legacy），通过 `fetch_name_2` 张量契约做运行期校验；V4 完整实现四边形几何裁剪、D²RO 双关系阅读顺序排序及可选倾斜/拍照页面几何矫正（`use_layout_deform`，默认关闭，阈值对齐官方 `0.9 / 2.0°`）。
+  - **共享 `llama.cpp` 运行时**（`shared\llama\b9128\`）：VL 1.6 与 VL 1.8 共用同一份 `llama.cpp` 依赖包；老用户安装 1.8 时自动从既有 `paddleocr-vl-1.6\llama` 原子本地迁入（零网络重复下载），并更新应用内下载管理器与 `scripts/setup_zencrop_models.ps1`。
+- **OCR 识别质量与内存深度优化**（`PaddleDocRecognitionImage.*`、`OcrEngine_PaddleOCR_Doc.cpp`、`LlamaServerManager.*`、`PaddleVlLlamaClient.*`）：
+  - 跨栏/多块垂直拼接（`official_group`）在成员块之间加入 `16px` 白色留白，零额外 token/耗时，消除 V4 贴边切框导致的接缝上下标粘连与 LaTeX 双重下标报错。
+  - `llama-server` 启动参数收敛为 `--ctx-size 32768 --parallel 3`（每槽 `11,008` tokens，对齐 3 路客户端并发且完整覆盖最大像素图 + `8192` 输出），实测运行内存从约 4.0 GB 降至约 2.26 GB 且零精度损失。
+  - 表格识别（`Table Recognition:`）按 PaddleX 3.8 官方规范发送 `"skip_special_tokens":false`，保护 OTSL 结构标记；修复 `LlamaServerManager` 启动签名竞态、端口复用模型名提取及设置页「测试服务」切版本后未重启服务的问题。
+- **动态版本展示与 Dashboard 真实模型历史**（`TranslationResultWindow.cpp`、`OcrDashboardWindow.*`、`DashboardHistoryStore.cpp`、`DashboardSourceRailModel.cpp`、`BatchOcrManifest.cpp`、`BatchOcrOutputArtifacts.cpp`）：
+  - `Shift+Alt+X` 快速识别窗、OCR Dashboard 顶部下拉框与 PDF 选项框均按当前激活模型动态显示 `PaddleOCR-VL 1.8` / `PaddleOCR-VL 1.6`（不再写死 1.6），并移除 Dashboard 顶部下拉框的 `OCR:` 前缀避免截断。
+  - 历史记录与批量/PDF manifest 持久化真实执行的 `engineModelLabel`（如 `PaddleOCR-VL 1.8 (V4)`、`PaddleOCR-VL 1.6 (V3)`），老历史自动保留显示 `PaddleOCR-VL 1.6 Local`，并支持在 Dashboard 搜索框直接按版本号/版面模型筛选，便于同图对比耗时与效果。
+- **验证与回归**：新增 6 组契约测试并扩展历史/源列表/拼接/请求测试，全量 81/81 hermetic 单元测试、架构守卫与 i18n 守卫全部通过；实机端到端矩阵（双屏多 DPI、真实拍照歪斜页矫正、升级覆盖下载）待进一步实机签收。
+
+## V3.7.5 (2026-12-10)
+
+- **截图取色器体验重构与 WASD/方向键精确操控**（`HoverMagnifierWidget.*`、`OverlayWindow.cpp`、`ScreenshotColorFormat.*`、`ScreenshotColorPickerPolicy.h`）：
+  - 悬停/拖拽/调框阶段支持 WASD 1px 物理微调光标与方向键精确微调选框；独立 `Shift` 轻按循环切换 `#HEX / HEX / RGB / HSL` 颜色格式并立即持久化（`hoverMagnifierFormatVersion=2`）；新增 `Shift+P` 全局/相对坐标切换与 `M` 键显隐持久化；升级 GDI+ 32bpp PARGB 放大镜绘制、1px 后台采样解耦与工具条/提示面板互避。
+
 ## V3.7.4 (2026-12-09)
 
 - **流式实时翻译输出**（`AsyncHttpTransport.*`、`TranslationSseParser.*`、`OpenAICompatibleTranslationEngine.*`、`preview.js`）：

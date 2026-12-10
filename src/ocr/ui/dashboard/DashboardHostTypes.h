@@ -33,6 +33,7 @@ struct OcrBackgroundResult {
     BatchOcrPdfJob pdfJob;
     BatchOcrPdfPageJob pdfPage;
     std::wstring engineMode;
+    std::wstring engineModelLabel;
     std::wstring sourcePath;
 };
 

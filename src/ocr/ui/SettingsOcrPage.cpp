@@ -12,6 +12,8 @@
 #include "Strings.h"
 #include "OcrEngine_PaddleOCR_Local.h"
 #include "PaddleDocLayoutProfile.h"
+#include "core/OcrVlModelVersionCatalog.h"
+#include "core/WidePathUtils.h"
 #include "LlamaServerManager.h"
 #include "HttpTransport.h"
 #include "ocr/ui/OcrModelDownloadDialog.h"
@@ -75,19 +77,72 @@ std::wstring GetLayoutThresholdProfileFromCombo(HWND hCombo) {
 
 void InitLayoutFamilyCombo(HWND combo, const std::wstring& family) {
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
-    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"Auto (from controlled filename)");
-    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"PP-DocLayoutV3 (mask/auto polygon)");
-    SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"PP-DocLayoutV2 (rect)");
+    const bool zh = S::IsChinese();
+    SendMessageW(combo, CB_ADDSTRING, 0,
+        (LPARAM)(zh ? L"自动（按模型文件名）" : L"Auto (from controlled filename)"));
     int selection = 0;
-    if (family == L"pp_doclayout_v3") selection = 1;
-    else if (family == L"pp_doclayout_v2") selection = 2;
+    const std::wstring normalized = NormalizeLayoutModelFamilySetting(family);
+    const auto& catalog = OcrLayoutModelCatalog();
+    for (size_t i = 0; i < catalog.size(); ++i) {
+        const auto& desc = catalog[i];
+        std::wstring label;
+        if (desc.family == LayoutModelFamily::PPDocLayoutV4) {
+            label = zh ? L"PP-DocLayoutV4（四边形 + D2RO）" : L"PP-DocLayoutV4 (quad + D2RO)";
+        } else if (desc.family == LayoutModelFamily::PPDocLayoutV3) {
+            label = zh ? L"PP-DocLayoutV3（掩码/自动多边形）" : L"PP-DocLayoutV3 (mask/auto polygon)";
+        } else if (desc.family == LayoutModelFamily::PPDocLayoutV2) {
+            label = zh ? L"PP-DocLayoutV2（矩形）" : L"PP-DocLayoutV2 (rect)";
+        } else {
+            label = zh ? desc.displayNameZh : desc.displayNameEn;
+        }
+        SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)label.c_str());
+        if (normalized == desc.settingsId) {
+            selection = static_cast<int>(i) + 1;
+        }
+    }
     SendMessageW(combo, CB_SETCURSEL, selection, 0);
 }
 
 std::wstring GetLayoutFamilyFromCombo(HWND combo) {
     const int selection = (int)SendMessageW(combo, CB_GETCURSEL, 0, 0);
-    if (selection == 1) return L"pp_doclayout_v3";
-    if (selection == 2) return L"pp_doclayout_v2";
+    const auto& catalog = OcrLayoutModelCatalog();
+    if (selection >= 1 && static_cast<size_t>(selection - 1) < catalog.size()) {
+        return catalog[static_cast<size_t>(selection - 1)].settingsId;
+    }
+    return L"auto";
+}
+
+void PopulatePaddleVlVersionCombo(HWND hPage, const std::wstring& selectedVersion) {
+    HWND hCombo = GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION);
+    if (!hCombo) return;
+    SendMessageW(hCombo, CB_RESETCONTENT, 0, 0);
+    const bool zh = S::IsChinese();
+    SendMessageW(hCombo, CB_ADDSTRING, 0,
+        (LPARAM)(zh ? L"自动（优先最新已安装）" : L"Auto (newest installed)"));
+
+    const std::wstring normalized = NormalizeOcrVlVersionId(selectedVersion);
+    int sel = 0;
+    int idx = 1;
+    for (const auto& desc : OcrVlVersionCatalog()) {
+        if (!desc.supportsLocalGguf) continue;
+        SendMessageW(hCombo, CB_ADDSTRING, 0,
+            (LPARAM)(zh ? desc.displayNameZh : desc.displayNameEn));
+        if (normalized == desc.id) sel = idx;
+        ++idx;
+    }
+    SendMessageW(hCombo, CB_SETCURSEL, sel, 0);
+}
+
+std::wstring GetPaddleVlVersionFromCombo(HWND hCombo) {
+    if (!hCombo) return L"auto";
+    const int sel = (int)SendMessageW(hCombo, CB_GETCURSEL, 0, 0);
+    if (sel <= 0) return L"auto";
+    int idx = 1;
+    for (const auto& desc : OcrVlVersionCatalog()) {
+        if (!desc.supportsLocalGguf) continue;
+        if (idx == sel) return desc.id;
+        ++idx;
+    }
     return L"auto";
 }
 
@@ -128,12 +183,18 @@ void UpdateLayoutFamilyStatus(HWND dialog) {
     const LayoutModelFamily resolved = ResolveLayoutModelFamily(configured, modelPath);
     const bool zh = S::IsChinese();
     const wchar_t* text = zh ? L"已解析：未知（显式旧版回退）" : L"Resolved: unknown (explicit legacy fallback)";
-    if (resolved == LayoutModelFamily::PPDocLayoutV3) {
+    if (resolved == LayoutModelFamily::PPDocLayoutV4) {
+        text = zh ? L"已解析：PP-DocLayoutV4（四边形 + D2RO + 矫正）" : L"Resolved: PP-DocLayoutV4 (quad + D2RO + rectify)";
+    } else if (resolved == LayoutModelFamily::PPDocLayoutV3) {
         text = zh ? L"已解析：PP-DocLayoutV3（掩码 + 自动多边形）" : L"Resolved: PP-DocLayoutV3 (mask + auto polygon)";
     } else if (resolved == LayoutModelFamily::PPDocLayoutV2) {
         text = zh ? L"已解析：PP-DocLayoutV2（官方矩形模式）" : L"Resolved: PP-DocLayoutV2 (official rect mode)";
     }
     SetDlgItemTextW(dialog, IDC_LAYOUT_FAMILY_STATUS, text);
+
+    const OcrLayoutVersionDescriptor* resolvedDesc = FindOcrLayoutVersionByFamily(resolved);
+    const bool supportsDeform = resolvedDesc && resolvedDesc->supportsLayoutDeform;
+    EnableWindow(GetDlgItem(dialog, IDC_DOC_USE_LAYOUT_DEFORM), supportsDeform);
 }
 
 struct OcrOptionsDialogState {
@@ -178,6 +239,9 @@ INT_PTR CALLBACK OcrDocOptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lP
         SetDlgItemTextW(hDlg, IDC_DOC_USE_PHYSICAL_SORT, zhDoc
             ? L"多栏版面强制物理 XY-Cut 排序"
             : L"Force physical XY-Cut sorting for multi-column layout");
+        SetDlgItemTextW(hDlg, IDC_DOC_USE_LAYOUT_DEFORM, zhDoc
+            ? L"矫正倾斜/拍照页面形变（仅 PP-DocLayoutV4）"
+            : L"Rectify skewed/photographed pages (PP-DocLayoutV4)");
         SetDlgItemTextW(hDlg, IDC_PADDLE_LOCAL_LAYOUT_LABEL,
             zhDoc ? L"版面 ONNX 模型：" : L"Layout ONNX Model:");
         SetDlgItemTextW(hDlg, IDC_LAYOUT_FAMILY_LABEL, zhDoc ? L"模型系列：" : L"Model Family:");
@@ -204,6 +268,8 @@ INT_PTR CALLBACK OcrDocOptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lP
             pOcr->docRecognizeSeals ? BST_CHECKED : BST_UNCHECKED);
         CheckDlgButton(hDlg, IDC_DOC_USE_PHYSICAL_SORT,
             pOcr->docUsePhysicalSorting ? BST_CHECKED : BST_UNCHECKED);
+        CheckDlgButton(hDlg, IDC_DOC_USE_LAYOUT_DEFORM,
+            pOcr->docUseLayoutDeform ? BST_CHECKED : BST_UNCHECKED);
         SetDlgItemTextW(hDlg, IDC_PADDLE_LOCAL_LAYOUT_DIR, pOcr->docLayoutModelPath.c_str());
         InitLayoutFamilyCombo(GetDlgItem(hDlg, IDC_LAYOUT_MODEL_FAMILY),
             pOcr->layoutModelFamily);
@@ -242,7 +308,24 @@ INT_PTR CALLBACK OcrDocOptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lP
             if (HIWORD(wParam) == EN_CHANGE) UpdateLayoutFamilyStatus(hDlg);
             return TRUE;
         case IDC_LAYOUT_MODEL_FAMILY:
-            if (HIWORD(wParam) == CBN_SELCHANGE) UpdateLayoutFamilyStatus(hDlg);
+            if (HIWORD(wParam) == CBN_SELCHANGE) {
+                const std::wstring chosen = GetLayoutFamilyFromCombo(
+                    GetDlgItem(hDlg, IDC_LAYOUT_MODEL_FAMILY));
+                if (const OcrLayoutVersionDescriptor* chosenDesc =
+                        FindOcrLayoutVersionById(chosen)) {
+                    wchar_t curPath[MAX_PATH] = {};
+                    GetDlgItemTextW(hDlg, IDC_PADDLE_LOCAL_LAYOUT_DIR, curPath, MAX_PATH);
+                    const std::wstring parentDir = WideParentDirFromPath(curPath);
+                    if (!parentDir.empty()) {
+                        const std::wstring siblingPath = WideJoinPath(
+                            parentDir, chosenDesc->defaultFileName);
+                        if (GetFileAttributesW(siblingPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+                            SetDlgItemTextW(hDlg, IDC_PADDLE_LOCAL_LAYOUT_DIR, siblingPath.c_str());
+                        }
+                    }
+                }
+                UpdateLayoutFamilyStatus(hDlg);
+            }
             return TRUE;
         case IDOK: {
             auto* state = reinterpret_cast<OcrOptionsDialogState*>(GetWindowLongPtrW(hDlg, DWLP_USER));
@@ -265,6 +348,8 @@ INT_PTR CALLBACK OcrDocOptionsProc(HWND hDlg, UINT msg, WPARAM wParam, LPARAM lP
                     IsDlgButtonChecked(hDlg, IDC_DOC_RECOGNIZE_SEALS) == BST_CHECKED;
                 pOcr->docUsePhysicalSorting =
                     IsDlgButtonChecked(hDlg, IDC_DOC_USE_PHYSICAL_SORT) == BST_CHECKED;
+                pOcr->docUseLayoutDeform =
+                    IsDlgButtonChecked(hDlg, IDC_DOC_USE_LAYOUT_DEFORM) == BST_CHECKED;
                 pOcr->docLayoutModelPath = layoutPath;
                 pOcr->layoutModelFamily =
                     GetLayoutFamilyFromCombo(GetDlgItem(hDlg, IDC_LAYOUT_MODEL_FAMILY));
@@ -552,7 +637,7 @@ const wchar_t* OcrRouteDisplayLabel(int index, bool zh) {
     switch (index) {
     case 0: return zh ? L"本地（Windows OCR）" : L"Local (Windows OCR)";
     case 1: return zh ? L"PaddleOCR 云端" : L"PaddleOCR Cloud";
-    case 2: return zh ? L"PaddleOCR-VL 1.6 本地" : L"PaddleOCR-VL 1.6 Local";
+    case 2: return zh ? L"PaddleOCR-VL 本地" : L"PaddleOCR-VL Local";
     default: return zh ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local";
     }
 }
@@ -620,6 +705,7 @@ void ApplyOcrModeFields(HWND hPage, const OcrSettings& s) {
         SetWindowTextW(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_LABEL), L"Port:");
         SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DIR, s.paddleLocalModelDir.c_str());
         SetDlgItemInt(hPage, IDC_PADDLE_LOCAL_PORT, s.paddleLocalPort, FALSE);
+        PopulatePaddleVlVersionCombo(hPage, s.paddleVlVersion);
         PopulatePaddlePromptCombo(hPage, s.paddleLocalPrompt);
     }
 }
@@ -639,6 +725,8 @@ void CaptureOcrModeFields(HWND hPage, OcrSettings& settings) {
             L"Formula Recognition:", L"Chart Recognition:",
             L"Seal Recognition:", L"Spotting:" };
         settings.paddleLocalModelDir = modelDir;
+        settings.paddleVlVersion = GetPaddleVlVersionFromCombo(
+            GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION));
         settings.paddleLocalPort = GetDlgItemInt(hPage, IDC_PADDLE_LOCAL_PORT, nullptr, FALSE);
         settings.paddleLocalPrompt = selection >= 0 && selection < 6
             ? prompts[selection] : L"OCR:";
@@ -674,6 +762,8 @@ void UpdateOcrControls(HWND hPage) {
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR), plShow);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_BROWSE), plShow);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_DIR_DOWNLOAD), SW_SHOW);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION_LABEL), isPaddleLocal ? SW_SHOW : SW_HIDE);
+    ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_VERSION), isPaddleLocal ? SW_SHOW : SW_HIDE);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT_LABEL), plShow);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PROMPT), plShow);
     ShowWindow(GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_LABEL), plShow);
@@ -737,6 +827,7 @@ void RelayoutOcrPage(HWND hPage, UINT dpi) {
         layout.AddCheckbox(IDC_PADDLE_CHART_RECOGNITION);
     } else if (modeSel == 2) {
         layout.AddRowWithButton(IDC_PADDLE_LOCAL_DIR_LABEL, IDC_PADDLE_LOCAL_DIR, IDC_PADDLE_LOCAL_DIR_BROWSE, 32);
+        layout.AddRow(IDC_PADDLE_LOCAL_VERSION_LABEL, IDC_PADDLE_LOCAL_VERSION);
         layout.AddRow(IDC_PADDLE_LOCAL_PROMPT_LABEL, IDC_PADDLE_LOCAL_PROMPT);
         HWND hPortLabel = GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT_LABEL);
         HWND hPortEdit = GetDlgItem(hPage, IDC_PADDLE_LOCAL_PORT);
@@ -849,6 +940,7 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
         SetDlgItemTextW(hPage, IDC_PADDLE_TASK_LABEL, zhLabels ? L"任务：" : L"Task:");
         SetDlgItemTextW(hPage, IDC_OCR_RESULT_ON_TOP, zhLabels ? L"结果窗口置顶" : L"Results on top");
         SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_DIR_DOWNLOAD, zhLabels ? L"管理模型..." : L"Manage Models...");
+        SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_VERSION_LABEL, zhLabels ? L"VL 版本：" : L"VL Version:");
         SetDlgItemTextW(hPage, IDC_PADDLE_TEST, zhLabels ? L"测试连接" : L"Test Connection");
         SetDlgItemTextW(hPage, IDC_PADDLE_CHART_RECOGNITION, zhLabels ? L"图表识别" : L"Chart recognition");
         SetDlgItemTextW(hPage, IDC_PADDLE_LOCAL_TEST, zhLabels ? L"测试服务" : L"Test Server");
@@ -1039,6 +1131,10 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
             PropSheet_Changed(GetParent(hPage), hPage);
             return TRUE;
         }
+        if (LOWORD(wParam) == IDC_PADDLE_LOCAL_VERSION && HIWORD(wParam) == CBN_SELCHANGE) {
+            PropSheet_Changed(GetParent(hPage), hPage);
+            return TRUE;
+        }
         if (LOWORD(wParam) == IDC_PADDLE_LOCAL_PROMPT && HIWORD(wParam) == CBN_SELCHANGE) {
             PropSheet_Changed(GetParent(hPage), hPage);
             return TRUE;
@@ -1068,7 +1164,9 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
             OcrModelBundleId initialBundle = OcrModelBundleId::PpOcrV6Small;
             std::wstring initialRoot;
             if (modeSel == 2) {
-                initialBundle = OcrModelBundleId::PaddleOcrVl16;
+                initialBundle = (pOcr && NormalizeOcrVlVersionId(pOcr->paddleVlVersion) == L"paddleocr-vl-1.6")
+                    ? OcrModelBundleId::PaddleOcrVl16
+                    : OcrModelBundleId::PaddleOcrVl18;
                 if (pOcr) initialRoot = pOcr->paddleLocalModelDir;
             } else if (modeSel == 3) {
                 initialBundle = (pOcr && WideToLower(pOcr->ppocrv6Variant) == L"medium")
@@ -1101,9 +1199,13 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
                 if (pOcr) {
                     CaptureOcrModeFields(hPage, *pOcr);
                     if (!installResult.paddleLocalModelDir.empty()) pOcr->paddleLocalModelDir = installResult.paddleLocalModelDir;
+                    if (!installResult.paddleVlVersion.empty()) pOcr->paddleVlVersion = installResult.paddleVlVersion;
                     if (!installResult.ppocrv6ModelDir.empty()) pOcr->ppocrv6ModelDir = installResult.ppocrv6ModelDir;
                     if (!installResult.ppocrv6Variant.empty()) pOcr->ppocrv6Variant = installResult.ppocrv6Variant;
                     if (!installResult.docLayoutModelPath.empty()) pOcr->docLayoutModelPath = installResult.docLayoutModelPath;
+                    if (!installResult.layoutModelFamily.empty() && pOcr->layoutModelFamily != L"auto") {
+                        pOcr->layoutModelFamily = installResult.layoutModelFamily;
+                    }
                     ApplyOcrModeFields(hPage, *pOcr);
                 }
                 PropSheet_Changed(GetParent(hPage), hPage);
@@ -1122,37 +1224,33 @@ INT_PTR CALLBACK OcrPageProc(HWND hPage, UINT msg, WPARAM wParam, LPARAM lParam)
                     serverTitle, MB_OK | MB_ICONWARNING);
             } else {
                 SetCursor(LoadCursorW(nullptr, IDC_WAIT));
-                if (LlamaServerManager::Instance().IsServerRunning()) {
+                const bool wasRunning = LlamaServerManager::Instance().IsServerRunning();
+                const int previousPort = LlamaServerManager::Instance().GetPort();
+                const bool started = LlamaServerManager::Instance().EnsureServerStarted();
+                SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+                if (started) {
                     LlamaServerManager::Instance().RefreshIdleShutdown();
-                    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
-                    const std::wstring msg = WideFormatServerRunningOnPort(
-                        LlamaServerManager::Instance().GetPort());
+                    const int activePort = LlamaServerManager::Instance().GetPort();
+                    const std::wstring msg = (wasRunning && activePort == previousPort)
+                        ? WideFormatServerRunningOnPort(activePort)
+                        : WideFormatServerStartedOnPort(activePort);
                     MessageBoxW(hPage, msg.c_str(), serverTitle, MB_OK | MB_ICONINFORMATION);
                 } else {
-                    bool started = LlamaServerManager::Instance().EnsureServerStarted();
-                    SetCursor(LoadCursorW(nullptr, IDC_ARROW));
-                    if (started) {
-                        LlamaServerManager::Instance().RefreshIdleShutdown();
-                        const std::wstring msg = WideFormatServerStartedOnPort(
-                            LlamaServerManager::Instance().GetPort());
-                        MessageBoxW(hPage, msg.c_str(), serverTitle, MB_OK | MB_ICONINFORMATION);
+                    std::wstring msg;
+                    std::wstring exePath;
+                    if (!LlamaServerManager::Instance().FindServerExe(exePath)) {
+                        msg = zhServer
+                            ? L"未找到 llama-server.exe。\n\n"
+                              L"请确认设置中的模型目录包含\n"
+                              L"llama-server.exe 与 GGUF 模型文件。"
+                            : L"Could not find llama-server.exe.\n\n"
+                              L"Make sure the model directory in Settings\n"
+                              L"contains llama-server.exe and GGUF model files.";
                     } else {
-                        std::wstring msg;
-                        std::wstring exePath;
-                        if (!LlamaServerManager::Instance().FindServerExe(exePath)) {
-                            msg = zhServer
-                                ? L"未找到 llama-server.exe。\n\n"
-                                  L"请确认设置中的模型目录包含\n"
-                                  L"llama-server.exe 与 GGUF 模型文件。"
-                                : L"Could not find llama-server.exe.\n\n"
-                                  L"Make sure the model directory in Settings\n"
-                                  L"contains llama-server.exe and GGUF model files.";
-                        } else {
-                            msg = WideFormatServerStartFailedOnPort(port)
-                                + (zhServer ? L"请检查模型目录后重试。" : L"Check model directory and try again.");
-                        }
-                        MessageBoxW(hPage, msg.c_str(), serverTitle, MB_OK | MB_ICONERROR);
+                        msg = WideFormatServerStartFailedOnPort(port)
+                            + (zhServer ? L"请检查模型目录后重试。" : L"Check model directory and try again.");
                     }
+                    MessageBoxW(hPage, msg.c_str(), serverTitle, MB_OK | MB_ICONERROR);
                 }
             }
             return TRUE;

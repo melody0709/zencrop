@@ -2,6 +2,7 @@
 #include "OcrDashboardWindow.h"
 #include "dashboard/DashboardHostUtils.h"
 #include "dashboard/DashboardHostIds.h"
+#include "dashboard/DashboardHostInternals.h"
 #include "DashboardFileTypes.h"
 #include "dashboard/DashboardTheme.h"
 #include "AppMessages.h"
@@ -181,6 +182,7 @@ uint64_t OcrDashboardWindow::ShowExternalOcrProgress(
         job.engineMode = WideEqualsNoCase(label, L"paddle_local_doc")
             ? L"paddle_local"
             : DashboardNormalizeOcrMode(label);
+        job.engineModelLabel = DashboardPendingEngineModelLabel(job.engineMode);
         job.status = BatchOcrTaskStatus::Recognizing;
 
         SYSTEMTIME st;
@@ -226,6 +228,9 @@ void OcrDashboardWindow::CompleteExternalOcr(
         item.sourceInstanceId = job.sourceInstanceId;
         item.originKind = L"Capture";
         if (item.engineMode.empty()) item.engineMode = job.engineMode;
+        if (!item.engineModelLabel.empty()) {
+            job.engineModelLabel = item.engineModelLabel;
+        }
         job.blocks = item.blocks;
         job.rawOcrJson = item.rawOcrJson;
         job.debugOutputImagesJson = item.debugOutputImagesJson;

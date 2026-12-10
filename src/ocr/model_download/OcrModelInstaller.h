@@ -40,6 +40,14 @@ public:
         const std::wstring& stagingPath,
         OcrModelDownloadError& error) const;
 
+    // Copies a verified legacy llama runtime (e.g. paddleocr-vl-1.6\llama) into
+    // the shared slot (shared\llama\b9128) atomically with zero network traffic.
+    // Returns true if the shared slot is now installed (already present or seeded).
+    bool TrySeedSharedLlamaFromLegacy(
+        const std::wstring& modelRoot,
+        const OcrModelArtifactSpec& artifact,
+        OcrModelDownloadError& error) const;
+
     bool FinalizeBundle(
         const std::wstring& modelRoot,
         const OcrModelBundleSpec& bundle,
@@ -62,7 +70,8 @@ private:
         OcrModelDownloadError& error) const;
     bool LlamaRuntimeInstalled(
         const std::wstring& modelRoot,
-        const OcrModelArtifactSpec& artifact) const;
+        const OcrModelArtifactSpec& artifact,
+        bool allowLegacyFallback = false) const;
 
     std::wstring runtimeTemplateDir_;
 };

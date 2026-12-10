@@ -7,14 +7,8 @@
 #include <cwctype>
 #include <limits>
 #include <string>
+#include "core/OcrLayoutModelCatalog.h"
 #include "core/WideCaseOps.h"
-
-enum class LayoutModelFamily {
-    Auto,
-    PPDocLayoutV3,
-    PPDocLayoutV2,
-    Unknown,
-};
 
 enum class LayoutThresholdProfile {
     Official,
@@ -43,6 +37,7 @@ struct PaddleDocLayoutProfile {
     bool strictScoreComparison = true;
     bool layoutNms = true;
     bool polygonExpected = false;
+    bool quadExpected = false;
     bool rectMode = true;
     bool legacyPostprocess = false;
 };
@@ -50,57 +45,6 @@ struct PaddleDocLayoutProfile {
 inline std::wstring PaddleDocLower(std::wstring value) {
     value = WideToLower(std::move(value)); // OWN-79
     return value;
-}
-
-inline LayoutModelFamily ParseLayoutModelFamily(const std::wstring& value) {
-    std::wstring normalized = PaddleDocLower(value);
-    if (normalized.empty() || normalized == L"auto") return LayoutModelFamily::Auto;
-    if (normalized == L"pp_doclayout_v3" || normalized == L"pp-doclayoutv3" ||
-        normalized == L"v3") {
-        return LayoutModelFamily::PPDocLayoutV3;
-    }
-    if (normalized == L"pp_doclayout_v2" || normalized == L"pp-doclayoutv2" ||
-        normalized == L"v2") {
-        return LayoutModelFamily::PPDocLayoutV2;
-    }
-    return LayoutModelFamily::Unknown;
-}
-
-inline LayoutModelFamily DetectLayoutModelFamilyFromPath(const std::wstring& modelPath) {
-    const std::wstring normalized = PaddleDocLower(modelPath);
-    if (normalized.find(L"pp-doclayoutv3") != std::wstring::npos ||
-        normalized.find(L"pp_doclayoutv3") != std::wstring::npos ||
-        normalized.find(L"doclayoutv3") != std::wstring::npos) {
-        return LayoutModelFamily::PPDocLayoutV3;
-    }
-    if (normalized.find(L"pp-doclayoutv2") != std::wstring::npos ||
-        normalized.find(L"pp_doclayoutv2") != std::wstring::npos ||
-        normalized.find(L"doclayoutv2") != std::wstring::npos) {
-        return LayoutModelFamily::PPDocLayoutV2;
-    }
-    return LayoutModelFamily::Unknown;
-}
-
-inline LayoutModelFamily ResolveLayoutModelFamily(
-    const std::wstring& configuredFamily,
-    const std::wstring& modelPath)
-{
-    LayoutModelFamily configured = ParseLayoutModelFamily(configuredFamily);
-    if (configured == LayoutModelFamily::PPDocLayoutV3 ||
-        configured == LayoutModelFamily::PPDocLayoutV2) {
-        return configured;
-    }
-    if (configured == LayoutModelFamily::Unknown) return LayoutModelFamily::Unknown;
-    return DetectLayoutModelFamilyFromPath(modelPath);
-}
-
-inline const wchar_t* LayoutModelFamilyName(LayoutModelFamily family) {
-    switch (family) {
-    case LayoutModelFamily::Auto: return L"auto";
-    case LayoutModelFamily::PPDocLayoutV3: return L"pp_doclayout_v3";
-    case LayoutModelFamily::PPDocLayoutV2: return L"pp_doclayout_v2";
-    default: return L"unknown";
-    }
 }
 
 inline LayoutThresholdProfile ParseLayoutThresholdProfile(const std::wstring& value) {
@@ -126,6 +70,31 @@ inline PaddleDocLayoutProfile BuildPaddleDocLayoutProfile(
     profile.family = family;
     profile.thresholdProfile = thresholdProfile;
     profile.classThresholds.fill(0.50f);
+
+    if (family == LayoutModelFamily::PPDocLayoutV4) {
+        profile.polygonExpected = false;
+        profile.quadExpected = true;
+        profile.rectMode = false;
+        float general = 0.30f;
+        float table = 0.30f;
+        float title = 0.30f;
+        if (thresholdProfile == LayoutThresholdProfile::Balanced) {
+            general = 0.30f;
+            table = 0.40f;
+            title = 0.30f;
+        } else if (thresholdProfile == LayoutThresholdProfile::Recall) {
+            general = 0.20f;
+            table = 0.35f;
+            title = 0.25f;
+        }
+        profile.classThresholds.fill(general);
+        if (thresholdProfile != LayoutThresholdProfile::Official) {
+            profile.classThresholds[21] = table;
+            profile.classThresholds[6] = title;
+            profile.classThresholds[17] = title;
+        }
+        return profile;
+    }
 
     if (family == LayoutModelFamily::PPDocLayoutV3) {
         profile.polygonExpected = true;

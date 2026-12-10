@@ -165,6 +165,7 @@ struct BatchOcrImageJob {
     std::wstring manifestPath;
     std::wstring createdAt;
     std::wstring engineMode;
+    std::wstring engineModelLabel;
     BatchOcrTaskStatus status = BatchOcrTaskStatus::Pending;
     DWORD elapsedMs = 0;
     std::wstring error;
@@ -198,6 +199,7 @@ struct BatchOcrPdfPageJob {
     PdfRenderImageFormat imageFormat = PdfRenderImageFormat::Png;
     uint64_t imageByteSize = 0;
     std::wstring engineMode;
+    std::wstring engineModelLabel;
     std::wstring markdown;
     std::wstring plainText;
     std::vector<std::wstring> assets;
@@ -250,6 +252,7 @@ struct BatchOcrPdfJob {
     // Frozen import/output policy for all derived artifacts in this PDF job.
     OcrOutputArtifactOptions outputArtifacts;
     std::wstring engineMode;
+    std::wstring engineModelLabel;
     // Additive transport metadata. Empty kind means the legacy raster path.
     std::wstring recognitionTransportKind;
     int recognitionTransportSchemaVersion = 0;

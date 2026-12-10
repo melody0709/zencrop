@@ -111,6 +111,9 @@ bool DashboardSourceRailBatchTaskMatchesFilter(
     AppendSearchField(blob, task.job.contentJsonPath);
     AppendSearchField(blob, task.job.manifestPath);
     AppendSearchField(blob, task.job.createdAt);
+    AppendSearchField(blob, task.job.engineModelLabel.empty()
+        ? (task.job.engineMode.empty() ? std::wstring() : std::wstring(DashboardOcrModeLabel(task.job.engineMode)))
+        : task.job.engineModelLabel);
     AppendSearchField(blob, task.error);
     AppendSearchField(blob, task.job.error);
     AppendSearchField(blob, BatchOcrTaskStatusToString(task.status));
@@ -140,6 +143,9 @@ bool DashboardSourceRailPdfJobMatchesFilter(
     AppendSearchField(blob, job.contentJsonPath);
     AppendSearchField(blob, job.manifestPath);
     AppendSearchField(blob, job.createdAt);
+    AppendSearchField(blob, job.engineModelLabel.empty()
+        ? (job.engineMode.empty() ? std::wstring() : std::wstring(DashboardOcrModeLabel(job.engineMode)))
+        : job.engineModelLabel);
     AppendSearchField(blob, job.pageRange);
     AppendSearchField(blob, job.error);
     AppendSearchField(blob, BatchOcrTaskStatusToString(status));
@@ -171,6 +177,7 @@ bool DashboardSourceRailPdfPageMatchesFilter(
     AppendSearchField(blob, page.textPath);
     AppendSearchField(blob, page.contentJsonPath);
     AppendSearchField(blob, page.engineMode);
+    AppendSearchField(blob, page.engineModelLabel);
     AppendSearchField(blob, page.error);
     AppendSearchField(blob, page.markdown);
     AppendSearchField(blob, page.plainText);
@@ -378,10 +385,14 @@ std::wstring MetaWithElapsed(std::wstring text, DWORD elapsedMs) {
 std::wstring MetaWithEngineAndElapsed(
     std::wstring text,
     const std::wstring& engineMode,
+    const std::wstring& engineModelLabel,
     DWORD elapsedMs)
 {
     text = MetaWithElapsed(std::move(text), elapsedMs);
-    if (!engineMode.empty()) {
+    if (!engineModelLabel.empty()) {
+        if (!text.empty()) text += L" \x00b7 ";
+        text += engineModelLabel;
+    } else if (!engineMode.empty()) {
         if (!text.empty()) text += L" \x00b7 ";
         text += DashboardOcrModeLabel(engineMode);
     }
@@ -464,8 +475,13 @@ std::vector<DashboardSourceRailViewRow> DashboardSourceRailBuildViewRows(
             row.error = source.display.error;
             row.status = task.status;
             row.statusText = DashboardSourceRailStatusText(row.status, false, false, false, zh);
+            std::wstring imageModelLabel = task.job.engineModelLabel;
+            if (imageModelLabel.empty() && source.refs.historyIndex >= 0 &&
+                source.refs.historyIndex < static_cast<int>(historyItems.size())) {
+                imageModelLabel = historyItems[static_cast<size_t>(source.refs.historyIndex)].engineModelLabel;
+            }
             row.metaText = MetaWithEngineAndElapsed(
-                L"Image", task.job.engineMode, source.display.elapsedMs);
+                L"Image", task.job.engineMode, imageModelLabel, source.display.elapsedMs);
             row.displayOrder = source.displayOrderKey;
             setDate(row, source.display.timestamp);
             roots.push_back(std::move(item));
@@ -514,8 +530,17 @@ std::vector<DashboardSourceRailViewRow> DashboardSourceRailBuildViewRows(
                 row.metaText += WideFormatMiddotSlashCount(
                     completedPages, (int)job.pages.size());
             }
+            std::wstring pdfModelLabel = job.engineModelLabel;
+            if (pdfModelLabel.empty()) {
+                for (const auto& page : job.pages) {
+                    if (!page.engineModelLabel.empty()) {
+                        pdfModelLabel = page.engineModelLabel;
+                        break;
+                    }
+                }
+            }
             row.metaText = MetaWithEngineAndElapsed(
-                std::move(row.metaText), job.engineMode, job.elapsedMs);
+                std::move(row.metaText), job.engineMode, pdfModelLabel, job.elapsedMs);
             row.expandable = DashboardPdfHasVisiblePageChildren(job);
             row.expanded = row.expandable && PdfTreeKeyExpanded(expandedPdfTreeKeys, job);
             row.displayOrder = source.displayOrderKey;
@@ -551,6 +576,7 @@ std::vector<DashboardSourceRailViewRow> DashboardSourceRailBuildViewRows(
                     child.status, child.paused, false, false, zh);
                 child.metaText = MetaWithEngineAndElapsed(
                     L"", pageIt->engineMode.empty() ? job.engineMode : pageIt->engineMode,
+                    pageIt->engineModelLabel.empty() ? pdfModelLabel : pageIt->engineModelLabel,
                     pageIt->elapsedMs);
                 child.rootRow = false;
                 child.pageRow = true;
@@ -567,8 +593,11 @@ std::vector<DashboardSourceRailViewRow> DashboardSourceRailBuildViewRows(
             if (index < 0 || index >= static_cast<int>(historyItems.size())) continue;
             const auto& history = historyItems[static_cast<size_t>(index)];
             if (filterActive) {
+                const std::wstring modelText = !history.engineModelLabel.empty()
+                    ? history.engineModelLabel
+                    : (history.engineMode.empty() ? std::wstring() : std::wstring(DashboardOcrModeLabel(history.engineMode)));
                 std::wstring haystack = DashboardToLowerWide(
-                    history.text + L"\n" + history.timestamp + L"\n" + history.imagePath);
+                    history.text + L"\n" + history.timestamp + L"\n" + history.imagePath + L"\n" + modelText);
                 if (haystack.find(needle) == std::wstring::npos) continue;
             }
             Root item;
@@ -582,6 +611,7 @@ std::vector<DashboardSourceRailViewRow> DashboardSourceRailBuildViewRows(
             row.metaText = MetaWithEngineAndElapsed(
                 source.display.kind == DashboardSourceKind::ImageFile ? L"Image" : L"Capture",
                 history.engineMode,
+                history.engineModelLabel,
                 source.display.elapsedMs);
             row.displayOrder = source.displayOrderKey;
             setDate(row, source.display.timestamp);

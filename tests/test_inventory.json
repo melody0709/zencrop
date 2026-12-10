@@ -80,6 +80,12 @@
     {"id": "test_screenshot_toolbar_command_contract", "file": "tests/test_screenshot_toolbar_command_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
     {"id": "test_screenshot_toolbar_groups_contract", "file": "tests/test_screenshot_toolbar_groups_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
     {"id": "test_webview2_preview_contract", "file": "tests/test_webview2_preview_contract.cpp", "status": "ctest_runtime", "labels": ["runtime", "webview2"], "cmake": "zencrop_add_runtime_test", "params": "WebView2 Evergreen Runtime"},
-    {"id": "test_wide_string_utils_contract", "file": "tests/test_wide_string_utils_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"}
+    {"id": "test_wide_string_utils_contract", "file": "tests/test_wide_string_utils_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
+    {"id": "test_ocr_version_plugin_catalog_contract", "file": "tests/test_ocr_version_plugin_catalog_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
+    {"id": "test_llama_shared_runtime_contract", "file": "tests/test_llama_shared_runtime_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
+    {"id": "test_paddle_doc_layout_v4_d2ro_contract", "file": "tests/test_paddle_doc_layout_v4_d2ro_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
+    {"id": "test_paddle_doc_layout_v4_quad_postprocess_contract", "file": "tests/test_paddle_doc_layout_v4_quad_postprocess_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
+    {"id": "test_paddle_doc_page_rectify_contract", "file": "tests/test_paddle_doc_page_rectify_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"},
+    {"id": "test_settings_ocr_version_persistence_contract", "file": "tests/test_settings_ocr_version_persistence_contract.cpp", "status": "ctest_hermetic", "labels": ["hermetic"], "cmake": "zencrop_add_simple_hermetic"}
   ]
 }

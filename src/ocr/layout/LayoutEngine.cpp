@@ -1,5 +1,7 @@
 #include "LayoutEngine.h"
 #include "OcrUtils.h"
+#include "PaddleDocLayoutPlugin.h"
+#include "PaddleDocLayoutPluginRegistry.h"
 #include "PaddleDocLayoutPreprocessor.h"
 #include "PaddleDocLayoutPostprocess.h"
 #include "Settings.h"
@@ -27,27 +29,25 @@ static bool InitOrtApi() {
     return g_ort != nullptr;
 }
 
-static bool ShouldKeepDetectedLayoutClassLegacy(int classId) {
-    const auto* info = GetLayoutClassInfo(classId);
-    if (!info) return false;
-
-    if (info->skipRecognition && !info->cropImage) {
-        return info->ignoreInMarkdown;
+static LayoutTensorElementType MapOrtElementType(ONNXTensorElementDataType ortType) {
+    switch (ortType) {
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT: return LayoutTensorElementType::Float;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32: return LayoutTensorElementType::Int32;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64: return LayoutTensorElementType::Int64;
+    case ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED: return LayoutTensorElementType::Undefined;
+    default: return LayoutTensorElementType::Other;
     }
-
-    return true;
 }
-
-struct LayoutTensorMeta {
-    ONNXTensorElementDataType type = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
-    std::vector<int64_t> shape;
-};
 
 static bool ReadSessionOutputMeta(
     OrtSession* session,
     size_t index,
-    LayoutTensorMeta& meta)
+    const std::string& name,
+    LayoutTensorMeta& meta,
+    ONNXTensorElementDataType* rawOrtType = nullptr)
 {
+    meta = {};
+    meta.name = name;
     OrtTypeInfo* typeInfo = nullptr;
     OrtStatus* status = g_ort->SessionGetOutputTypeInfo(session, index, &typeInfo);
     if (status) {
@@ -61,12 +61,15 @@ static bool ReadSessionOutputMeta(
         g_ort->ReleaseTypeInfo(typeInfo);
         return false;
     }
-    status = g_ort->GetTensorElementType(tensorInfo, &meta.type);
+    ONNXTensorElementDataType ortType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    status = g_ort->GetTensorElementType(tensorInfo, &ortType);
     if (status) {
         g_ort->ReleaseStatus(status);
         g_ort->ReleaseTypeInfo(typeInfo);
         return false;
     }
+    meta.type = MapOrtElementType(ortType);
+    if (rawOrtType) *rawOrtType = ortType;
     size_t dimensions = 0;
     status = g_ort->GetDimensionsCount(tensorInfo, &dimensions);
     if (status) {
@@ -87,7 +90,13 @@ static bool ReadSessionOutputMeta(
     return true;
 }
 
-static bool ReadValueMeta(OrtValue* value, LayoutTensorMeta& meta) {
+static bool ReadValueRuntimeTensor(
+    OrtValue* value,
+    const std::string& name,
+    LayoutRuntimeTensor& tensor)
+{
+    tensor = {};
+    tensor.name = name;
     if (!value) return false;
     OrtTensorTypeAndShapeInfo* tensorInfo = nullptr;
     OrtStatus* status = g_ort->GetTensorTypeAndShape(value, &tensorInfo);
@@ -95,12 +104,14 @@ static bool ReadValueMeta(OrtValue* value, LayoutTensorMeta& meta) {
         if (status) g_ort->ReleaseStatus(status);
         return false;
     }
-    status = g_ort->GetTensorElementType(tensorInfo, &meta.type);
+    ONNXTensorElementDataType ortType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    status = g_ort->GetTensorElementType(tensorInfo, &ortType);
     if (status) {
         g_ort->ReleaseStatus(status);
         g_ort->ReleaseTensorTypeAndShapeInfo(tensorInfo);
         return false;
     }
+    tensor.type = MapOrtElementType(ortType);
     size_t dimensions = 0;
     status = g_ort->GetDimensionsCount(tensorInfo, &dimensions);
     if (status) {
@@ -108,9 +119,9 @@ static bool ReadValueMeta(OrtValue* value, LayoutTensorMeta& meta) {
         g_ort->ReleaseTensorTypeAndShapeInfo(tensorInfo);
         return false;
     }
-    meta.shape.assign(dimensions, 0);
+    tensor.shape.assign(dimensions, 0);
     if (dimensions > 0) {
-        status = g_ort->GetDimensions(tensorInfo, meta.shape.data(), dimensions);
+        status = g_ort->GetDimensions(tensorInfo, tensor.shape.data(), dimensions);
         if (status) {
             g_ort->ReleaseStatus(status);
             g_ort->ReleaseTensorTypeAndShapeInfo(tensorInfo);
@@ -118,11 +129,15 @@ static bool ReadValueMeta(OrtValue* value, LayoutTensorMeta& meta) {
         }
     }
     g_ort->ReleaseTensorTypeAndShapeInfo(tensorInfo);
-    return true;
-}
 
-static bool IsOutputName(const std::string& name, const char* canonical, const char* alias) {
-    return name == canonical || (alias != nullptr && name == alias);
+    void* dataPtr = nullptr;
+    status = g_ort->GetTensorMutableData(value, &dataPtr);
+    if (status) {
+        g_ort->ReleaseStatus(status);
+        return false;
+    }
+    tensor.data = dataPtr;
+    return true;
 }
 
 static uint64_t GetFileByteSize(const std::wstring& path) {
@@ -166,9 +181,8 @@ void LayoutEngine::Reset() {
     m_profile = {};
     m_inputNames.clear();
     m_outputNames.clear();
-    m_boxesOutputIndex = -1;
-    m_bboxNumOutputIndex = -1;
-    m_masksOutputIndex = -1;
+    m_plugin = nullptr;
+    m_binding.reset();
 }
 
 bool LayoutEngine::Initialize(const std::wstring& modelPath) {
@@ -245,7 +259,9 @@ bool LayoutEngine::Initialize(const std::wstring& modelPath) {
         if (name) g_ort->AllocatorFree(allocator, name);
     }
 
-    std::vector<LayoutTensorMeta> outputMeta(numOutputs);
+    LayoutSessionIoMeta ioMeta;
+    ioMeta.inputNames = m_inputNames;
+    ioMeta.outputs.resize(numOutputs);
     for (size_t i = 0; i < numOutputs; ++i) {
         char* name = nullptr;
         g_ort->SessionGetOutputName(session, i, allocator, &name);
@@ -253,80 +269,32 @@ bool LayoutEngine::Initialize(const std::wstring& modelPath) {
         if (name) g_ort->AllocatorFree(allocator, name);
 
         const std::string& outputName = m_outputNames.back();
-        if (IsOutputName(outputName, "fetch_name_0", "boxes")) {
-            m_boxesOutputIndex = (int)i;
-        } else if (IsOutputName(outputName, "fetch_name_1", "bbox_num")) {
-            m_bboxNumOutputIndex = (int)i;
-        } else if (IsOutputName(outputName, "fetch_name_2", "masks")) {
-            m_masksOutputIndex = (int)i;
-        }
-
-        if (!ReadSessionOutputMeta(session, i, outputMeta[i])) {
+        ONNXTensorElementDataType rawOrtType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+        if (!ReadSessionOutputMeta(session, i, outputName, ioMeta.outputs[i], &rawOrtType)) {
             OutputDebugStringA("[LayoutEngine] Failed to inspect output tensor metadata\n");
             Reset();
             return false;
         }
         // OWN-116: pure narrow debug (NarrowStringUtils).
         OutputDebugStringA(NarrowFormatLayoutOutput(
-            i, outputName.c_str(), (int)outputMeta[i].type,
-            outputMeta[i].shape.size()).c_str());
+            i, outputName.c_str(), (int)rawOrtType,
+            ioMeta.outputs[i].shape.size()).c_str());
     }
 
-    const bool knownFamily = m_modelFamily == LayoutModelFamily::PPDocLayoutV3 ||
-        m_modelFamily == LayoutModelFamily::PPDocLayoutV2;
-    bool hasExpectedInputs = numInputs == 3;
-    bool sawImage = false;
-    bool sawImageShape = false;
-    bool sawScaleFactor = false;
-    for (const auto& name : m_inputNames) {
-        sawImage |= name == "image";
-        sawImageShape |= name == "im_shape";
-        sawScaleFactor |= name == "scale_factor";
-    }
-    hasExpectedInputs &= sawImage && sawImageShape && sawScaleFactor;
-
-    bool outputContractValid = m_boxesOutputIndex >= 0 &&
-        m_bboxNumOutputIndex >= 0;
-    if (outputContractValid) {
-        const auto& boxes = outputMeta[(size_t)m_boxesOutputIndex];
-        const auto& bboxNum = outputMeta[(size_t)m_bboxNumOutputIndex];
-        outputContractValid = boxes.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT &&
-            boxes.shape.size() == 2 &&
-            (m_modelFamily == LayoutModelFamily::PPDocLayoutV3
-                ? ((boxes.shape[0] == 300 || boxes.shape[0] == -1) &&
-                    boxes.shape[1] == 7)
-                : (boxes.shape[1] == 6 || boxes.shape[1] == 7)) &&
-            bboxNum.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32 &&
-            bboxNum.shape.size() == 1 &&
-            (bboxNum.shape[0] == 1 || bboxNum.shape[0] == -1);
-    }
-    if (m_modelFamily == LayoutModelFamily::PPDocLayoutV3) {
-        outputContractValid &= m_masksOutputIndex >= 0;
-        if (m_masksOutputIndex >= 0) {
-            const auto& masks = outputMeta[(size_t)m_masksOutputIndex];
-            outputContractValid &= masks.type == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32 &&
-                masks.shape.size() == 3 &&
-                (masks.shape[0] == 300 || masks.shape[0] == -1) &&
-                masks.shape[1] == 200 && masks.shape[2] == 200;
-        }
-    }
-
-    if (knownFamily && (!hasExpectedInputs || !outputContractValid)) {
+    const IPaddleDocLayoutPlugin& plugin = ResolvePaddleDocLayoutPlugin(m_modelFamily);
+    auto binding = std::make_unique<LayoutTensorBinding>();
+    std::string bindError;
+    if (!plugin.BindAndValidateSession(ioMeta, *binding, bindError)) {
         OutputDebugStringA(
-            "[LayoutEngine] Model family/output shape contract mismatch; initialization rejected\n");
+            "[LayoutEngine] Model family/output shape contract mismatch; initialization rejected: ");
+        OutputDebugStringA(bindError.c_str());
+        OutputDebugStringA("\n");
         Reset();
         return false;
     }
-    if (!knownFamily) {
-        m_boxesOutputIndex = numOutputs > 0 ? 0 : -1;
-        OutputDebugStringA(
-            "[LayoutEngine] WARNING: unknown layout family; using explicit legacy postprocess\n");
-        if (m_boxesOutputIndex < 0 || numInputs < 3) {
-            Reset();
-            return false;
-        }
-    }
 
+    m_plugin = &plugin;
+    m_binding = std::move(binding);
     m_loaded = true;
     OutputDebugStringA("[LayoutEngine] Initialized\n");
     return true;
@@ -362,12 +330,15 @@ std::vector<LayoutRegion> LayoutEngine::DetectSingle(
     LONG offsetY,
     int orderBase,
     bool logDetails,
-    LayoutDetectionStageCounts* stageCounts)
+    bool isTile,
+    LayoutDetectionStageCounts* stageCounts,
+    LayoutPageWarpParams* warpParams)
 {
     if (stageCounts) *stageCounts = {};
+    if (warpParams) *warpParams = {};
     std::vector<LayoutRegion> regions;
-    if (!m_loaded || !m_session || m_inputNames.size() < 3 ||
-        m_outputNames.empty() || m_boxesOutputIndex < 0 || !hBitmap) {
+    if (!m_loaded || !m_session || !m_plugin || !m_binding || m_inputNames.size() < 3 ||
+        m_outputNames.empty() || !hBitmap) {
         return regions;
     }
 
@@ -480,239 +451,46 @@ std::vector<LayoutRegion> LayoutEngine::DetectSingle(
             value = nullptr;
         }
     };
-    auto contractFailure = [&](const char* message) {
-        OutputDebugStringA(message);
-        OutputDebugStringA("\n");
-        if (stageCounts) stageCounts->error = message;
-        releaseOutputs();
-    };
 
-    if ((size_t)m_boxesOutputIndex >= outputs.size()) {
-        contractFailure("[LayoutEngine] boxes output index is invalid");
-        return regions;
-    }
-    OrtValue* boxesValue = outputs[(size_t)m_boxesOutputIndex];
-    LayoutTensorMeta boxesMeta;
-    if (!ReadValueMeta(boxesValue, boxesMeta) ||
-        boxesMeta.type != ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT ||
-        boxesMeta.shape.size() != 2 || boxesMeta.shape[0] < 0 ||
-        boxesMeta.shape[1] < 6) {
-        contractFailure("[LayoutEngine] boxes tensor runtime contract mismatch");
-        return regions;
-    }
-    const size_t boxCapacity = (size_t)boxesMeta.shape[0];
-    const size_t columns = (size_t)boxesMeta.shape[1];
-    if (m_modelFamily == LayoutModelFamily::PPDocLayoutV3 &&
-        (boxCapacity != 300 || columns != 7)) {
-        contractFailure("[LayoutEngine] V3 boxes must have shape [300,7]");
-        return regions;
-    }
-
-    float* boxesData = nullptr;
-    status = g_ort->GetTensorMutableData(boxesValue, (void**)&boxesData);
-    if (status || !boxesData) {
-        if (status) g_ort->ReleaseStatus(status);
-        contractFailure("[LayoutEngine] boxes tensor data unavailable");
-        return regions;
-    }
-
-    size_t validCount = boxCapacity;
-    PaddleDocMaskTensorView maskView;
-    const bool knownFamily = m_modelFamily == LayoutModelFamily::PPDocLayoutV3 ||
-        m_modelFamily == LayoutModelFamily::PPDocLayoutV2;
-    if (knownFamily) {
-        if (m_bboxNumOutputIndex < 0 ||
-            (size_t)m_bboxNumOutputIndex >= outputs.size()) {
-            contractFailure("[LayoutEngine] bbox_num output missing");
+    std::vector<LayoutRuntimeTensor> runtimeTensors(outputs.size());
+    for (size_t i = 0; i < outputs.size(); ++i) {
+        if (!ReadValueRuntimeTensor(outputs[i], m_outputNames[i], runtimeTensors[i])) {
+            OutputDebugStringA("[LayoutEngine] Failed to read runtime output tensor\n");
+            if (stageCounts) stageCounts->error = "[LayoutEngine] output tensor data unavailable";
+            releaseOutputs();
             return regions;
         }
-        OrtValue* countValue = outputs[(size_t)m_bboxNumOutputIndex];
-        LayoutTensorMeta countMeta;
-        if (!ReadValueMeta(countValue, countMeta) ||
-            countMeta.type != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32 ||
-            countMeta.shape.size() != 1 || countMeta.shape[0] != 1) {
-            contractFailure("[LayoutEngine] bbox_num tensor runtime contract mismatch");
-            return regions;
-        }
-        int32_t* countData = nullptr;
-        status = g_ort->GetTensorMutableData(countValue, (void**)&countData);
-        if (status || !countData) {
-            if (status) g_ort->ReleaseStatus(status);
-            contractFailure("[LayoutEngine] bbox_num tensor data unavailable");
-            return regions;
-        }
-
-        size_t maskCapacity = 0;
-        if (m_modelFamily == LayoutModelFamily::PPDocLayoutV3) {
-            if (m_masksOutputIndex < 0 ||
-                (size_t)m_masksOutputIndex >= outputs.size()) {
-                contractFailure("[LayoutEngine] V3 masks output missing");
-                return regions;
-            }
-            OrtValue* masksValue = outputs[(size_t)m_masksOutputIndex];
-            LayoutTensorMeta masksMeta;
-            if (!ReadValueMeta(masksValue, masksMeta) ||
-                masksMeta.type != ONNX_TENSOR_ELEMENT_DATA_TYPE_INT32 ||
-                masksMeta.shape.size() != 3 || masksMeta.shape[0] != 300 ||
-                masksMeta.shape[1] != 200 || masksMeta.shape[2] != 200) {
-                contractFailure("[LayoutEngine] V3 masks tensor runtime contract mismatch");
-                return regions;
-            }
-            int32_t* masksData = nullptr;
-            status = g_ort->GetTensorMutableData(masksValue, (void**)&masksData);
-            if (status || !masksData) {
-                if (status) g_ort->ReleaseStatus(status);
-                contractFailure("[LayoutEngine] V3 masks tensor data unavailable");
-                return regions;
-            }
-            maskCapacity = (size_t)masksMeta.shape[0];
-            maskView = { masksData, maskCapacity, 200, 200 };
-        }
-        if (!ValidatePaddleDocBboxCount(
-            countData[0], boxCapacity, maskCapacity,
-            m_modelFamily == LayoutModelFamily::PPDocLayoutV3)) {
-            contractFailure("[LayoutEngine] bbox_num prefix is outside output capacity");
-            return regions;
-        }
-        validCount = (size_t)countData[0];
     }
 
-    if (logDetails) {
-        const size_t dumpCount = (std::min)((size_t)10, validCount);
-        for (size_t index = 0; index < dumpCount; ++index) {
-            const float* row = boxesData + index * columns;
-            // OWN-116: pure narrow debug (NarrowStringUtils).
-            OutputDebugStringA(NarrowFormatLayoutQueryRow(
-                index, (int)row[0], row[1], row[2], row[3], row[4], row[5],
-                columns >= 7 ? (int)row[6] : (int)index).c_str());
-        }
-    }
+    LayoutDecodeContext decodeCtx;
+    decodeCtx.profile = m_profile;
+    decodeCtx.imageWidth = origW;
+    decodeCtx.imageHeight = origH;
+    decodeCtx.modelInputWidth = 800;
+    decodeCtx.modelInputHeight = 800;
+    decodeCtx.offsetX = offsetX;
+    decodeCtx.offsetY = offsetY;
+    decodeCtx.readingOrderBase = orderBase;
+    decodeCtx.logDetails = logDetails;
+    decodeCtx.isTile = isTile;
 
-    if (m_profile.legacyPostprocess) {
-        if (stageCounts) stageCounts->raw = validCount;
-        for (size_t index = 0; index < validCount; ++index) {
-            const float* row = boxesData + index * columns;
-            const int classId = (int)row[0];
-            if (classId < 0 || classId >= LAYOUT_NUM_CLASSES ||
-                !PaddleDocScorePasses(m_profile, classId, row[1]) ||
-                !ShouldKeepDetectedLayoutClassLegacy(classId)) {
-                continue;
-            }
-            const double left = (std::max)(0.0, (double)row[2]);
-            const double top = (std::max)(0.0, (double)row[3]);
-            const double right = (std::min)((double)origW, (double)row[4]);
-            const double bottom = (std::min)((double)origH, (double)row[5]);
-            if (right - left < 10.0 || bottom - top < 10.0) continue;
-            const auto* info = GetLayoutClassInfo(classId);
-            LayoutRegion region;
-            region.bbox = {
-                (LONG)left + offsetX, (LONG)top + offsetY,
-                (LONG)right + offsetX, (LONG)bottom + offsetY
-            };
-            region.classId = classId;
-            region.className = info->name;
-            region.confidence = row[1];
-            region.readingOrder = orderBase +
-                (columns >= 7 ? (int)row[6] : (int)index);
-            region.vlmPrompt = info->vlmPrompt;
-            region.headingLevel = info->headingLevel;
-            region.queryIndex = index;
-            region.polygon = {
-                {(float)region.bbox.left, (float)region.bbox.top},
-                {(float)region.bbox.right, (float)region.bbox.top},
-                {(float)region.bbox.right, (float)region.bbox.bottom},
-                {(float)region.bbox.left, (float)region.bbox.bottom},
-            };
-            regions.push_back(std::move(region));
-        }
-        if (stageCounts) {
-            stageCounts->scorePassed = regions.size();
-            stageCounts->nmsKept = regions.size();
-            stageCounts->imageAreaKept = regions.size();
-            stageCounts->classModeKept = regions.size();
-            stageCounts->overlapKept = regions.size();
-            stageCounts->finalCount = regions.size();
-        }
-        releaseOutputs();
-        return regions;
-    }
-
-    std::vector<PaddleDocLayoutCandidate> candidates;
-    candidates.reserve(validCount);
-    for (size_t index = 0; index < validCount; ++index) {
-        const float* row = boxesData + index * columns;
-        candidates.push_back({
-            (int)row[0], row[1], row[2], row[3], row[4], row[5],
-            columns >= 7 ? (int)row[6] : (int)index, index, {}, false
-        });
-    }
-
-    PaddleDocPostprocessOptions options;
-    options.profile = m_profile;
-    options.imageWidth = origW;
-    options.imageHeight = origH;
-    options.modelInputWidth = 800;
-    options.modelInputHeight = 800;
-    options.offsetX = offsetX;
-    options.offsetY = offsetY;
-    options.readingOrderBase = orderBase;
-    PaddleDocPostprocessStats stats;
-    auto processed = PostprocessPaddleDocLayoutCandidates(
-        std::move(candidates), maskView, options, &stats);
+    LayoutDecodeOutput decodeOut;
+    const bool decoded = m_plugin->DecodeAndPostprocess(
+        *m_binding, runtimeTensors, decodeCtx, decodeOut);
     releaseOutputs();
 
-    if (stageCounts) {
-        stageCounts->raw = stats.raw;
-        stageCounts->scorePassed = stats.scorePassed;
-        stageCounts->nmsKept = stats.nmsKept;
-        stageCounts->imageAreaKept = stats.imageAreaKept;
-        stageCounts->classModeKept = stats.classModeKept;
-        stageCounts->polygonFallbacks = stats.polygonFallbacks;
-        stageCounts->overlapKept = stats.overlapKept;
-        stageCounts->finalCount = stats.finalCount;
-        stageCounts->exactScoreTies = stats.exactScoreTies;
-        stageCounts->polygonDegraded = stats.v3PolygonDegraded;
-        stageCounts->error = stats.error;
-    }
-
-    if (!stats.error.empty()) {
-        OutputDebugStringA("[LayoutEngine] Official postprocess failed: ");
-        OutputDebugStringA(stats.error.c_str());
-        OutputDebugStringA("\n");
+    if (stageCounts) *stageCounts = decodeOut.stageCounts;
+    if (!decoded) {
+        if (!decodeOut.stageCounts.error.empty()) {
+            OutputDebugStringA(decodeOut.stageCounts.error.c_str());
+            OutputDebugStringA("\n");
+        }
         return regions;
     }
-
-    for (auto& candidate : processed) {
-        const auto* info = GetLayoutClassInfo(candidate.classId);
-        if (!info) continue;
-        LayoutRegion region;
-        region.bbox = {
-            (LONG)PaddleDocRoundNearestEven(candidate.left),
-            (LONG)PaddleDocRoundNearestEven(candidate.top),
-            (LONG)PaddleDocRoundNearestEven(candidate.right),
-            (LONG)PaddleDocRoundNearestEven(candidate.bottom),
-        };
-        region.classId = candidate.classId;
-        region.className = info->name;
-        region.confidence = candidate.confidence;
-        region.readingOrder = candidate.readingOrder;
-        region.vlmPrompt = info->vlmPrompt;
-        region.headingLevel = info->headingLevel;
-        region.polygonFromMask = candidate.polygonFromMask;
-        region.queryIndex = candidate.queryIndex;
-        region.polygon.reserve(candidate.polygon.size());
-        for (const auto& point : candidate.polygon) {
-            region.polygon.push_back({ point.x, point.y });
-        }
-        regions.push_back(std::move(region));
+    if (warpParams && !isTile) {
+        *warpParams = decodeOut.warpParams;
     }
-
-    // OWN-116: pure narrow debug (NarrowStringUtils).
-    OutputDebugStringA(NarrowFormatLayoutPostprocessStats(
-        stats.raw, stats.scorePassed, stats.nmsKept, stats.imageAreaKept,
-        stats.classModeKept, stats.polygonFallbacks, stats.overlapKept,
-        stats.finalCount, stats.exactScoreTies, stats.v3PolygonDegraded ? 1 : 0).c_str());
-    return regions;
+    return std::move(decodeOut.regions);
 }
 
 static void RecursiveXYCut(const std::vector<LayoutRegion>& regions, const std::vector<int>& activeIndices, std::vector<int>& sortedIndices) {
@@ -933,7 +711,9 @@ bool PolygonSmallOverlapPasses(
     const LayoutRegion& first,
     const LayoutRegion& second)
 {
-    if (!first.polygonFromMask || !second.polygonFromMask) return false;
+    const bool firstHasPoly = first.polygonFromMask || first.hasCustomPolygon;
+    const bool secondHasPoly = second.polygonFromMask || second.hasCustomPolygon;
+    if (!firstHasPoly || !secondHasPoly) return false;
     std::vector<PaddleDocPointF> firstPolygon;
     std::vector<PaddleDocPointF> secondPolygon;
     firstPolygon.reserve(first.polygon.size());
@@ -1213,7 +993,7 @@ std::vector<LayoutRegion> LayoutEngine::DetectTiled(
             if (tile) {
                 LayoutDetectionStageCounts tileCounts;
                 auto tileRegions = DetectSingle(
-                    tile, left, top, tileIndex * 1000, false, &tileCounts);
+                    tile, left, top, tileIndex * 1000, false, true, &tileCounts, nullptr);
                 for (auto& region : tileRegions) {
                     region.fromTile = true;
                     region.sourceTile = rect;
@@ -1292,7 +1072,7 @@ std::vector<LayoutRegion> LayoutEngine::Detect(
     OutputDebugStringW(wdbg.c_str());
 
     auto fullRegions = DetectSingle(
-        hBitmap, 0, 0, 0, true, &detection.full);
+        hBitmap, 0, 0, 0, true, false, &detection.full, &detection.pageWarp);
     if (!detection.full.error.empty()) {
         detection.error = detection.full.error;
         return empty;
@@ -1343,6 +1123,7 @@ std::vector<LayoutRegion> LayoutEngine::Detect(
     if (fusedRegions.size() > fullRegions.size()) {
         OutputDebugStringA("[LayoutEngine] Using full+tile fused layout result\n");
         detection.usedTiled = true;
+        detection.pageWarp = {};
         detection.returnedRegions = fusedRegions.size();
         return fusedRegions;
     }

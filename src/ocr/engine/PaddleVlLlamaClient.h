@@ -69,21 +69,24 @@ PaddleVlLlamaRequest BuildPaddleVlLlamaRequestFromPng(
     const std::vector<unsigned char>& pngBytes,
     const std::string& modelName,
     const std::wstring& prompt,
-    int maxTokens = 4096);
+    int maxTokens = 4096,
+    bool skipSpecialTokens = true);
 
 PaddleVlLlamaRequest BuildPaddleVlLlamaRequestFromImageBytes(
     const std::vector<unsigned char>& imageBytes,
     const std::string& mimeType,
     const std::string& modelName,
     const std::wstring& prompt,
-    int maxTokens = 4096);
+    int maxTokens = 4096,
+    bool skipSpecialTokens = true);
 
 PaddleVlLlamaRequest BuildPaddleVlLlamaRequest(
     HBITMAP bitmap,
     const std::string& modelName,
     const std::wstring& prompt,
     int maxTokens = 4096,
-    PaddleVlImageEncoding encoding = PaddleVlImageEncoding::Png);
+    PaddleVlImageEncoding encoding = PaddleVlImageEncoding::Png,
+    bool skipSpecialTokens = true);
 
 PaddleVlRepetitionResult ApplyPaddleVlRepetitionGuard(
     const std::wstring& content,

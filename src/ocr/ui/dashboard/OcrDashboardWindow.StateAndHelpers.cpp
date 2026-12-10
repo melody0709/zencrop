@@ -788,7 +788,7 @@ void OcrDashboardWindow::RefreshAllTexts() {
 }
 
 void OcrDashboardWindow::PopulateDashboardOcrModeCombo() {
-    PopulateOcrModeCombo(m_dashboardOcrCombo, GetDashboardOcrMode(), true);
+    PopulateOcrModeCombo(m_dashboardOcrCombo, GetDashboardOcrMode(), false);
 }
 
 void OcrDashboardWindow::SyncDashboardOcrModeCombo() {

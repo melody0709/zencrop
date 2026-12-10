@@ -1,6 +1,8 @@
 #include "OcrEngine_PaddleOCR_Local.h"
 #include "core/PaddleVlServerService.h"
+#include "core/OcrModelRegistry.h"
 #include "PaddleVlLlamaClient.h"
+#include "PaddleVlProtocolAdapter.h"
 #include "Settings.h"
 #include "OcrUtils.h"
 #include "OcrPaddleVlJson.h"
@@ -62,12 +64,16 @@ OcrOutput OcrEnginePaddleLocal::DoRecognize(HBITMAP hBitmap) {
     }
 
     OcrSettings settings = LoadOcrSettings();
+    const OcrVlVersionDescriptor& vlVersion = ResolveActivePaddleVlVersion(
+        settings.paddleVlVersion, modelName);
+    result.engineModelLabel = FormatPaddleVlEngineModelLabel(vlVersion);
     std::wstring promptW = settings.paddleLocalPrompt;
     if (promptW.empty()) promptW = L"OCR:";
 
     // OWN-121: pure localhost chat URL (WideStringUtils).
     std::wstring url = WideFormatLocalhostChatCompletions(port);
-    auto vlmResult = SendPaddleVlLlamaRequest(
+    auto vlmResult = SendPaddleVlProtocolRequest(
+        vlVersion,
         hBitmap,
         url,
         modelName,
@@ -123,7 +129,7 @@ OcrOutput OcrEnginePaddleLocal::DoRecognize(HBITMAP hBitmap) {
         }
     }
     if (promptW.find(L"Table") != std::wstring::npos) {
-        result.text = ConvertOTSLToHTML(result.text);
+        result.text = PostprocessPaddleVlTableOutput(vlVersion, result.text);
     }
     ScaleOcrOutputToOriginalRaster(result, result.rasterWidth, result.rasterHeight, result.rasterWidth, result.rasterHeight);
     result.success = true;

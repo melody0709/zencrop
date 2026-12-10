@@ -201,7 +201,8 @@ The migrator backs up both metadata sets, merges history, relocates OCR image re
 
 ### 本地 OCR 图片裁剪与 HTTP 服务
 
-- **PaddleDoc 模式才能返回裁剪图片**: 纯 `OcrEnginePaddleLocal`（无布局检测）不可能返回图片区域，因为 VLM 模型不输出图片区域坐标。必须依赖 PaddleDoc 模式的 PP-DocLayoutV3 ONNX 布局检测来获取 `image`/`chart`/`seal` 区域的 bbox。
+- **PaddleDoc 模式才能返回裁剪图片**: 纯 `OcrEnginePaddleLocal`（无布局检测）不可能返回图片区域，因为 VLM 模型不输出图片区域坐标。必须依赖 PaddleDoc 模式的 PP-DocLayoutV4 / PP-DocLayoutV3 ONNX 布局检测来获取 `image`/`chart`/`seal` 区域的 bbox。
+- **PaddleOCR-VL 多版本插件与运行约束（v3.7.6）**: VL 版本注册表（`OcrVlModelVersionCatalog.*`）、版面模型目录（`OcrLayoutModelCatalog.h`）与共享运行时目录（`OcrLlamaRuntimeCatalog.h`）统一位于 L0；`LayoutEngine` 仅作薄宿主按 `fetch_name_2` 张量契约路由至 V4/V3/V2/Legacy 插件；多块垂直拼接时必须保留 `16px` 纯白间隔（防 V4 贴边造成行内公式上下标粘连）；`llama-server` 固定传 `--ctx-size 32768 --parallel 3`（对齐 `kMaxConcurrent=3`），表格请求发送 `"skip_special_tokens":false`。
 - **AssembleMarkdown 必须接收原始 HBITMAP**: 图片区域裁剪需要原始位图，`AssembleMarkdown` 签名必须包含 `HBITMAP hOriginalBitmap` 参数。
 - **MiniHttpServer 安全限制**: 仅绑定 `127.0.0.1`，仅允许访问 `ocr_images/` 目录下的图片文件，仅允许白名单扩展名（`.jpg/.jpeg/.png/.gif/.bmp/.webp`），文件大小上限 10MB。
 - **ocr_images 目录清理**: 每次 OCR 识别前调用 `CleanOcrImageDir()`，删除超过 1 小时的旧文件，避免磁盘空间持续增长。

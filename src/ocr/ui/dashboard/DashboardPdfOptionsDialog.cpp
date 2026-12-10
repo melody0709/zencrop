@@ -7,6 +7,7 @@
 #include "ocr/ui/dashboard/DashboardPdfPasswordDialog.h"
 #include "ocr/ui/OcrDashboardWindow.h"
 #include "ocr/ui/DashboardModels.h"
+#include "core/OcrModelRegistry.h"
 #include "core/WideFormatNumbers.h"
 #include "core/WideJsonUtils.h"
 #include "BatchOcrWriter.h"
@@ -132,16 +133,19 @@ static void PopulateOcrModeCombo(
     if (!combo) return;
     SendMessageW(combo, CB_RESETCONTENT, 0, 0);
     const bool zh = S::IsChinese();
-    const wchar_t* modes[4] = {
+    const std::wstring vlLocalLabel =
+        OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
+        (zh ? L" 本地" : L" Local");
+    const std::wstring modes[4] = {
         zh ? L"本地（Windows OCR）" : L"Local (Windows OCR)",
         zh ? L"PaddleOCR 云端" : L"PaddleOCR Cloud",
-        zh ? L"PaddleOCR-VL 1.6 本地" : L"PaddleOCR-VL 1.6 Local",
+        vlLocalLabel,
         zh ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local",
     };
-    for (const wchar_t* mode : modes) {
+    for (const std::wstring& mode : modes) {
         std::wstring label = includeDashboardPrefix
-            ? ((zh ? L"OCR：" : L"OCR: ") + std::wstring(mode))
-            : std::wstring(mode);
+            ? ((zh ? L"OCR：" : L"OCR: ") + mode)
+            : mode;
         SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
     }
     SendMessageW(combo, CB_SETCURSEL, DashboardOcrModeToComboIndex(selectedMode), 0);

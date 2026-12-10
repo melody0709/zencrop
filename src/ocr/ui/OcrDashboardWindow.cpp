@@ -11,6 +11,7 @@
 #include "dashboard/DashboardHistoryStore.h"
 #include "dashboard/DashboardController.h"
 #include "core/AppDataPaths.h"
+#include "core/OcrModelRegistry.h"
 #include "core/WideFormatNumbers.h"
 #include "core/WidePathUtils.h"
 #include "core/WideCaseOps.h"
@@ -215,28 +216,77 @@ std::vector<std::wstring> PreviewPdfOutputFolderNames(
 }
 
 // OCR mode pure helpers live in DashboardFileTypes; call sites use Dashboard* APIs.
+std::wstring DashboardActiveOcrModeLabel(const std::wstring& mode) {
+    const std::wstring normalized = DashboardNormalizeOcrMode(mode);
+    const bool zh = S::IsChinese();
+    if (normalized == L"paddle_local") {
+        return OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
+            (zh ? L" 本地" : L" Local");
+    }
+    if (normalized == L"paddle_cloud") {
+        return zh ? L"PaddleOCR 云端" : L"PaddleOCR Cloud";
+    }
+    if (normalized == L"ppocrv6_onnx") {
+        return zh ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local";
+    }
+    return zh ? L"本地（Windows OCR）" : L"Local (Windows OCR)";
+}
+
+std::wstring DashboardPendingEngineModelLabel(const std::wstring& engineMode) {
+    if (DashboardNormalizeOcrMode(engineMode) == L"paddle_local") {
+        return OcrModelRegistryActivePaddleVlPendingLabelFromSettings();
+    }
+    return L"";
+}
+
 void PopulateOcrModeCombo(
     HWND combo,
     const std::wstring& selectedMode,
     bool includeDashboardPrefix)
 {
     if (!combo) return;
-    SendMessageW(combo, CB_RESETCONTENT, 0, 0);
     const bool zh = S::IsChinese();
     // I18N: 产品名保留，部署修饰词随语言（§10.7）。
-    const wchar_t* modes[4] = {
+    const std::wstring vlLocalLabel =
+        OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
+        (zh ? L" 本地" : L" Local");
+    const std::wstring modes[4] = {
         zh ? L"本地（Windows OCR）" : L"Local (Windows OCR)",
         zh ? L"PaddleOCR 云端" : L"PaddleOCR Cloud",
-        zh ? L"PaddleOCR-VL 1.6 本地" : L"PaddleOCR-VL 1.6 Local",
+        vlLocalLabel,
         zh ? L"PP-OCRv6 本地" : L"PP-OCRv6 Local",
     };
-    for (const wchar_t* mode : modes) {
-        std::wstring label = includeDashboardPrefix
-            ? ((zh ? L"OCR：" : L"OCR: ") + std::wstring(mode))
-            : std::wstring(mode);
-        SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+    std::wstring labels[4];
+    for (int i = 0; i < 4; ++i) {
+        labels[i] = includeDashboardPrefix
+            ? ((zh ? L"OCR：" : L"OCR: ") + modes[i])
+            : modes[i];
     }
-    SendMessageW(combo, CB_SETCURSEL, DashboardOcrModeToComboIndex(selectedMode), 0);
+    const int desiredSel = DashboardOcrModeToComboIndex(selectedMode);
+    bool identical = (SendMessageW(combo, CB_GETCOUNT, 0, 0) == 4);
+    for (int i = 0; identical && i < 4; ++i) {
+        const LRESULT len = SendMessageW(combo, CB_GETLBTEXTLEN, static_cast<WPARAM>(i), 0);
+        if (len == CB_ERR || static_cast<size_t>(len) != labels[i].size()) {
+            identical = false;
+            break;
+        }
+        std::wstring existing(static_cast<size_t>(len) + 1, L'\0');
+        SendMessageW(combo, CB_GETLBTEXT, static_cast<WPARAM>(i),
+            reinterpret_cast<LPARAM>(existing.data()));
+        existing.resize(static_cast<size_t>(len));
+        if (existing != labels[i]) {
+            identical = false;
+        }
+    }
+    if (!identical) {
+        SendMessageW(combo, CB_RESETCONTENT, 0, 0);
+        for (int i = 0; i < 4; ++i) {
+            SendMessageW(combo, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(labels[i].c_str()));
+        }
+    }
+    if (SendMessageW(combo, CB_GETCURSEL, 0, 0) != desiredSel) {
+        SendMessageW(combo, CB_SETCURSEL, desiredSel, 0);
+    }
 }
 
 OcrDashboardWindow* OcrDashboardWindow::s_instance = nullptr;

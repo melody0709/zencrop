@@ -4,6 +4,7 @@
 #include "PaddleDocRegionGrouping.h"
 #include "PaddleDocEnginePolicy.h"
 #include "PaddleVlLlamaClient.h"
+#include "PaddleVlProtocolAdapter.h"
 #include "Settings.h"
 #include "OcrUtils.h"
 #include "OcrLayoutBlocksFromRegions.h"
@@ -114,7 +115,11 @@ PaddleVlLlamaResult OcrEnginePaddleDoc::RecognizeRegionDetailedStatic(
     // OWN-121: pure localhost chat URL (WideStringUtils).
     std::wstring url = WideFormatLocalhostChatCompletions(port);
     const std::wstring effectivePrompt = prompt.empty() ? L"OCR:" : prompt;
-    return SendPaddleVlLlamaRequest(
+    const OcrSettings settings = LoadOcrSettings();
+    const OcrVlVersionDescriptor& vlVersion = ResolveActivePaddleVlVersion(
+        settings.paddleVlVersion, server->GetModelName());
+    return SendPaddleVlProtocolRequest(
+        vlVersion,
         hRegion,
         url,
         server->GetModelName(),
@@ -298,7 +303,9 @@ std::wstring OcrEnginePaddleDoc::AssembleMarkdown(
         }
 
         if (region.vlmPrompt == L"Table Recognition:") {
-            text = ConvertOTSLToHTML(text);
+            const OcrVlVersionDescriptor& vlVersion = ResolveActivePaddleVlVersion(
+                ocrSettings.paddleVlVersion, m_server ? m_server->GetModelName() : std::string());
+            text = PostprocessPaddleVlTableOutput(vlVersion, text);
             result += text + L"\n\n";
             continue;
         }
@@ -387,7 +394,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
 
     std::wstring layoutPath;
     if (!FindLayoutModel(layoutPath)) {
-        result.error = L"Layout model not found. Place PP-DocLayoutV3.onnx in the model directory.";
+        result.error = L"Layout model not found. Place PP-DocLayoutV3.onnx or PP-DocLayoutV4.onnx in the model directory.";
         return result;
     }
 
@@ -410,6 +417,10 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
         regions = s_layoutEngine.Detect(hBitmap, &layoutDiagnostics);
     }
     const DWORD layoutMs = static_cast<DWORD>(GetTickCount64() - layoutStart);
+    const OcrVlVersionDescriptor& activeVlVersion = ResolveActivePaddleVlVersion(
+        settings.paddleVlVersion, server->GetModelName());
+    result.engineModelLabel = FormatPaddleVlEngineModelLabel(
+        activeVlVersion, layoutDiagnostics.family);
     if (!layoutDiagnostics.error.empty()) {
         result.error = L"Layout inference failed: " + std::wstring(
             layoutDiagnostics.error.begin(), layoutDiagnostics.error.end());
@@ -466,6 +477,18 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
     const DWORD groupingMs = static_cast<DWORD>(
         GetTickCount64() - groupingStart);
 
+    PaddleDocPageCorrection pageCorrection;
+    const PaddleDocPageCorrection* activePageCorrection = nullptr;
+    if (settings.docUseLayoutDeform &&
+        layoutDiagnostics.family == LayoutModelFamily::PPDocLayoutV4 &&
+        layoutDiagnostics.pageWarp.valid) {
+        pageCorrection = PlanPaddleDocPageCorrection(
+            bitmap.bmWidth, std::abs(bitmap.bmHeight), layoutDiagnostics.pageWarp);
+        if (pageCorrection.IsActive()) {
+            activePageCorrection = &pageCorrection;
+        }
+    }
+
     struct GroupRuntime {
         HBITMAP crop = nullptr;
         PaddleDocRecognitionImageStats imageStats;
@@ -484,8 +507,13 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
             runtime[index].skipped = true;
             continue;
         }
+        // Insert a 16px white separator between vertically stitched multi-block
+        // crops so tight V4 boxes never glue the previous block's subscript
+        // onto the next block's superscript inside the same vision patch.
+        constexpr int kGroupedVerticalGapPx = 16;
         runtime[index].crop = ComposePaddleDocRecognitionGroup(
-            hBitmap, regions, group, &runtime[index].imageStats);
+            hBitmap, regions, group, &runtime[index].imageStats,
+            activePageCorrection, kGroupedVerticalGapPx);
         if (runtime[index].crop) {
             pending.push_back(index);
         } else {
@@ -699,6 +727,10 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
         L"," + WideJsonFieldUllCompact(L"pipelineMs", (unsigned long long)pipelineMs) +
         L",\"layoutFamily\":\"" +
             EscapeJsonString(LayoutModelFamilyName(layoutDiagnostics.family)) + L"\"" +
+        L",\"layoutDeformApplied\":" +
+            (WideJsonBoolLiteral(activePageCorrection != nullptr)) +
+        L",\"vlVersion\":\"" +
+            EscapeJsonString(ResolveActivePaddleVlVersion(settings.paddleVlVersion, server->GetModelName()).id) + L"\"" +
         L",\"layoutModelPath\":\"" +
             EscapeJsonString(layoutDiagnostics.modelPath) + L"\"" +
         L"," + WideJsonFieldUllCompact(L"layoutModelBytes",

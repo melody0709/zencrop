@@ -423,6 +423,7 @@ struct OcrSettings {
     int timeoutMs = 120000;
 
     std::wstring paddleLocalModelDir;
+    std::wstring paddleVlVersion = L"auto";
     int paddleLocalPort = 0;
     int paddleLocalIdleTimeoutMin = 10;
     std::wstring paddleLocalPrompt = L"OCR:";
@@ -442,6 +443,7 @@ struct OcrSettings {
     bool docKeepFootnotes = false;
     bool docIncludeIgnoredRegions = false;
     bool docUsePhysicalSorting = false;
+    bool docUseLayoutDeform = false;
     int ocrFontSize = 18;
     bool resultOnTop = false;
     // Quick OCR result window (Shift+X / Shift+Alt+X) runtime fields. They are

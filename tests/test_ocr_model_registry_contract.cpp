@@ -72,11 +72,14 @@ static void TestDownloadCatalog() {
     std::wstring error;
     Expect(OcrModelDownloadValidateCatalog(error), "download catalog valid");
     Expect(error.empty(), "download catalog has no error");
-    Expect(OcrModelDownloadCatalog().size() == 4, "download catalog bundle count");
+    Expect(OcrModelDownloadCatalog().size() == 7, "download catalog bundle count");
 
     const auto* vl = OcrModelDownloadFindBundle(OcrModelBundleId::PaddleOcrVl16);
     Expect(vl != nullptr, "find PaddleOCR-VL download bundle");
-    Expect(vl && vl->artifacts.size() == 3, "PaddleOCR-VL artifact count");
+    Expect(vl && vl->artifacts.size() == 2, "PaddleOCR-VL 1.6 direct artifact count");
+    Expect(vl && vl->requiredDependencies.size() == 1 &&
+        vl->requiredDependencies[0] == OcrModelBundleId::LlamaRuntimeB9128,
+        "PaddleOCR-VL 1.6 shared llama dependency");
     Expect(vl && OcrModelDownloadBundleBytes(*vl) == 1833601080ULL,
         "PaddleOCR-VL pinned download bytes");
 

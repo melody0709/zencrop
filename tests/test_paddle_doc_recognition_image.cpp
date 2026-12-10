@@ -236,6 +236,25 @@ void TestWhiteCanvasCompositionUsesSourceCropsOnly() {
     Expect(!stats.legacyPad8Union && stats.memberCount == 2,
         "official composition does not use legacy union path");
     DeleteObject(composed);
+
+    // Non-zero vertical seam gap inserts a pure-white separator band between
+    // stacked blocks while leaving each member's pixels intact.
+    PaddleDocRecognitionImageStats gapStats;
+    HBITMAP gapped = ComposePaddleDocRecognitionGroup(
+        source, regions, group, &gapStats, nullptr, 16);
+    Expect(gapped != nullptr, "gapped recognition group composition failed");
+    ExpectDimensions(gapped, 6, 21, "gapped vertical composition dimensions (3 + 16 + 2)");
+    Expect(Pixel(gapped, 1, 0) == std::array<uint8_t, 4>{ 0, 0, 255, 255 },
+        "gapped first crop starts at top");
+    for (int y = 3; y < 19; ++y) {
+        for (int x = 0; x < 6; ++x) {
+            Expect(Pixel(gapped, x, y) == std::array<uint8_t, 4>{ 255, 255, 255, 255 },
+                "vertical seam gap must be pure opaque white");
+        }
+    }
+    Expect(Pixel(gapped, 0, 19) == std::array<uint8_t, 4>{ 255, 0, 0, 255 },
+        "gapped second crop starts immediately after 16px separator");
+    DeleteObject(gapped);
     DeleteObject(source);
 }
 

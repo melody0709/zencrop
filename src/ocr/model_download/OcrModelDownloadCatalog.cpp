@@ -184,7 +184,7 @@ const std::vector<OcrModelBundleSpec>& OcrModelDownloadCatalog()
             OcrModelBundleId::PaddleOcrVl16,
             L"paddle_vl_16",
             L"PaddleOCR-VL 1.6",
-            L"Vision-language OCR model and pinned llama.cpp runtime",
+            L"Vision-language OCR model (1.6) with shared llama.cpp runtime",
             L"Apache-2.0 models; MIT llama.cpp",
             {
                 File(
@@ -203,20 +203,42 @@ const std::vector<OcrModelBundleSpec>& OcrModelDownloadCatalog()
                     L"204d757d7610d9b3faab10d506d69e5b244e32bf765e2bab2d0167e65e0a058a",
                     OcrModelArtifactKind::File,
                     L"https://modelscope.cn/api/v1/models/PaddlePaddle/PaddleOCR-VL-1.6-GGUF/repo?Revision=dea493a839bfee633c4014ddad016ab7f0336b6f&FilePath=PaddleOCR-VL-1.6-GGUF-mmproj.gguf"),
-                File(
-                    L"llama-b9128-cpu-x64",
-                    L"https://github.com/ggml-org/llama.cpp/releases/download/b9128/llama-b9128-bin-win-cpu-x64.zip",
-                    L"paddleocr-vl-1.6\\llama",
-                    16061464ULL,
-                    L"75bf3dbeb83733b413c18216ad21e51afe4bd6ff8d3d516137f0b48353dccca5",
-                    OcrModelArtifactKind::LlamaRuntimeZip),
             },
+            { OcrModelBundleId::LlamaRuntimeB9128 },
+            true,
+        },
+        {
+            OcrModelBundleId::PaddleOcrVl18,
+            L"paddle_vl_18",
+            L"PaddleOCR-VL 1.8",
+            L"Vision-language OCR model (1.8) with shared llama.cpp runtime",
+            L"Apache-2.0 models; MIT llama.cpp",
+            {
+                File(
+                    L"paddleocr-vl18-model",
+                    L"https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF.gguf",
+                    L"paddleocr-vl-1.8\\model\\PaddleOCR-VL-1.8-GGUF.gguf",
+                    935768736ULL,
+                    L"01583c92c074f87c87b6b79f40097848fdc79c752eb312dd77dfed4af61414ac",
+                    OcrModelArtifactKind::File,
+                    L"https://modelscope.cn/api/v1/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/repo?Revision=c4d04eb93b9ddd7f36bac9343710b4419affeb23&FilePath=PaddleOCR-VL-1.8-GGUF.gguf"),
+                File(
+                    L"paddleocr-vl18-mmproj",
+                    L"https://huggingface.co/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/resolve/160d75aebaf1c56c6bd3b8b195e14d2a2b9b52a2/PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+                    L"paddleocr-vl-1.8\\model\\PaddleOCR-VL-1.8-GGUF-mmproj.gguf",
+                    881770560ULL,
+                    L"7562bdda11508e21e988791409a01b2e65a7e7dd97d8ecd5baec475ec76ab567",
+                    OcrModelArtifactKind::File,
+                    L"https://modelscope.cn/api/v1/models/PaddlePaddle/PaddleOCR-VL-1.8-GGUF/repo?Revision=c4d04eb93b9ddd7f36bac9343710b4419affeb23&FilePath=PaddleOCR-VL-1.8-GGUF-mmproj.gguf"),
+            },
+            { OcrModelBundleId::LlamaRuntimeB9128 },
+            true,
         },
         {
             OcrModelBundleId::DocLayout,
             L"doc_layout",
             L"PP-DocLayoutV3",
-            L"Document layout analysis model",
+            L"Document layout analysis model (V3)",
             L"Apache-2.0",
             {
                 File(
@@ -228,6 +250,45 @@ const std::vector<OcrModelBundleSpec>& OcrModelDownloadCatalog()
                     OcrModelArtifactKind::File,
                     L"https://modelscope.cn/api/v1/models/PaddlePaddle/PP-DocLayoutV3_onnx/repo?Revision=afe9e948f9492ae88399f7b6f734a784fc1a80c6&FilePath=inference.onnx"),
             },
+            {},
+            true,
+        },
+        {
+            OcrModelBundleId::DocLayoutV4,
+            L"doc_layout_v4",
+            L"PP-DocLayoutV4",
+            L"Document layout analysis model (V4, quad + D2RO + page rectify)",
+            L"Apache-2.0",
+            {
+                File(
+                    L"pp-doclayout-v4",
+                    L"https://huggingface.co/PaddlePaddle/PP-DocLayoutV4_onnx/resolve/70eac53301e3c064b848e7c9ec89b30a6f8d65ff/inference.onnx",
+                    L"shared\\PP-DocLayoutV4.onnx",
+                    136864450ULL,
+                    L"88729081d05408c7435a0c8766dc62f03d655767cca220bae00742e7a0cdf49a",
+                    OcrModelArtifactKind::File,
+                    L"https://modelscope.cn/api/v1/models/PaddlePaddle/PP-DocLayoutV4_onnx/repo?Revision=22a15de40785ff01b40332a5576d68bfe2f0e593&FilePath=inference.onnx"),
+            },
+            {},
+            true,
+        },
+        {
+            OcrModelBundleId::LlamaRuntimeB9128,
+            L"llama_runtime_b9128",
+            L"llama.cpp Runtime (b9128)",
+            L"Shared pinned llama.cpp CPU runtime for PaddleOCR-VL 1.6 / 1.8",
+            L"MIT",
+            {
+                File(
+                    L"llama-b9128-cpu-x64",
+                    L"https://github.com/ggml-org/llama.cpp/releases/download/b9128/llama-b9128-bin-win-cpu-x64.zip",
+                    L"shared\\llama\\b9128",
+                    16061464ULL,
+                    L"75bf3dbeb83733b413c18216ad21e51afe4bd6ff8d3d516137f0b48353dccca5",
+                    OcrModelArtifactKind::LlamaRuntimeZip),
+            },
+            {},
+            false,
         },
     };
     return kCatalog;
@@ -249,10 +310,42 @@ const OcrModelBundleSpec* OcrModelDownloadFindBundle(const std::wstring& stableI
     return nullptr;
 }
 
-std::uint64_t OcrModelDownloadBundleBytes(const OcrModelBundleSpec& bundle)
+std::vector<const OcrModelBundleSpec*> OcrModelDownloadResolveBundleChain(OcrModelBundleId id)
+{
+    std::vector<const OcrModelBundleSpec*> chain;
+    std::set<OcrModelBundleId> visited;
+    std::set<OcrModelBundleId> visiting;
+
+    auto visit = [&](auto&& self, OcrModelBundleId currentId) -> void {
+        if (visited.count(currentId) || visiting.count(currentId)) return;
+        const OcrModelBundleSpec* spec = OcrModelDownloadFindBundle(currentId);
+        if (!spec) return;
+        visiting.insert(currentId);
+        for (OcrModelBundleId depId : spec->requiredDependencies) {
+            self(self, depId);
+        }
+        visiting.erase(currentId);
+        visited.insert(currentId);
+        chain.push_back(spec);
+    };
+    visit(visit, id);
+    return chain;
+}
+
+std::uint64_t OcrModelDownloadBundleOwnBytes(const OcrModelBundleSpec& bundle)
 {
     std::uint64_t total = 0;
     for (const auto& artifact : bundle.artifacts) total += artifact.expectedBytes;
+    return total;
+}
+
+std::uint64_t OcrModelDownloadBundleBytes(const OcrModelBundleSpec& bundle)
+{
+    std::uint64_t total = 0;
+    for (const OcrModelBundleSpec* spec : OcrModelDownloadResolveBundleChain(bundle.id)) {
+        if (!spec) continue;
+        total += OcrModelDownloadBundleOwnBytes(*spec);
+    }
     return total;
 }
 
@@ -299,6 +392,27 @@ bool OcrModelDownloadValidateCatalog(std::wstring& error)
             }
         }
     }
+    // Validate dependency graph: every dependency must exist and be acyclic.
+    for (const auto& bundle : OcrModelDownloadCatalog()) {
+        std::set<OcrModelBundleId> visiting;
+        auto checkCycle = [&](auto&& self, OcrModelBundleId currentId) -> bool {
+            if (!visiting.insert(currentId).second) {
+                error = L"Model download catalog contains a dependency cycle.";
+                return false;
+            }
+            const OcrModelBundleSpec* current = OcrModelDownloadFindBundle(currentId);
+            if (!current) {
+                error = L"Model download catalog references an unknown dependency.";
+                return false;
+            }
+            for (OcrModelBundleId depId : current->requiredDependencies) {
+                if (!self(self, depId)) return false;
+            }
+            visiting.erase(currentId);
+            return true;
+        };
+        if (!checkCycle(checkCycle, bundle.id)) return false;
+    }
     return true;
 }
 
@@ -320,10 +434,23 @@ OcrModelInstallResult OcrModelDownloadBuildInstallResult(
         break;
     case OcrModelBundleId::PaddleOcrVl16:
         result.paddleLocalModelDir = modelRoot;
+        result.paddleVlVersion = L"paddleocr-vl-1.6";
+        break;
+    case OcrModelBundleId::PaddleOcrVl18:
+        result.paddleLocalModelDir = modelRoot;
+        result.paddleVlVersion = L"paddleocr-vl-1.8";
         break;
     case OcrModelBundleId::DocLayout:
         result.docLayoutModelPath = WideJoinPath(
             WideJoinPath(modelRoot, L"shared"), L"PP-DocLayoutV3.onnx");
+        result.layoutModelFamily = L"pp_doclayout_v3";
+        break;
+    case OcrModelBundleId::DocLayoutV4:
+        result.docLayoutModelPath = WideJoinPath(
+            WideJoinPath(modelRoot, L"shared"), L"PP-DocLayoutV4.onnx");
+        result.layoutModelFamily = L"pp_doclayout_v4";
+        break;
+    case OcrModelBundleId::LlamaRuntimeB9128:
         break;
     }
     return result;

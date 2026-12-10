@@ -58,6 +58,10 @@ struct OcrOutput {
     std::wstring debugOutputImagesJson;
     // Diagnostic routing metadata; not part of OCR document content.
     std::wstring engineMode;
+    // Concrete executed model label persisted in Dashboard history/manifests
+    // (e.g. "PaddleOCR-VL 1.8 (V4)", "PaddleOCR-VL 1.6 (V3)"). Empty for legacy
+    // records or engines whose mode label is already unambiguous.
+    std::wstring engineModelLabel;
     // The route that actually ran for a quick OCR capture (set by the
     // composition root from SelectOcrEngineForRoute), kept apart from the
     // history-normalized engineMode so document and image modes stay distinct.

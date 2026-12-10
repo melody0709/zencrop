@@ -85,6 +85,12 @@ LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, L
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
+    case WM_ACTIVATE: {
+        if (LOWORD(wParam) != WA_INACTIVE) {
+            PopulateDashboardOcrModeCombo();
+        }
+        break;
+    }
     case WM_NCHITTEST: {
         if (DashboardStateShowTitlebar(m_dashboardState)) break; // Let default handle for titlebar mode
         POINT pt;
@@ -517,6 +523,9 @@ LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, L
         }
         if (res->hasBatchJob) {
             BatchOcrWriteResult writeResult;
+            if (!res->engineModelLabel.empty()) {
+                res->batchJob.engineModelLabel = res->engineModelLabel;
+            }
             res->batchJob.blocks = res->blocks;
             res->batchJob.rawOcrJson = res->rawOcrJson;
             res->batchJob.debugOutputImagesJson = res->debugOutputImagesJson;
@@ -569,6 +578,9 @@ LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, L
             }
         }
         if (res->hasImageTask && !res->hasBatchJob) {
+            if (!res->engineModelLabel.empty()) {
+                res->imageTaskJob.engineModelLabel = res->engineModelLabel;
+            }
             res->imageTaskJob.blocks = res->blocks;
             res->imageTaskJob.rawOcrJson = res->rawOcrJson;
             res->imageTaskJob.debugOutputImagesJson = res->debugOutputImagesJson;
@@ -597,11 +609,18 @@ LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, L
             res->pdfPage.blocks = pageBlocks;
             res->pdfPage.rawOcrJson = res->rawOcrJson;
             res->pdfPage.debugOutputImagesJson = res->debugOutputImagesJson;
+            if (!res->engineModelLabel.empty()) {
+                res->pdfPage.engineModelLabel = res->engineModelLabel;
+                res->pdfJob.engineModelLabel = res->engineModelLabel;
+            }
             for (auto& page : res->pdfJob.pages) {
                 if (page.pageIndex == res->pdfPage.pageIndex) {
                     page.blocks = pageBlocks;
                     page.rawOcrJson = res->rawOcrJson;
                     page.debugOutputImagesJson = res->debugOutputImagesJson;
+                    if (!res->engineModelLabel.empty()) {
+                        page.engineModelLabel = res->engineModelLabel;
+                    }
                     break;
                 }
             }
@@ -722,6 +741,7 @@ LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, L
                 item.recordKind = durableCompleted
                     ? L"DurableOutputLink" : L"TransientPayload";
                 item.engineMode = DashboardNormalizeOcrMode(res->engineMode);
+                item.engineModelLabel = res->engineModelLabel;
                 item.imagePath = durableCompleted && !res->batchJob.sourceImagePath.empty()
                     ? res->batchJob.sourceImagePath : res->imagePath;
                 if (!durableCompleted) {
@@ -905,7 +925,7 @@ LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, L
                 ? (int)SendMessageW(m_dashboardOcrCombo, CB_GETCURSEL, 0, 0)
                 : 0;
             SetDashboardOcrMode(DashboardOcrModeFromComboIndex(sel));
-            UpdateStatus(std::wstring(L"Dashboard OCR: ") + DashboardOcrModeLabel(GetDashboardOcrMode()));
+            UpdateStatus(std::wstring(L"Dashboard OCR: ") + DashboardActiveOcrModeLabel(GetDashboardOcrMode()));
             SetTimer(m_hwnd, TIMER_STATUS_CLEAR, 1800, nullptr);
         } else if (id == ID_DASH_CLEAR) { // Clear
             ClearAllHistory();
@@ -1058,6 +1078,7 @@ LRESULT OcrDashboardWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, L
                 res->pdfJob = p->pdfJob;
                 res->pdfPage = p->pdfPage;
                 res->engineMode = p->engineMode;
+                res->engineModelLabel = out.engineModelLabel;
                 res->sourcePath = p->sourcePath;
                 if (!IsWindow(hwndNotify) || !PostMessageW(hwndNotify, WM_DASHBOARD_OCR_COMPLETE, 0, (LPARAM)res)) {
                     delete res;

@@ -509,6 +509,7 @@ void OcrDashboardWindow::QueueDroppedFile(
             queued.batchJob.createdAt = DashboardNowLocalTimestamp();
         }
         queued.batchJob.engineMode = queued.engineMode;
+        queued.batchJob.engineModelLabel = DashboardPendingEngineModelLabel(queued.engineMode);
         queued.hasImageTask = true;
         queued.imageTaskJob = queued.batchJob;
         UpsertBatchTask(queued.batchJob, BatchOcrTaskStatus::Pending);
@@ -520,6 +521,7 @@ void OcrDashboardWindow::QueueDroppedFile(
         imageTask.baseName = DashboardDisplayFileName(filePath);
         imageTask.createdAt = DashboardNowLocalTimestamp();
         imageTask.engineMode = queued.engineMode;
+        imageTask.engineModelLabel = DashboardPendingEngineModelLabel(queued.engineMode);
         imageTask.status = BatchOcrTaskStatus::Pending;
         queued.hasImageTask = true;
         queued.imageTaskJob = imageTask;
@@ -574,7 +576,13 @@ void OcrDashboardWindow::QueuePdfPageFile(
     queued.hasPdfPageJob = true;
     queued.pdfJob = pdfJob;
     queued.pdfJob.engineMode = queued.engineMode;
+    if (queued.pdfJob.engineModelLabel.empty()) {
+        queued.pdfJob.engineModelLabel = DashboardPendingEngineModelLabel(queued.engineMode);
+    }
     queued.pdfPage = pdfPage;
+    if (queued.pdfPage.engineModelLabel.empty()) {
+        queued.pdfPage.engineModelLabel = queued.pdfJob.engineModelLabel;
+    }
     m_batch.dropQueue.push_back(std::move(queued));
     DashboardStateSyncBatchProgress(m_dashboardState, DashboardStateIsCancelBatchRequested(m_dashboardState), DashboardStateDropTotal(m_dashboardState) + 1, DashboardStateDropDone(m_dashboardState), DashboardStatePdfRenderInFlight(m_dashboardState));
     UpdateCloseCancelButtonText();
@@ -3256,6 +3264,20 @@ BatchOcrWriteResult OcrDashboardWindow::RecordPdfPageSuccess(
         BatchOcrWriteResult result;
         result.error = L"PDF job is no longer active.";
         return result;
+    }
+    if (!job.engineModelLabel.empty()) {
+        active->engineModelLabel = job.engineModelLabel;
+    }
+    for (const auto& srcPage : job.pages) {
+        if (srcPage.pageIndex == pageIndex && !srcPage.engineModelLabel.empty()) {
+            for (auto& dstPage : active->pages) {
+                if (dstPage.pageIndex == pageIndex) {
+                    dstPage.engineModelLabel = srcPage.engineModelLabel;
+                    break;
+                }
+            }
+            break;
+        }
     }
     BatchOcrWriteResult result = BatchOcrWriter::WritePdfPageSuccess(
         *active, pageIndex, markdown, plainText, engineMode, elapsedMs,

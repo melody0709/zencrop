@@ -169,10 +169,11 @@ PaddleVlLlamaRequest BuildPaddleVlLlamaRequestFromPng(
     const std::vector<unsigned char>& pngBytes,
     const std::string& modelName,
     const std::wstring& prompt,
-    int maxTokens)
+    int maxTokens,
+    bool skipSpecialTokens)
 {
     return BuildPaddleVlLlamaRequestFromImageBytes(
-        pngBytes, "image/png", modelName, prompt, maxTokens);
+        pngBytes, "image/png", modelName, prompt, maxTokens, skipSpecialTokens);
 }
 
 PaddleVlLlamaRequest BuildPaddleVlLlamaRequestFromImageBytes(
@@ -180,7 +181,8 @@ PaddleVlLlamaRequest BuildPaddleVlLlamaRequestFromImageBytes(
     const std::string& mimeType,
     const std::string& modelName,
     const std::wstring& prompt,
-    int maxTokens)
+    int maxTokens,
+    bool skipSpecialTokens)
 {
     PaddleVlLlamaRequest request;
     request.imageBytes = imageBytes.size();
@@ -216,7 +218,7 @@ PaddleVlLlamaRequest BuildPaddleVlLlamaRequestFromImageBytes(
         "{\"type\":\"text\",\"text\":\"" + escapedPrompt + "\"}]}],"
         "\"temperature\":0,"
         "\"max_tokens\":" + std::to_string(maxTokens) + ","
-        "\"skip_special_tokens\":true}";
+        "\"skip_special_tokens\":" + std::string(skipSpecialTokens ? "true" : "false") + "}";
     return request;
 }
 
@@ -225,7 +227,8 @@ PaddleVlLlamaRequest BuildPaddleVlLlamaRequest(
     const std::string& modelName,
     const std::wstring& prompt,
     int maxTokens,
-    PaddleVlImageEncoding encoding)
+    PaddleVlImageEncoding encoding,
+    bool skipSpecialTokens)
 {
     if (!bitmap) {
         PaddleVlLlamaRequest request;
@@ -234,10 +237,10 @@ PaddleVlLlamaRequest BuildPaddleVlLlamaRequest(
     }
     if (encoding == PaddleVlImageEncoding::LegacyJpeg95) {
         return BuildPaddleVlLlamaRequestFromImageBytes(
-            HBitmapToJpeg(bitmap, 95), "image/jpeg", modelName, prompt, maxTokens);
+            HBitmapToJpeg(bitmap, 95), "image/jpeg", modelName, prompt, maxTokens, skipSpecialTokens);
     }
     return BuildPaddleVlLlamaRequestFromPng(
-        HBitmapToPng(bitmap), modelName, prompt, maxTokens);
+        HBitmapToPng(bitmap), modelName, prompt, maxTokens, skipSpecialTokens);
 }
 
 PaddleVlRepetitionResult ApplyPaddleVlRepetitionGuard(
@@ -287,8 +290,10 @@ PaddleVlLlamaResult SendPaddleVlLlamaRequest(
     QueryPerformanceFrequency(&performanceFrequency);
     QueryPerformanceCounter(&requestBuildStart);
 
+    // Match PaddleX 3.8 pipeline.py: keep special OTSL tokens (<fcel>/<nl>...)
+    // for table recognition while skipping special tokens for other prompts.
     PaddleVlLlamaRequest request = BuildPaddleVlLlamaRequest(
-        bitmap, modelName, prompt, maxTokens, encoding);
+        bitmap, modelName, prompt, maxTokens, encoding, !tableContent);
     QueryPerformanceCounter(&requestBuildEnd);
     if (performanceFrequency.QuadPart > 0) {
         result.metrics.requestBuildUs = static_cast<DWORD>(
