@@ -382,10 +382,12 @@
   function readSelection() {
     if (!document.hasFocus()) return {status: "target_changed"};
     let activeEl = null;
+    let focusedRoot = null;
     try {
       activeEl = document.activeElement;
       while (activeEl && activeEl.shadowRoot && activeEl.shadowRoot.activeElement) {
-        activeEl = activeEl.shadowRoot.activeElement;
+        focusedRoot = activeEl.shadowRoot;
+        activeEl = focusedRoot.activeElement;
       }
     } catch {}
 
@@ -432,8 +434,18 @@
       return {status: "success", text, rectangles: null, selectionKey};
     }
 
-    const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
-    if (!sel || sel.rangeCount === 0 || sel.isCollapsed) {
+    // A document-level range can collapse at the shadow host even though the
+    // focused editor has a selection. Read both endpoints from its own root.
+    let sel;
+    try {
+      sel = focusedRoot && activeEl?.isContentEditable
+        ? focusedRoot.getSelection()
+        : window.getSelection();
+    } catch {
+      return {status: "unsupported_range"};
+    }
+    if (!sel) return {status: "unsupported_range"};
+    if (sel.rangeCount === 0 || sel.isCollapsed) {
       return {status: "no_selection"};
     }
     if (sel.rangeCount > 1) {
@@ -443,10 +455,10 @@
     try {
       range = sel.getRangeAt(0);
     } catch {
-      return {status: "no_selection"};
+      return {status: "unsupported_range"};
     }
     if (!range || range.collapsed) {
-      return {status: "no_selection"};
+      return {status: "unsupported_range"};
     }
 
     let nodeCount = 0;

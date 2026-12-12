@@ -1436,6 +1436,28 @@ async function checkSelectionTextContracts() {
         getRangeAt: () => range, toString: () => text});
     };
 
+    // Chromium retargets a nested editable selection to a collapsed host range.
+    const leaf = {nodeType: 3};
+    const localRange = {startContainer: leaf, endContainer: leaf, commonAncestorContainer: leaf,
+      startOffset: 0, endOffset: 5, collapsed: false};
+    const editor = {isContentEditable: true, contains: node => node === leaf};
+    const inner = {activeElement: editor, getSelection: () => ({rangeCount: 1, isCollapsed: false,
+      getRangeAt: () => localRange, toString: () => "draft"})};
+    const collapsed = () => ({rangeCount: 1, isCollapsed: true});
+    contentContext.window.getSelection = collapsed;
+    document.activeElement = {shadowRoot: {activeElement: {shadowRoot: inner}, getSelection: collapsed}};
+    const draft = await callContent({type: "read_selection"});
+    assert.equal(draft.status, "success");
+    assert.equal(draft.text, "draft");
+    assert.ok(draft.selectionKey);
+    assert.equal((await callContent({type: "read_selection"})).selectionKey, draft.selectionKey);
+    localRange.startOffset++;
+    assert.notEqual((await callContent({type: "read_selection"})).selectionKey, draft.selectionKey);
+    inner.getSelection = collapsed;
+    assert.equal((await callContent({type: "read_selection"})).status, "no_selection");
+    inner.getSelection = () => { throw new Error("inaccessible range"); };
+    assert.equal((await callContent({type: "read_selection"})).status, "unsupported_range");
+
     // Password input
     const pwdInput = vm.runInContext("new HTMLInputElement()", contentContext);
     pwdInput.type = "password";
