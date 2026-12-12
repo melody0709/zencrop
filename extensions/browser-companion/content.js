@@ -9,14 +9,11 @@
   const contains = (r, x, y) => r[0] <= x && r[1] <= y && r[2] > x && r[3] > y;
   const parentOf = e => e.assignedSlot || e.parentElement || e.getRootNode()?.host || null;
   const viewportSize = () => active?.viewportSize || [innerWidth, innerHeight];
-  const clippedRect = e => {
-    const r = e.getBoundingClientRect();
-    const [width, height] = viewportSize();
-    return finiteRect(r) ? [Math.max(0, r.left), Math.max(0, r.top), Math.min(width, r.right), Math.min(height, r.bottom)] : null;
-  };
 
   function end() {
     clearTimeout(expiry);
+    if (active?.frameId != null) cancelAnimationFrame(active.frameId);
+    clearTimeout(active?.checkTimer);
     observer?.disconnect();
     observer = null;
     for (const root of shadowRoots) root.removeEventListener("scroll", invalidate, true);
@@ -37,26 +34,50 @@
     chrome.runtime.sendMessage({type: "invalidated", sessionId, frozen}).catch(() => {});
   }
 
-  function checkGeometry() {
-    const hit = active?.hit;
-    if (!hit) return;
-    // Dynamic widgets elsewhere must not end selection when the hit and its candidate geometry are unchanged.
-    if (hitElement(...hit.point) !== hit.element || hit.entries.some(({element, rect}) => {
-      const current = element.isConnected ? clippedRect(element) : null;
-      return !current || current.some((v, i) => Math.abs(v - rect[i]) > 0.01);
-    })) { invalidate(); return; }
-    if (hit.frame) {
-      try {
-        if (frameMatrix(hit.element).some((v, i) => Math.abs(v - hit.frame[i]) > 0.01)) invalidate();
-      } catch { invalidate(); }
+  // Mutations elsewhere can reflow the hit. Validate once per frame, or before
+  // accepting another point so it cannot overwrite a stale frozen hit.
+  function scheduleCheck() {
+    if (typeof requestAnimationFrame !== "function") return checkGeometry();
+    // An occluded tab may stop delivering animation frames during a frozen capture.
+    if (active.dirty && active.checkTimer == null) {
+      active.checkTimer = setTimeout(() => {
+        active.checkTimer = null;
+        if (active.dirty) checkGeometry();
+      }, 50);
     }
+    if (active.frameId == null) {
+      active.frameId = requestAnimationFrame(() => {
+        active.frameId = null;
+        active.measurement = null;
+        if (active.dirty) checkGeometry();
+      });
+    }
+  }
+
+  function checkGeometry() {
+    const hit = active.hit;
+    active.dirty = false;
+    clearTimeout(active.checkTimer);
+    active.checkTimer = null;
+    active.measurement = null;
+    try {
+      if (hitElement(...hit.point) !== hit.element) return invalidate();
+      const current = candidates(hit.element, ...hit.point);
+      if (current.page !== hit.page || current.candidates.length !== hit.path.length ||
+          current.candidates.some((r, i) => differs(r, hit.path[i], 0.01)) ||
+          (hit.frame && differs(frameMatrix(hit.element), hit.frame, 0.01))) invalidate();
+    } catch { invalidate(); }
   }
 
   function begin(message) {
     if (active?.sessionId !== message.sessionId) {
       end();
       active = {sessionId: message.sessionId, frozen: message.frozen};
-      observer = new MutationObserver(checkGeometry);
+      observer = new MutationObserver(() => {
+        if (!active?.hit) return;
+        active.dirty = true;
+        scheduleCheck();
+      });
       observer.observe(document, {childList: true, subtree: true, attributes: true, characterData: true});
       addEventListener("scroll", invalidate, {capture: true, passive: true});
       addEventListener("resize", invalidate);
@@ -68,27 +89,181 @@
     expiry = setTimeout(invalidate, leaseMs);
   }
 
-  function candidates(element, x, y) {
-    const path = [];
+  const coordinates = r => [r.left, r.top, r.right, r.bottom];
+  const intersect = (a, b) => [Math.max(a[0], b[0]), Math.max(a[1], b[1]),
+    Math.min(a[2], b[2]), Math.min(a[3], b[3])];
+  const union = (a, b) => [Math.min(a[0], b[0]), Math.min(a[1], b[1]),
+    Math.max(a[2], b[2]), Math.max(a[3], b[3])];
+  const differs = (a, b, tolerance) => a.some((v, i) => Math.abs(v - b[i]) > tolerance);
+  const widget = e => /^(BUTTON|INPUT|TEXTAREA|SELECT|OPTION)$/.test(e.tagName) ||
+    e.isContentEditable || /^(button|checkbox|switch|radio|slider|textbox)$/.test(e.getAttribute?.("role"));
+
+  const control = e => widget(e) || /^(VIDEO|AUDIO|IMG|CANVAS|IFRAME|FRAME|OBJECT|EMBED|SVG)$/i.test(e.tagName);
+
+  // Clip descendants at the scrollport, keeping the container's own border selectable.
+  function childClip(e, style, bounds, clip) {
+    const clipX = style.overflowX && style.overflowX !== "visible";
+    const clipY = style.overflowY && style.overflowY !== "visible";
+    if ((!clipX && !clipY) || style.display === "inline" || e === document.documentElement) return clip;
+    const [l, t, r, b] = bounds;
+    const sx = (r - l) / e.offsetWidth, sy = (b - t) / e.offsetHeight;
+    const left = l + e.clientLeft * sx, top = t + e.clientTop * sy;
+    const area = [left, top, left + e.clientWidth * sx, top + e.clientHeight * sy];
+    if (!area.every(Number.isFinite) || area[2] <= left || area[3] <= top) return clip;
+    return intersect(clip, [clipX ? left : clip[0], clipY ? top : clip[1],
+      clipX ? area[2] : clip[2], clipY ? area[3] : clip[3]]);
+  }
+
+  // Measure text nodes only. Selecting an element would put its full border box back
+  // in the Range. Never change the page selection or serialize any text.
+  function textFragments(owner, clip) {
+    const nodes = [];
+    let visited = 0, units = 0;
+    function collect(parent) {
+      if (parent.childNodes.length > 32 - visited) return false;
+      for (const node of parent.childNodes) {
+        if (++visited > 32) return false;
+        if (node.nodeType === 3) {
+          units += node.length;
+          if (units > 4096) return false;
+          if (node.length) nodes.push(node);
+        } else if (node.nodeType === 1 && !control(node) && node.tagName !== "BR") {
+          const style = getComputedStyle(node);
+          if (style.visibility === "hidden" || style.opacity === "0") continue;
+          if (style.display === "inline" || style.display === "contents") {
+            if (!collect(node)) return false;
+          }
+        }
+      }
+      return true;
+    }
+    if (!collect(owner) || !nodes.length) return [];
+    const range = document.createRange();
+    const fragments = [];
+    let count = 0;
+    for (const node of nodes) {
+      range.selectNodeContents(node);
+      const list = range.getClientRects();
+      if ((count += list.length) > 64) return [];
+      for (const r of list) {
+        if (!finiteRect(r)) continue;
+        const box = intersect(coordinates(r), clip);
+        if (box[2] > box[0] && box[3] > box[1]) fragments.push(box);
+      }
+    }
+    return fragments;
+  }
+
+  function textCandidates(fragments, x, y, add, inline) {
+    const hit = fragments.find(r => contains(r, x, y));
+    if (!hit) return;
+    // Join adjacent inline runs, including mixed font sizes, without spanning columns.
+    const height = hit[3] - hit[1];
+    const row = fragments.filter(r => Math.min(hit[3], r[3]) - Math.max(hit[1], r[1]) >=
+      Math.min(height, r[3] - r[1]) * 0.5).sort((a, b) => a[0] - b[0]);
+    let line = hit;
+    const index = row.indexOf(hit);
+    for (let i = index - 1; i >= 0 && row[i][2] >= line[0] - height; --i) line = union(line, row[i]);
+    for (let i = index + 1; i < row.length && row[i][0] <= line[2] + height; ++i) line = union(line, row[i]);
+    // Retain useful inline targets (e.g. a linked phrase or a bold list label)
+    // without turning every one-character styling span into a separate stop.
+    if (inline) {
+      // The bounding box of a wrapped link also covers its neighbouring prose.
+      const runs = inline.runs ??= inline.element.getClientRects();
+      if (runs.length <= 64) {
+        for (const run of runs) {
+          const phrase = intersect(coordinates(run), line);
+          if (!contains(phrase, x, y)) continue;
+          if (inline.element.tagName === "A" || phrase[2] - phrase[0] >= 3 * height) add(phrase);
+          break;
+        }
+      }
+    }
+    add(line);
+    if (row.length !== fragments.length) add(fragments.reduce(union));
+  }
+
+  function measure(element) {
     const [width, height] = viewportSize();
-    const entries = [];
-    let page = false;
-    for (let e = element, depth = 0; e && depth < 256 && path.length < 64; e = parentOf(e), ++depth) {
+    const boxes = [];
+    for (let e = element, depth = 0; e && depth < 256; e = parentOf(e), ++depth) {
       const r = e.getBoundingClientRect();
       if (!finiteRect(r)) continue;
-      const rect = [Math.max(0, r.left), Math.max(0, r.top), Math.min(width, r.right), Math.min(height, r.bottom)];
-      if (!contains(rect, x, y) || (rect[2] - rect[0]) * (rect[3] - rect[1]) <= 25) continue;
-      const previous = path.at(-1);
-      if (previous && (rect[0] > previous[0] || rect[1] > previous[1] || rect[2] < previous[2] || rect[3] < previous[3])) continue;
-      if (!previous || rect.some((v, i) => Math.abs(v - previous[i]) > 0.5)) {
-        path.push(rect);
-        entries.push({element: e, rect});
-      }
-      if (e === document.documentElement && r.left <= 0 && r.top <= 0 &&
-          // clientWidth/clientHeight round to integers while DOMRect keeps fractional CSS pixels.
-          r.right + 0.5 >= e.clientWidth && r.bottom + 0.5 >= e.clientHeight) page = true;
+      const style = e.tagName ? getComputedStyle(e) : {};
+      boxes.push({element: e, raw: coordinates(r), display: style.display, style});
     }
-    return {candidates: path, page, entries};
+    let clip = [0, 0, width, height];
+    for (let i = boxes.length - 1; i >= 0; --i) {
+      const box = boxes[i];
+      // Viewport-fixed descendants escape ordinary ancestor scrollports.
+      if (box.style.position === "fixed" && box.element.offsetParent === null) clip = [0, 0, width, height];
+      box.rect = intersect(box.raw, clip);
+      clip = childClip(box.element, box.style, box.raw, clip);
+      box.content = intersect(box.rect, clip);
+    }
+
+    let first = boxes.findIndex(b => widget(b.element));
+    if (first < 0) first = boxes.findIndex(b => control(b.element));
+    if (first < 0 || element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) first = 0;
+    const owner = boxes.find(b => b.display !== "inline" && b.display !== "contents");
+    let fragments = [];
+    if (owner && owner.element.childNodes && !control(boxes[first].element) &&
+        !/^(HTML|BODY)$/.test(owner.element.tagName) && owner.style.visibility !== "hidden" &&
+        owner.style.opacity !== "0" && !owner.style.writingMode?.startsWith("vertical")) {
+      try { fragments = textFragments(owner.element, owner.content); } catch { /* Keep element candidates. */ }
+    }
+
+    // Only one local layout group. A hit in the gutter still gets the original container.
+    const layout = boxes.find((b, i) => i >= first && /^(inline-)?(grid|flex)$/.test(b.display));
+    const items = [];
+    if (layout && !control(layout.element) && layout.element.childNodes.length <= 32) {
+      if (layout === owner) items.push(...fragments);
+      for (const child of layout.element.childNodes) {
+        if (child.nodeType !== 1) continue;
+        const r = child.getBoundingClientRect();
+        if (!finiteRect(r)) continue;
+        const item = intersect(coordinates(r), layout.content);
+        if (item[2] <= item[0] || item[3] <= item[1]) continue;
+        const style = getComputedStyle(child);
+        if (style.visibility !== "hidden" && style.opacity !== "0") items.push(item);
+      }
+    }
+    return {element, width, height, boxes, first, fragments, layout, items};
+  }
+
+  function candidates(element, x, y) {
+    const [width, height] = viewportSize();
+    let data = active.measurement;
+    if (data?.element !== element || data.width !== width || data.height !== height ||
+        performance.now() >= data.expires) {
+      data = measure(element);
+      if (typeof requestAnimationFrame === "function") {
+        // CSS changes need not trigger the observer, and occluded tabs can suspend frames.
+        data.expires = performance.now() + 16;
+        active.measurement = data;
+        scheduleCheck();
+      }
+    }
+    const path = [];
+    let page = false;
+    function add(rect) {
+      if (path.length >= 64 || !contains(rect, x, y) || (rect[2] - rect[0]) * (rect[3] - rect[1]) <= 25) return;
+      const previous = path.at(-1);
+      if (previous && (rect[0] > previous[0] || rect[1] > previous[1] || rect[2] < previous[2] || rect[3] < previous[3])) return;
+      if (!previous || differs(rect, previous, 0.5)) path.push(rect);
+    }
+    const inline = data.fragments.length && data.boxes.find(b => b.display === "inline" &&
+      /^(A|STRONG|B|EM|CODE|KBD|MARK)$/.test(b.element.tagName));
+    textCandidates(data.fragments, x, y, add, inline);
+    for (let i = data.first; i < data.boxes.length && path.length < 64; ++i) {
+      const box = data.boxes[i];
+      if (box === data.layout && data.items.some(r => contains(r, x, y))) add(data.items.reduce(union));
+      add(box.rect);
+      const e = box.element, r = box.raw;
+      if (e === document.documentElement && r[0] <= 0 && r[1] <= 0 && r[2] + 0.5 >= e.clientWidth &&
+          r[3] + 0.5 >= e.clientHeight && path.length && !differs(path.at(-1), box.rect, 0.5)) page = true;
+    }
+    return {candidates: path, page};
   }
 
   function frameMatrix(frame) {
@@ -131,6 +306,10 @@
 
   async function inspect(message) {
     begin(message);
+    if (active.dirty) {
+      checkGeometry();
+      if (!active) throw new Error("geometry_invalidated");
+    }
     // The verified native viewport retains fractions lost by integer innerWidth at high zoom.
     active.viewportSize = Array.isArray(message.viewportSize) && message.viewportSize.length === 2 &&
       message.viewportSize.every((v, i) => Number.isFinite(v) && v > 0 &&
@@ -142,9 +321,9 @@
     }
     const element = hitElement(x, y);
     if (!element) throw new Error("empty_hit");
-    const {candidates: path, page, entries} = candidates(element, x, y);
+    const {candidates: path, page} = candidates(element, x, y);
     if (!path.length) throw new Error("empty_hit");
-    active.hit = {element, point: [x, y], entries};
+    active.hit = {element, point: [x, y], path, page};
     if (element instanceof HTMLIFrameElement || element instanceof HTMLFrameElement) {
       try {
         const matrix = frameMatrix(element);

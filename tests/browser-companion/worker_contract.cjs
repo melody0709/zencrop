@@ -386,6 +386,141 @@ async function checkPageCandidates() {
     "A truncated chain cannot mark a child candidate as the whole page");
 }
 
+async function checkContentCandidates() {
+  let listener, mutate, hit, frame, fallback, reads = 0, ended = 0, now = 0;
+  const sent = [];
+  const rect = ([left, top, right, bottom]) => ({left, top, right, bottom, width: right-left, height: bottom-top});
+  const element = (tagName, bounds, display = "block", children = []) => {
+    const e = {nodeType: 1, tagName, bounds, style: {display, overflowX: "visible", overflowY: "visible"},
+      childNodes: children, isConnected: true, getRootNode: () => document,
+      getBoundingClientRect() {return rect(this.bounds);},
+      getClientRects() {return (this.lines || [this.bounds]).map(rect);}};
+    for (const child of children) child.parentElement = e;
+    return e;
+  };
+  const text = (...boxes) => ({nodeType: 3, length: 7, boxes});
+  const root = element("HTML", [0, 0, 1000, 800]);
+  Object.assign(root, {clientWidth: 1000, clientHeight: 800});
+  const document = {documentElement: root, elementFromPoint: () => hit,
+    createRange() {return {selectNodeContents(node) {this.node = node;},
+      getClientRects() {reads++; return this.node.boxes.map(rect);}};}};
+  const content = vm.createContext({document, innerWidth: 1000, innerHeight: 800, devicePixelRatio: 1,
+    visualViewport: null, getComputedStyle: e => e.style, performance: {now: () => now},
+    chrome: {runtime: {id: "fixture", sendMessage: async m => {sent.push(m);},
+      onMessage: {addListener: fn => {listener = fn;}}}},
+    MutationObserver: class {constructor(fn) {mutate = fn;} observe() {} disconnect() {ended++;}},
+    HTMLIFrameElement: class {}, HTMLFrameElement: class {},
+    requestAnimationFrame(fn) {assert(!frame); frame = fn; return 1;}, cancelAnimationFrame() {frame = null;},
+    addEventListener() {}, removeEventListener() {},
+    setTimeout(fn, delay) {if (delay === 50) {fallback = fn; return 2;} return 1;},
+    clearTimeout(id) {if (id === 2) fallback = null;}});
+  vm.runInContext(fs.readFileSync(CONTENT, "utf8"), content);
+  const inspect = async (target, x, y) => {
+    hit = target;
+    const result = await new Promise(resolve => listener({type: "inspect", sessionId: "text", frozen: true,
+      point: [x, y]}, {id: "fixture"}, resolve));
+    assert(!result.status, result.status);
+    assert(result.page);
+    return JSON.parse(JSON.stringify(result.candidates)).slice(0, -1);
+  };
+  const tick = () => {const fn = frame; frame = null; fn?.();};
+  const block = (tag, children, display) => Object.assign(element(tag, [60, 100, 632, 180], display, children),
+    {parentElement: root});
+  assert.equal(mutate, undefined, "No geometry observer before inspect");
+  const title = text([60, 99, 228, 131]);
+  const heading = block("H2", [title]);
+  assert.deepEqual(await inspect(heading, 80, 112), [[60, 100, 228, 131], heading.bounds],
+    "An overhanging font box stays nested inside the full heading");
+  assert.deepEqual(await inspect(heading, 460, 112), [heading.bounds], "Whitespace must not snap to text");
+  assert.equal(reads, 1, "Reuse local measurements within a frame");
+  await inspect(heading, 90, 110);
+  for (let i = 0; i < 100; i++) mutate([{type: "attributes", target: root}]);
+  assert.equal(reads, 1);
+  tick();
+  assert.equal(reads, 2, "A mutation burst needs only one geometry recheck");
+  assert.equal(sent.length, 0);
+  title.boxes[0][2] = 190;
+  mutate([{type: "characterData", target: title}]);
+  tick();
+  assert.equal(sent[0].type, "invalidated", "Text moved inside a fixed size heading");
+  await inspect(heading, 90, 110);
+  title.boxes[0][2] = 180;
+  mutate([]);
+  fallback();
+  assert.equal(sent.length, 2, "Recheck a frozen hit when the tab is occluded and frames stop");
+  await inspect(heading, 90, 110);
+  title.boxes[0][2] = 170;
+  mutate([]);
+  const stale = await new Promise(resolve => listener({type: "inspect", sessionId: "text", frozen: true,
+    point: [500, 110]}, {id: "fixture"}, resolve));
+  assert.equal(stale.status, "geometry_invalidated", "A new point cannot overwrite a dirty frozen hit");
+  assert.equal(sent.length, 3);
+  const bold = element("STRONG", [115, 105, 155, 125], "inline", [text([115, 105, 155, 125])]);
+  const link = element("A", [160, 105, 215, 125], "inline", [text([160, 105, 215, 125])]);
+  const p = block("P", [text([60, 105, 110, 125]), bold, link, text([60, 132, 180, 152])]);
+  assert.deepEqual(await inspect(bold, 120, 112), [[60, 105, 215, 125], [60, 105, 215, 152], p.bounds]);
+  assert.deepEqual(await inspect(p, 90, 143), [[60, 132, 180, 152], [60, 105, 215, 152], p.bounds]);
+  assert.deepEqual(await inspect(p, 200, 143), [p.bounds], "A ragged line ending is whitespace");
+  assert.deepEqual((await inspect(link, 165, 112)).slice(0, 2), [link.bounds, [60, 105, 215, 125]]);
+  const lines = [[180, 105, 300, 125], [60, 132, 140, 152]];
+  const wrapped = element("A", [60, 105, 300, 152], "inline", [text(...lines)]);
+  wrapped.lines = lines;
+  block("P", [text([60, 105, 180, 125]), wrapped, text([140, 132, 320, 152])]);
+  assert.deepEqual((await inspect(wrapped, 200, 115)).slice(0, 2), [lines[0], [60, 105, 300, 125]],
+    "The first link fragment excludes preceding prose");
+  assert.deepEqual((await inspect(wrapped, 100, 142)).slice(0, 2), [lines[1], [60, 132, 320, 152]],
+    "The final link fragment excludes following prose");
+  const label = element("STRONG", [60, 105, 220, 125], "inline", [text([60, 105, 220, 125])]);
+  const li = block("LI", [label, text([220, 105, 560, 125])]);
+  assert.deepEqual(await inspect(label, 90, 110), [label.bounds, [60, 105, 560, 125], li.bounds],
+    "A long bold list label stays selectable before its full line");
+  for (const tag of ["LI", "TD", "TH", "DIV"]) {
+    const row = block(tag, [text([62, 102, 159, 129])]);
+    assert.deepEqual(await inspect(row, 70, 109), [[62, 102, 159, 129], row.bounds]);
+  }
+  for (const tag of ["BUTTON", "INPUT", "TEXTAREA", "CANVAS", "SELECT"]) {
+    const control = block(tag, [text([62, 102, 159, 129])]);
+    assert.deepEqual(await inspect(control, 70, 109), [control.bounds]);
+  }
+  const icon = element("svg", [65, 110, 90, 135], "inline");
+  const button = block("BUTTON", [icon]);
+  assert.deepEqual(await inspect(icon, 70, 117), [button.bounds], "Controls keep their whole clickable area");
+  for (const display of ["grid", "flex"]) {
+    const item = element("SPAN", [65, 110, 130, 160]);
+    const row = block("DIV", [item, element("IMG", [145, 110, 170, 160])], display);
+    assert.deepEqual(await inspect(item, 80, 120), [item.bounds, [65, 110, 170, 160], row.bounds]);
+    assert.deepEqual(await inspect(row, 140, 135), [row.bounds], "A gap is not a content hit");
+  }
+  const child = element("P", [40, 90, 800, 230], "block", [text([50, 120, 400, 145])]);
+  const scroller = block("DIV", [child]);
+  Object.assign(scroller.style, {overflowX: "auto", overflowY: "hidden"});
+  Object.assign(scroller, {clientLeft: 2, clientTop: 2, clientWidth: 550, clientHeight: 76,
+    offsetWidth: 572, offsetHeight: 80});
+  assert.deepEqual(await inspect(child, 110, 130), [[62, 120, 400, 145], [62, 102, 612, 178], scroller.bounds]);
+  const fixed = element("BUTTON", [700, 300, 780, 340]);
+  fixed.parentElement = scroller;
+  fixed.style.position = "fixed";
+  fixed.offsetParent = null;
+  assert.deepEqual(await inspect(fixed, 710, 320), [fixed.bounds],
+    "A viewport-fixed button escapes the ancestor scrollport");
+  now += 100;
+  fixed.bounds = [700, 300, 790, 340];
+  assert.deepEqual(await inspect(fixed, 710, 320), [fixed.bounds],
+    "CSS animation without a mutation cannot reuse a stalled frame indefinitely");
+  const huge = block("PRE", [Object.assign(text([60, 100, 200, 120]), {length: 4097})]);
+  const before = reads;
+  assert.deepEqual(await inspect(huge, 70, 110), [huge.bounds]);
+  assert.equal(reads, before, "Do not measure oversize text");
+  const many = block("P", Array.from({length: 33}, () => text([60, 100, 200, 120])));
+  assert.deepEqual(await inspect(many, 70, 110), [many.bounds]);
+  assert.equal(reads, before, "Bound traversal before layout");
+  const fragmented = block("P", [text(...Array(65).fill([60, 100, 200, 120]))]);
+  assert.deepEqual(await inspect(fragmented, 70, 110), [fragmented.bounds]);
+  mutate([]);
+  listener({type: "end", sessionId: "text"}, {id: "fixture"}, () => {});
+  assert(!frame && !fallback && ended >= 4, "End cancels pending geometry work");
+}
+
 async function checkMutationGeometry() {
   let listener, mutation, scrollListener;
   const observed = [];
@@ -563,6 +698,18 @@ async function checkCoordinateMapping() {
     assert.equal(reply.scale, 5, "Page zoom is reported as a single device scale");
     // The page zoom is carried by `scale`, never folded into the coordinates.
     assert.deepEqual(reply.candidates[0], [0, 0, 300, 200], "Zoomed coordinates are mapped back once");
+  }
+
+  {
+    const harness = await create();
+    harness.chrome.tabs.sendMessage = async (tab, message) =>
+      message.type === "metrics"
+        ? {width: 1000, height: 800, dpr: 0.25, visualScale: 1, offsetX: 0, offsetY: 0}
+        : {candidates: [[20, 20, 32, 32], [20, 20, 400, 60], [0, 0, 1000, 800]], page: true};
+    const reply = await ask(harness, {point: [6, 6], viewport: [0, 0, 250, 200]});
+    assert.deepEqual(reply.candidates, [[20, 20, 400, 60], [0, 0, 1000, 800]],
+      "At 25% zoom a tiny text leaf cannot invalidate its selectable parents");
+    assert.equal(reply.page, true);
   }
 
   // Two viewports that match the page equally are a miss, not a guess.
@@ -1459,6 +1606,7 @@ async function main() {
   }
 
   await checkPageCandidates();
+  await checkContentCandidates();
   await checkMutationGeometry();
   await checkSessionOwnership();
   await checkCoordinateMapping();

@@ -346,6 +346,16 @@ async function query(context, message) {
       return;
     const candidates = hit.candidates.map(r => [r[0] - metrics.offsetX, r[1] - metrics.offsetY,
       r[2] - metrics.offsetX, r[3] - metrics.offsetY]);
+    // A small text run at low zoom must not make MapCandidate reject the whole path.
+    // Only the top frame knows the final scale and viewport after iframe mapping.
+    while (candidates.length) {
+      const [l, t, r, b] = candidates[0];
+      const w = Math.min(v[2] - v[0], Math.ceil(r * scale)) - Math.max(0, Math.floor(l * scale));
+      const h = Math.min(v[3] - v[1], Math.ceil(b * scale)) - Math.max(0, Math.floor(t * scale));
+      if (w * h > 25) break;
+      candidates.shift();
+    }
+    if (!candidates.length) throw new Error("empty_hit");
     if (!context.session || context.session.sessionId !== message.sessionId || context.session.invalid)
       throw new Error("geometry_invalidated");
     post(context, {type: "result", sessionId: message.sessionId, requestId: message.requestId,
