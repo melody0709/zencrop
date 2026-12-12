@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ZenCrop VERSION 3.7.10)
+project(ZenCrop VERSION 3.7.11)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -414,6 +414,7 @@ target_link_libraries(zencrop_shot PUBLIC
 # ── L3 Translation/Selection Feature static library ────────────────────────
 add_library(zencrop_translate STATIC
     src/selection/SelectionTypes.h src/selection/SelectionTypes.cpp
+    src/selection/ScintillaSelection.h src/selection/ScintillaSelection.cpp
     src/selection/SelectionStructuredContent.h src/selection/SelectionStructuredContent.cpp
     src/selection/ClipboardCopyPolicy.h src/selection/ClipboardCopyPolicy.cpp
     src/selection/ClipboardDataSnapshot.h src/selection/ClipboardDataSnapshot.cpp

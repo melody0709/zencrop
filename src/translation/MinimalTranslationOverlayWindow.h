@@ -1,6 +1,7 @@
 #pragma once
 
 #include "TranslationEngine.h"
+#include "TranslationLaunchContext.h"
 
 #include <windows.h>
 
@@ -27,7 +28,7 @@ RECT ComputeMinimalOverlayRect(
 // Manages independent coexisting minimal pure-translation floating overlays.
 // Pure-text zero-button design: each overlay runs its own streaming session
 // and supports left-drag positioning, single-click copy (with brief border
-// flash), double-click seamless expand-to-full-window, right-click / Esc
+// flash), Ctrl+click to replace the original selection, double-click expand, right-click / Esc
 // dismissal, middle-click / Ctrl+P pin toggle, wheel scrolling, Ctrl+wheel /
 // Ctrl+ +/-/0 font zoom (persisted), and optional auto-hide on blur.
 struct MinimalOverlayHandover {
@@ -57,7 +58,7 @@ public:
     // Optional `engineOverride` allows deterministic testing without network.
     HWND ShowTranslation(
         const std::wstring& sourceText,
-        const RECT& anchorRect,
+        const TranslationLaunchContext& context,
         const TranslationSettings& settings,
         ExpandCallback onExpand = {},
         std::shared_ptr<ITranslationEngine> engineOverride = {});

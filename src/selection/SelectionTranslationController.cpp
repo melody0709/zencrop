@@ -216,10 +216,9 @@ void SelectionTranslationController::StartAcquiredSelection(
     }
     if (latestSettings.minimalOverlayMode && !result.content.plainText.empty() &&
         result.content.plainText.size() <= 12000) {
-        const RECT anchor = result.anchorRect;
         const HWND overlayHwnd = minimalOverlays_.ShowTranslation(
             result.content.plainText,
-            anchor,
+            context,
             latestSettings,
             [this, context](const translation::MinimalOverlayHandover& handover) {
                 if (shuttingDown_) return;

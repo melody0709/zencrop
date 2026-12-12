@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace browser_companion { struct ExpectedDocumentTarget; }
@@ -39,6 +40,7 @@ enum class SelectionAcquisitionSource {
     UiAutomation,
     BrowserCompanion,
     ClipboardCopy,
+    Scintilla,
 };
 
 enum class SelectionAcquisitionDisposition {
@@ -110,11 +112,14 @@ struct SelectionContent {
     SelectionFidelity fidelity = SelectionFidelity::Plain;
 };
 
-// Compare a single native range across UIA clients without retaining COM objects.
+// UIA ranges belong to a runtime ID. Scintilla uses document-local byte offsets
+// and an opaque document identity (tabs can share one editor HWND).
 struct NativeSelectionRange {
     std::vector<int> runtimeId;
     unsigned int start = 0;
     unsigned int end = 0;
+    uintptr_t scintillaDocument = 0;
+    bool FinishEditorRange(std::wstring_view prefix, bool beyondEnd, std::wstring& text);
     bool operator==(const NativeSelectionRange&) const = default;
 };
 

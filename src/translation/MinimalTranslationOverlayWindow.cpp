@@ -7,9 +7,12 @@
 #include "TranslationTextUtils.h"
 #include "TranslationUntranslatable.h"
 #include "core/ClipboardUtils.h"
+#include "selection/SelectionReplacementController.h"
+#include "selection/SelectionTranslationToastWindow.h"
 
 #include <dwmapi.h>
 #include <gdiplus.h>
+#include <windowsx.h>
 
 #include <algorithm>
 #include <atomic>
@@ -30,9 +33,12 @@ constexpr UINT kMsgDismissByEsc = WM_APP + 0x55;
 constexpr UINT kMsgAutoHideBlur = WM_APP + 0x56;
 constexpr UINT kMsgDictMissFallback = WM_APP + 0x57;
 constexpr UINT kMsgPinShortcut = WM_APP + 0x58;
+constexpr UINT kMsgReplaceDone = WM_APP + 0x59;
 constexpr UINT_PTR kTimerSingleClickCopy = 1;
 constexpr UINT_PTR kTimerCopyFlash = 2;
 constexpr UINT_PTR kTimerPersistFont = 3;
+constexpr UINT_PTR kTimerCtrlRelease = 4;
+constexpr UINT kCtrlReleaseTimeoutMs = 1500;
 constexpr UINT kCopyFlashDurationMs = 420;
 constexpr UINT kPersistFontDebounceMs = 300;
 constexpr int kMinFontDip = kMinimalOverlayFontDipMin;
@@ -367,6 +373,9 @@ RECT ComputeMinimalOverlayRect(
 
 struct MinimalTranslationOverlayManager::OverlayInstance
     : public std::enable_shared_from_this<OverlayInstance> {
+    explicit OverlayInstance(MinimalTranslationOverlayManager& owner) : manager(owner) {}
+
+    MinimalTranslationOverlayManager& manager;
     HWND hwnd = nullptr;
     std::wstring sourceText;
     std::wstring preparedText;
@@ -384,7 +393,7 @@ struct MinimalTranslationOverlayManager::OverlayInstance
     std::wstring resolvedTargetLanguage;
     TranslationSettings launchSettings;
     TranslationRequest pendingRequest;
-    RECT anchorRect = {};
+    TranslationLaunchContext context;
     RECT workArea = {};
     bool pending = true;
     bool completedSuccess = false;
@@ -394,6 +403,10 @@ struct MinimalTranslationOverlayManager::OverlayInstance
     bool darkMode = true;
     bool userMoved = false;
     bool pointerDown = false;
+    bool ctrlClick = false;
+    ULONGLONG ctrlReleaseDeadline = 0;
+    WPARAM replacementId = 0;
+    selection::SelectionTranslationToastWindow replacementToast;
     bool rightButtonDown = false;
     bool middleButtonDown = false;
     bool dragMoved = false;
@@ -416,7 +429,6 @@ struct MinimalTranslationOverlayManager::OverlayInstance
     std::shared_ptr<ITranslationEngine> engineOverride;
     std::shared_ptr<AsyncHttpRequest> operation;
     ExpandCallback onExpand;
-    std::function<void(OverlayInstance*)> onDestroyed;
 
     void FlushPendingFontPersist() {
         if (fontPersistPending) {
@@ -460,6 +472,8 @@ struct MinimalTranslationOverlayManager::OverlayInstance
             KillTimer(hwnd, kTimerSingleClickCopy);
             KillTimer(hwnd, kTimerCopyFlash);
             KillTimer(hwnd, kTimerPersistFont);
+            KillTimer(hwnd, kTimerCtrlRelease);
+            replacementToast.Hide();
             ShowWindow(hwnd, SW_HIDE);
         }
         FlushPendingFontPersist();
@@ -502,12 +516,58 @@ struct MinimalTranslationOverlayManager::OverlayInstance
     }
 
     void CopyTranslationWithFlash() {
-        if (!hwnd || pending || displayText.empty()) return;
+        if (!hwnd || pending || displayText.empty() || replacementId || ctrlReleaseDeadline) return;
         if (CopyTextToClipboard(hwnd, displayText)) {
             copyFlashActive = true;
             SetTimer(hwnd, kTimerCopyFlash, kCopyFlashDurationMs, nullptr);
             InvalidateRect(hwnd, nullptr, FALSE);
         }
+    }
+
+    void ShowReplaceWarning(std::wstring message) {
+        RECT bounds = {};
+        GetWindowRect(hwnd, &bounds);
+        replacementToast.Show(std::move(message), {bounds.left, bounds.bottom},
+                              selection::SelectionToastKind::Warning, false, 2500, &bounds);
+    }
+
+    void RequestReplacement() {
+        if (closing || replacementId || ctrlReleaseDeadline || pending || !completedSuccess || displayText.empty()) return;
+        if (pinned) {
+            ShowReplaceWarning(IsChineseUi() ? L"请先取消浮窗固定，再替换原文。"
+                                             : L"Unpin the overlay before replacing the selection.");
+            return;
+        }
+        if (!context.replacementDocument && !context.replacementNativeRange) {
+            ShowReplaceWarning(IsChineseUi() ? L"无法核实可编辑选区，请在输入框中重新划词。"
+                                             : L"Select text in an editable field and translate it again.");
+            return;
+        }
+        if (GetAncestor(GetForegroundWindow(), GA_ROOT) != context.replacementTopLevel) {
+            ShowReplaceWarning(selection::ReplacementOutcomeMessage(selection::ReplacementOutcome::SourceModified));
+            return;
+        }
+        // Wait outside the clipboard transaction so we never release the user's Ctrl
+        // with a synthetic key-up. Closing the overlay cancels the timer.
+        manager.CancelPendingSingleClickCopies();
+        if (SetTimer(hwnd, kTimerCtrlRelease, 20, nullptr)) {
+            ctrlReleaseDeadline = GetTickCount64() + kCtrlReleaseTimeoutMs;
+        }
+    }
+
+    void ReplaceOriginal() {
+        if (closing || pinned || replacementId) return;
+        selection::SelectionReplacementTarget target{
+            context.replacementTopLevel, context.replacementFocus, context.replacementProcessId,
+            sourceText, sourceText, context.replacementDocument, context.replacementNativeRange};
+        replacementToast.Hide();
+        // A late completion must not close a newer overlay reusing this HWND.
+        static std::atomic<WPARAM> nextId{0};
+        replacementId = ++nextId;
+        selection::ApplySelectionReplacementAsync(std::move(target), displayText,
+            [window = hwnd, id = replacementId](selection::ReplacementOutcome outcome) {
+                PostMessageW(window, kMsgReplaceDone, id, static_cast<LPARAM>(outcome));
+            }, selection::ReplacementFocus::RequireCurrent);
     }
 
     void ApplyFontStep(int nextFont) {
@@ -745,7 +805,7 @@ struct MinimalTranslationOverlayManager::OverlayInstance
                                        (std::max)(static_cast<int>(workArea.top), maxY));
             target = RECT{x, y, x + clampedW, y + clampedH};
         } else {
-            target = ComputeMinimalOverlayRect(workArea, anchorRect, desiredW, desiredH, ScaleDip(8, dpi));
+            target = ComputeMinimalOverlayRect(workArea, context.anchorRect, desiredW, desiredH, ScaleDip(8, dpi));
         }
         // Preserve Z-order (SWP_NOZORDER) so streaming updates or font zoom
         // never jump above an active ZenCrop screenshot OverlayWindow.
@@ -897,6 +957,9 @@ struct MinimalTranslationOverlayManager::OverlayInstance
         case WM_LBUTTONDOWN: {
             singleClickCopyPending = false;
             KillTimer(hwnd, kTimerSingleClickCopy);
+            if (replacementId || ctrlReleaseDeadline) return 0;
+            ctrlClick = (wParam & MK_CONTROL) != 0;
+            if (ctrlClick && (pending || (wParam & MK_SHIFT) || (GetKeyState(VK_MENU) & 0x8000))) return 0;
             pointerDown = true;
             dragMoved = false;
             GetCursorPos(&dragOriginCursor);
@@ -908,9 +971,18 @@ struct MinimalTranslationOverlayManager::OverlayInstance
         }
         case WM_LBUTTONUP: {
             const bool wasSingleClick = pointerDown && !dragMoved;
+            const bool replace = ctrlClick;
             pointerDown = false;
             dragMoved = false;
             if (GetCapture() == hwnd) ReleaseCapture();
+            if (replace || (wParam & MK_CONTROL)) {
+                RECT client = {};
+                GetClientRect(hwnd, &client);
+                const POINT up{GET_X_LPARAM(lParam), GET_Y_LPARAM(lParam)};
+                if (wasSingleClick && replace && (wParam & MK_CONTROL) && !(wParam & MK_SHIFT) &&
+                    !(GetKeyState(VK_MENU) & 0x8000) && PtInRect(&client, up)) RequestReplacement();
+                return 0;
+            }
             if (wasSingleClick && !pending && !displayText.empty()) {
                 // Match the OS double-click interval so normal double-clicks cancel
                 // this timer before touching the clipboard; CloseWindow flushes it
@@ -932,7 +1004,7 @@ struct MinimalTranslationOverlayManager::OverlayInstance
             pointerDown = false;
             dragMoved = false;
             if (GetCapture() == hwnd) ReleaseCapture();
-            ExpandToFullWindow();
+            if (!(wParam & MK_CONTROL) && !replacementId && !ctrlReleaseDeadline) ExpandToFullWindow();
             return 0;
         case WM_RBUTTONDOWN:
             rightButtonDown = true;
@@ -955,8 +1027,23 @@ struct MinimalTranslationOverlayManager::OverlayInstance
             }
             return 0;
         case WM_TIMER:
+            if (wParam == kTimerCtrlRelease) {
+                if (!ctrlReleaseDeadline || closing) return 0;
+                const bool expired = GetTickCount64() >= ctrlReleaseDeadline;
+                if (!expired && (GetAsyncKeyState(VK_CONTROL) & 0x8000)) return 0;
+                KillTimer(hwnd, kTimerCtrlRelease);
+                ctrlReleaseDeadline = 0;
+                if (expired) {
+                    ShowReplaceWarning(IsChineseUi() ? L"按住 Ctrl 单击后请松开 Ctrl。"
+                                                     : L"Release Ctrl after clicking to replace the selection.");
+                } else {
+                    ReplaceOriginal();
+                }
+                return 0;
+            }
             if (wParam == kTimerSingleClickCopy) {
                 KillTimer(hwnd, kTimerSingleClickCopy);
+                if (!singleClickCopyPending) return 0;
                 singleClickCopyPending = false;
                 CopyTranslationWithFlash();
                 return 0;
@@ -973,6 +1060,14 @@ struct MinimalTranslationOverlayManager::OverlayInstance
                 return 0;
             }
             break;
+        case kMsgReplaceDone:
+            if (!closing && replacementId && wParam == replacementId) {
+                replacementId = 0;
+                const auto outcome = static_cast<selection::ReplacementOutcome>(lParam);
+                if (outcome == selection::ReplacementOutcome::Succeeded) CloseWindow(false);
+                else ShowReplaceWarning(selection::ReplacementOutcomeMessage(outcome));
+            }
+            return 0;
         case kMsgDismissByEsc:
             if (!pinned) CloseWindow();
             return 0;
@@ -1112,8 +1207,7 @@ struct MinimalTranslationOverlayManager::OverlayInstance
                 }
             }
             hwnd = nullptr;
-            auto notify = std::move(onDestroyed);
-            if (notify) notify(this);
+            manager.CleanupClosed();
             return 0;
         }
         default:
@@ -1199,7 +1293,7 @@ size_t MinimalTranslationOverlayManager::ActiveCount() const {
 
 HWND MinimalTranslationOverlayManager::ShowTranslation(
     const std::wstring& sourceText,
-    const RECT& anchorRect,
+    const TranslationLaunchContext& context,
     const TranslationSettings& settings,
     ExpandCallback onExpand,
     std::shared_ptr<ITranslationEngine> engineOverride) {
@@ -1214,9 +1308,10 @@ HWND MinimalTranslationOverlayManager::ShowTranslation(
     }
 
     OverlayInstance::EnsureClassRegistered();
-    auto inst = std::make_shared<OverlayInstance>();
+    auto inst = std::make_shared<OverlayInstance>(*this);
     inst->sourceText = sourceText;
-    inst->anchorRect = anchorRect;
+    inst->context = context;
+    const RECT& anchorRect = context.anchorRect;
     inst->workArea = MonitorWorkAreaForRect(anchorRect);
     inst->autoHideOnBlur = settings.minimalOverlayAutoHideOnBlur;
     inst->darkMode = IsSystemDarkMode();
@@ -1224,12 +1319,6 @@ HWND MinimalTranslationOverlayManager::ShowTranslation(
     inst->launchSettings = settings;
     inst->engineOverride = std::move(engineOverride);
     inst->onExpand = std::move(onExpand);
-    inst->onDestroyed = [this](OverlayInstance* raw) {
-        overlays_.erase(
-            std::remove_if(overlays_.begin(), overlays_.end(),
-                [raw](const std::shared_ptr<OverlayInstance>& ptr) { return ptr.get() == raw; }),
-            overlays_.end());
-    };
 
     // Keep WS_EX_NOACTIVATE so left-click copy, drag, middle-click pin, and
     // right-click dismiss never steal foreground focus from the user's editor or

@@ -7831,6 +7831,9 @@ int TestSelectionIntegrationProbe() {
     selection::SelectionTextAcquirer acquirer(windows.delivery);
     auto snapshot = SelectionProbeSnapshot(
         windows.target, windows.edit, 1, false);
+    // The pointer can be over another application. Only keyboard focus can
+    // identify the original editor both here and during the paste rechecks.
+    snapshot.cursor = {0, 0};
     if (!acquirer.Start(snapshot) || !WaitForSelectionProbeResult(4000)) {
         acquirer.Shutdown();
         return 523;
@@ -7844,6 +7847,8 @@ int TestSelectionIntegrationProbe() {
         uiaResult->clipboardDisposition !=
             selection::ClipboardDisposition::Untouched ||
         uiaResult->content.plainText != L"Alpha") {
+        std::wcerr << L"Selection probe failed to capture focused edit: " << uiaResult->diagnosticCode
+                   << L" units=" << uiaResult->content.plainText.size() << L"\n";
         acquirer.Shutdown();
         return 524;
     }
@@ -7883,22 +7888,99 @@ int TestSelectionIntegrationProbe() {
             ReadTestClipboardText(windows.target) != L"before-replace") return 5247;
         SetWindowTextW(windows.edit, L"Alpha selection\r\nSecond line");
         SendMessageW(windows.edit, EM_SETSEL, 0, 5);
-        if (replace() != selection::ReplacementOutcome::Succeeded ||
-            ControlText(windows.target, 1) != L"Translated selection\r\nSecond line") return 5243;
+        const auto outcome = replace();
+        if (outcome != selection::ReplacementOutcome::Succeeded ||
+            ControlText(windows.target, 1) != L"Translated selection\r\nSecond line") {
+            std::cerr << "selection paste outcome=" << static_cast<int>(outcome)
+                      << " length=" << ControlText(windows.target, 1).size()
+                      << " focus=" << (GetFocus() == windows.edit)
+                      << " foreground=" << (GetForegroundWindow() == windows.target) << "\n";
+            return 5243;
+        }
         if (ReadTestClipboardText(windows.target) != L"before-replace" ||
             !IsClipboardFormatAvailable(html) || !IsClipboardFormatAvailable(rtf)) return 5244;
         SetWindowTextW(windows.edit, L"Alpha Alpha");
         SendMessageW(windows.edit, EM_SETSEL, 6, 11);
-        snapshot = SelectionProbeSnapshot(windows.target, windows.edit, 2, false);
+        const DWORD beforePreciseRead = GetClipboardSequenceNumber();
+        snapshot = SelectionProbeSnapshot(windows.target, windows.edit, 2, true);
         if (!acquirer.Start(snapshot) || !WaitForSelectionProbeResult(4000)) return 5248;
         std::unique_ptr<selection::SelectionAcquisitionResult> second(g_selectionProbeResult);
         g_selectionProbeResult = nullptr;
-        if (!second->nativeRange || second->nativeRange->start != 6 || second->nativeRange->end != 11) return 5249;
+        if (!second->nativeRange || second->nativeRange->start != 6 || second->nativeRange->end != 11 ||
+            second->source != selection::SelectionAcquisitionSource::UiAutomation ||
+            second->clipboardDisposition != selection::ClipboardDisposition::Untouched ||
+            GetClipboardSequenceNumber() != beforePreciseRead) {
+            std::cerr << "second selection source=" << static_cast<int>(second->source)
+                      << " error=" << static_cast<int>(second->error)
+                      << " range=" << (second->nativeRange ? second->nativeRange->start : 0)
+                      << ".." << (second->nativeRange ? second->nativeRange->end : 0)
+                      << " clipboard=" << static_cast<int>(second->clipboardDisposition)
+                      << " changed=" << (GetClipboardSequenceNumber() != beforePreciseRead) << "\n";
+            return 5249;
+        }
         origin.nativeRange = second->nativeRange;
         if (replace() != selection::ReplacementOutcome::Succeeded ||
             ControlText(windows.target, 1) != L"Alpha Translated" ||
             ReadTestClipboardText(windows.target) != L"before-replace") return 5250;
         std::cout << "replacement probe: stale, duplicate and mid-write changes rejected, first and second occurrences and clipboard restore passed\n";
+
+        // The overlay never takes focus. Its own captured range must identify
+        // the second "Alpha", even when another overlay shows the same word.
+        SetWindowTextW(windows.edit, L"Alpha Alpha");
+        SendMessageW(windows.edit, EM_SETSEL, 6, 11);
+        translation::MinimalTranslationOverlayManager overlays;
+        translation::TranslationLaunchContext context;
+        context.mode = translation::TranslationSourceMode::SelectedText;
+        GetWindowRect(windows.edit, &context.anchorRect);
+        context.replacementTopLevel = windows.target;
+        context.replacementFocus = windows.edit;
+        context.replacementProcessId = GetCurrentProcessId();
+        TranslationSettings settings;
+        settings.streamingEnabled = false;
+        settings.minimalOverlayAutoHideOnBlur = false;
+        auto fake = std::make_shared<FakeTranslationEngine>();
+        const auto show = [&](const auto& range) {
+            context.replacementNativeRange = range;
+            fake->SucceedSynchronouslyNext();
+            return overlays.ShowTranslation(L"Alpha", context, settings, {}, fake);
+        };
+        const HWND stale = show(uiaResult->nativeRange);
+        const HWND current = show(second->nativeRange);
+        if (!stale || !current) return 5251;
+        const auto ctrlClick = [](HWND window) {
+            SendMessageW(window, WM_LBUTTONDOWN, MK_CONTROL | MK_LBUTTON, MAKELPARAM(12, 12));
+            SendMessageW(window, WM_LBUTTONUP, MK_CONTROL, MAKELPARAM(12, 12));
+        };
+        const DWORD beforeClick = GetClipboardSequenceNumber();
+        ctrlClick(current); // Completion is still queued.
+        PumpMessagesFor(20);
+        ctrlClick(stale);
+        const auto warningDeadline = GetTickCount64() + 4000;
+        const auto hasWarning = [] {
+            HWND toast = nullptr;
+            while ((toast = FindWindowExW(nullptr, toast, L"ZenCrop.SelectionTranslationToast", nullptr))) {
+                if (GetWindowThreadProcessId(toast, nullptr) == GetCurrentThreadId() && IsWindowVisible(toast)) return true;
+            }
+            return false;
+        };
+        while (!hasWarning()) {
+            if (GetTickCount64() >= warningDeadline) return 5252;
+            PumpMessagesFor(10);
+        }
+        if (!IsWindow(stale) || GetClipboardSequenceNumber() != beforeClick ||
+            ControlText(windows.target, 1) != L"Alpha Alpha") return 5253;
+        ctrlClick(current);
+        ctrlClick(current); // Duplicate input cannot start another paste.
+        const auto pasteDeadline = GetTickCount64() + 4000;
+        while (IsWindow(current)) {
+            if (GetTickCount64() >= pasteDeadline) return 5254;
+            PumpMessagesFor(10);
+        }
+        if (!IsWindow(stale) || GetForegroundWindow() != windows.target ||
+            ControlText(windows.target, 1) != L"Alpha [fake] Alpha" ||
+            ReadTestClipboardText(windows.target) != L"before-replace" ||
+            !IsClipboardFormatAvailable(html) || !IsClipboardFormatAvailable(rtf)) return 5255;
+        std::cout << "minimal Ctrl+click: stale range rejected, second occurrence replaced once, clipboard restored\n";
     }
 
     SendMessageW(windows.password, EM_SETSEL, 0, -1);

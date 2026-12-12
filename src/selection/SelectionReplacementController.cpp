@@ -230,7 +230,8 @@ bool CanApplySelectionReplacement(
 void ApplySelectionReplacementAsync(
     SelectionReplacementTarget target,
     std::wstring replacementText,
-    std::function<void(ReplacementOutcome)> onComplete) {
+    std::function<void(ReplacementOutcome)> onComplete,
+    ReplacementFocus focus) {
     if (replacementText.empty() || !CanApplySelectionReplacement(target, target.originalSourceText, false)) {
         if (onComplete) onComplete(ReplacementOutcome::InvalidTarget);
         return;
@@ -256,7 +257,7 @@ void ApplySelectionReplacementAsync(
         prevWorker = std::move(runner.worker);
         runner.worker = std::jthread([target = std::move(target),
                                       replacementText = std::move(replacementText),
-                                      onComplete = std::move(onComplete)](std::stop_token stop) mutable {
+                                      onComplete = std::move(onComplete), focus](std::stop_token stop) mutable {
             struct InFlightGuard {
                 std::atomic<bool>& flag;
                 ~InFlightGuard() noexcept { flag.store(false, std::memory_order_release); }
@@ -271,7 +272,9 @@ void ApplySelectionReplacementAsync(
                 MessageOwnerGuard ownerGuard;
                 if (FAILED(oleGuard.hr) || !ownerGuard.hwnd) {
                     outcome = ReplacementOutcome::ClipboardBusy;
-                } else if (!WaitForTargetForeground(target, kFocusWaitMs, shuttingDown)) {
+                } else if (focus == ReplacementFocus::RequireCurrent
+                               ? !IsTargetFocused(target)
+                               : !WaitForTargetForeground(target, kFocusWaitMs, shuttingDown)) {
                     outcome = ReplacementOutcome::FocusRestoreFailed;
                 } else {
                     const DWORD originalSeq = GetClipboardSequenceNumber();

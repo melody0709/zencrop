@@ -5,6 +5,22 @@
 
 namespace selection {
 
+bool NativeSelectionRange::FinishEditorRange(std::wstring_view prefix, bool beyondEnd, std::wstring& text) {
+    if (prefix.size() <= start || prefix.size() > 2 * kMaxSelectionTextUnits) return false;
+    const auto slice = prefix.substr(start);
+    if (slice.size() > kMaxSelectionTextUnits) return false;
+    // A missing selection string is recoverable only for two in-editor
+    // endpoints. Conflicting reads must never authorize a replacement.
+    if (text.empty()) {
+        if (beyondEnd) return false;
+        text.assign(slice);
+    } else if (slice != text) {
+        return false;
+    }
+    end = static_cast<unsigned int>(prefix.size());
+    return true;
+}
+
 HWND TopLevelWindow(HWND window) {
     if (!window) return nullptr;
     const HWND root = GetAncestor(window, GA_ROOT);

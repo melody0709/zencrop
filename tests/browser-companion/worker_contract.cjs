@@ -736,11 +736,48 @@ async function checkWindowIdentity() {
   assert.equal(hello.windows[0].lastFocused, true);
   assert.deepEqual(hello.windows[0].screen, [0, 0, 2560, 1400],
     "Screen metrics are reported for mixed-DPI mapping");
+
+  // A suspended background tab must not stall the focused window's new bounds.
+  const other = {...harness.window, id: 2, tabs: [{...harness.window.tabs[0], id: 2}]};
+  harness.window.focused = true;
+  harness.window.left = 137;
+  harness.chrome.windows.getAll = async () => [harness.window, other];
+  const send = harness.chrome.tabs.sendMessage;
+  harness.chrome.tabs.sendMessage = (id, message, options) =>
+    id === 2 && message.type === "metrics" ? new Promise(() => {}) : send(id, message, options);
+  harness.emit("bounds", harness.window);
+  await harness.flush();
+  await harness.fireTimers("timeout");
+  const updated = harness.lastPost("hello");
+  assert.equal(updated.windows[0].left, 137);
+  assert.deepEqual(updated.windows[0].screen, [0, 0, 2560, 1400]);
+  assert.equal(updated.windows[1].screen, undefined);
 }
 
 // ------------------------------------------------------------------ connection contracts
 
 async function checkReconnectIsolation() {
+  {
+    const h = await create();
+    h.lastSocket().close();
+    h.state.silent = true;
+    await h.fireTimers("timeout");
+    h.lastSocket().close();
+    const count = h.state.sockets.length;
+    h.emit("focus", -1);
+    await h.flush();
+    assert.equal(h.state.sockets.length, count, "Focus loss never initiates a reconnect");
+    h.state.silent = false;
+    h.emit("focus", 1);
+    h.emit("focus", 1);
+    assert(await h.waitFor(() => h.ready()));
+    assert.equal(h.state.sockets.length, count + 1, "Focus recovery bypasses alarm backoff once");
+    assert.equal(h.state.nativeCalls.length, 0);
+    await h.flush();
+    const before = h.state.metricReads;
+    for (let i = 0; i < 20; i++) await h.fireTimers("interval");
+    assert.equal(h.state.metricReads, before, "A heartbeat never reads the page");
+  }
   const harness = await create();
   const firstId = harness.contextId();
   const firstSocket = harness.lastSocket();
@@ -1058,6 +1095,7 @@ async function checkSelectionTextContracts() {
     const harness = await create({selectionReplies: {
       readSelection: () => ({status: "success", text: "Hello", selectionKey: "1:0:5"})
     }});
+    const before = harness.state.metricReads;
     for (const includeSelectionKey of [false, true]) {
       const requestId = "identity-" + includeSelectionKey;
       harness.deliver({version: 1, type: "read_selection", connectionId: harness.contextId(),
@@ -1067,6 +1105,38 @@ async function checkSelectionTextContracts() {
       assert.equal(reply.selectionKey, includeSelectionKey ? "1:0:5" : undefined);
       assert.equal("selectionKey" in reply, includeSelectionKey, "Legacy response schema is unchanged");
     }
+    assert.equal(harness.state.metricReads, before, "Plain input text does not wait for geometry");
+  }
+
+  // A slow metrics reply must not discard a verified editable range. Later
+  // rechecks need only text and identity, even when the page supplied rects.
+  {
+    const h = await create({selectionReplies: {
+      readSelection: () => ({status: "success", text: "Test", rectangles: [[2, 3, 32, 16]], selectionKey: "1:2:0:2:4"})
+    }});
+    const send = h.chrome.tabs.sendMessage;
+    let metrics = 0;
+    h.chrome.tabs.sendMessage = (id, message, options) => {
+      if (message.type !== "metrics") return send(id, message, options);
+      ++metrics;
+      return new Promise(() => {});
+    };
+    const request = {version: 1, type: "read_selection", connectionId: h.contextId(),
+      sessionId: "editable", requestId: "initial", windowId: 1, budgetMs: 200,
+      viewports: [[0, 0, 1000, 800]], includeSelectionKey: true};
+    h.deliver(request);
+    await h.flush();
+    await h.fireTimers("timeout");
+    const reply = h.lastPost("selection_result");
+    assert.equal(reply.status, "success");
+    assert.equal(reply.selectionKey, "1:2:0:2:4");
+    assert.equal(reply.geometry, null);
+    const {tabId, topDocumentId, frameId, documentId} = reply;
+    h.deliver({...request, requestId: "recheck", expected: {tabId, topDocumentId, frameId, documentId}});
+    await h.flush();
+    assert.equal(h.lastPost("selection_result").requestId, "recheck");
+    assert.equal(h.lastPost("selection_result").selectionKey, reply.selectionKey);
+    assert.equal(metrics, 1);
   }
 
   // 3. Restricted page URL
@@ -1585,6 +1655,13 @@ async function main() {
     "Selection UIA never queries a global focus or screen point that can switch to a browser mid-call");
   assert(/trustedTargetRoot->FindFirst\(TreeScope_Subtree/.test(acquirer) &&
     acquirer.includes("UIA_HasKeyboardFocusPropertyId"), "Native virtual focus is found inside the captured target subtree");
+  const scopedRead = acquirer.slice(acquirer.indexOf("CandidateResult AcquireByUiAutomation("),
+    acquirer.indexOf("if (focusedOnly) return focusedResult;"));
+  const editLookup = scopedRead.indexOf("trustedTargetRoot->FindFirst(TreeScope_Subtree, focusedEdit.Get()");
+  assert(scopedRead.indexOf("browser_companion::IsBrowserWindow") >= 0 &&
+    scopedRead.indexOf("browser_companion::IsBrowserWindow") < editLookup &&
+    editLookup < scopedRead.indexOf("trustedTargetRoot->FindFirst(TreeScope_Subtree, focusedCondition.Get()"),
+    "Capture and replacement prefer the focused editor over its host, only after excluding browsers");
   const bridge = fs.readFileSync(path.join(__dirname, "../../src/net/BrowserCompanionBridge.cpp"), "utf8");
   const query = bridge.slice(bridge.indexOf("Bridge::QuerySelection("), bridge.indexOf("void Bridge::CancelSelection("));
   assert(query.includes("target->textQueryMutex") &&

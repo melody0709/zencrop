@@ -36,6 +36,8 @@ const PAIRING_TIMEOUT_MS = 7000;
 const RECONNECT_ALARM = "zencrop-reconnect";
 const RECONNECT_MAX_MINUTES = 5;
 const RECONNECT_FAST_MS = 250;
+const FOCUS_RETRY_MS = 3000;
+const METRICS_TIMEOUT_MS = 50;
 
 // The connection that owns the transport right now, or null. Everything that touches
 // the socket, the session or a timer goes through it.
@@ -46,6 +48,7 @@ let connectPending = null;
 let pairingPending = null;
 let fastRetryTimer = 0;
 let reconnectMinutes = 0;
+let lastFocusRetry = 0;
 let connectionStatus = {state: "unpaired", reason: ""};
 
 function newConnection(socket) {
@@ -132,6 +135,23 @@ function post(context, message) {
   }
 }
 
+// Geometry is optional. A suspended renderer must not stall window discovery or
+// turn a successful text read into a clipboard-only result.
+async function readMetrics(tabId, options, timeoutMs = METRICS_TIMEOUT_MS) {
+  if (timeoutMs <= 0) return;
+  let timer;
+  try {
+    return await Promise.race([
+      chrome.tabs.sendMessage(tabId, {type: "metrics"}, options),
+      new Promise(resolve => { timer = setTimeout(resolve, timeoutMs); })
+    ]);
+  } catch {
+    return undefined;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function hello(context) {
   if (!live(context))
     return;
@@ -154,11 +174,9 @@ async function hello(context) {
       lastFocused: w.id === lastFocusedWindow};
     const tab = w.tabs?.find(t => t.active);
     if (tab && /^https?:\/\//.test(tab.url || "")) {
-      try {
-        const metrics = await chrome.tabs.sendMessage(tab.id, {type: "metrics"}, {frameId: 0});
-        if (Array.isArray(metrics?.screen))
-          result.screen = metrics.screen;
-      } catch {}
+      const metrics = await readMetrics(tab.id, {frameId: 0});
+      if (Array.isArray(metrics?.screen))
+        result.screen = metrics.screen;
     }
     return result;
   }));
@@ -829,19 +847,18 @@ async function handleReadSelection(context, message) {
 
   if (!isTextReqActive()) return;
 
-  let metrics;
-  try {
-    metrics = await chrome.tabs.sendMessage(tab.id, {type: "metrics"},
-      {frameId: 0, documentId: topFrame.documentId});
-  } catch {}
+  const viewports = Array.isArray(message.viewports) ? message.viewports : [];
+  const needsGeometry = !message.expected && viewports.length &&
+    Array.isArray(readReply.rectangles) && readReply.rectangles.length;
+  const metrics = needsGeometry && await readMetrics(tab.id,
+    {frameId: 0, documentId: topFrame.documentId}, Math.min(METRICS_TIMEOUT_MS, deadline - Date.now() - 15));
 
   if (!isTextReqActive()) return;
 
   let geometry = null;
-  if (Array.isArray(readReply.rectangles) && readReply.rectangles.length > 0 && metrics) {
+  if (metrics) {
     const scale = metrics.dpr * metrics.visualScale;
     const tolerance = Math.max(4, metrics.dpr);
-    const viewports = Array.isArray(message.viewports) ? message.viewports : [];
     const matchedVps = viewports.filter(v =>
       Array.isArray(v) && v.length === 4 && v.every(Number.isFinite) &&
       Math.abs(metrics.width * metrics.dpr - (v[2] - v[0])) <= tolerance &&
@@ -1023,11 +1040,17 @@ chrome.alarms.onAlarm.addListener(alarm => {
     void connect();
 });
 
-// Window bookkeeping exists only to keep hello accurate; it costs nothing while idle
-// and never touches a page on its own.
+// Let an actual return to Chrome recover from a desktop restart during alarm
+// backoff. No polling, native launch or automatic pairing.
 chrome.windows.onFocusChanged.addListener(id => {
-  if (id >= 0)
+  if (id >= 0) {
     lastFocusedWindow = id;
+    if (!current && !fastRetryTimer && connectionStatus.state === "disconnected" &&
+        Date.now() - lastFocusRetry >= FOCUS_RETRY_MS) {
+      lastFocusRetry = Date.now();
+      void connect();
+    }
+  }
   void hello(current);
 });
 chrome.windows.onCreated.addListener(() => void hello(current));

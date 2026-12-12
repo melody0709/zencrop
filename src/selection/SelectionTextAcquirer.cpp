@@ -1,5 +1,6 @@
 #include "SelectionTextAcquirer.h"
 #include "SelectionReplacementController.h"
+#include "ScintillaSelection.h"
 
 #include "ClipboardCopyPolicy.h"
 #include "ClipboardCopyTransaction.h"
@@ -57,6 +58,7 @@ enum class CandidateStatus {
 
 struct CandidateResult {
     CandidateStatus status = CandidateStatus::Unavailable;
+    bool exactEditorText = false;
     std::wstring text;
     std::vector<RECT> rectangles;
     std::shared_ptr<const NativeSelectionRange> nativeRange;
@@ -193,16 +195,66 @@ void AppendBoundingRectangles(
     SafeArrayDestroy(bounds);
 }
 
+// A virtual edit can share a text provider with the surrounding transcript.
+// Moving backwards by character may cross the editor boundary. Measure only
+// within this editor's DocumentRange, retaining lengths, never the prefix.
+bool EditorOffset(IUIAutomationTextRange* document, IUIAutomationTextRange* selected,
+                  TextPatternRangeEndpoint endpoint, std::wstring& text, NativeSelectionRange& location) {
+    constexpr int limit = static_cast<int>(kMaxSelectionTextUnits * 2);
+    const bool atStart = endpoint == TextPatternRangeEndpoint_Start;
+    auto& position = atStart ? location.start : location.end;
+    int order = 0;
+    if (FAILED(selected->CompareEndpoints(endpoint, document, TextPatternRangeEndpoint_Start, &order)) ||
+        order < 0) return false;
+    if (order == 0) {
+        position = 0;
+        return true;
+    }
+    if (FAILED(selected->CompareEndpoints(endpoint, document, TextPatternRangeEndpoint_End, &order))) return false;
+    // Select All can end just beyond the editor's terminal insertion point.
+    // Never expand into the transcript. Accept only the exact in-editor suffix.
+    const bool beyondEnd = order > 0;
+    if (beyondEnd && atStart) return false;
+    ComPtr<IUIAutomationTextRange> prefix;
+    if (FAILED(document->Clone(&prefix)) || !prefix) return false;
+    if (!beyondEnd &&
+        (FAILED(prefix->MoveEndpointByRange(TextPatternRangeEndpoint_End, selected, endpoint)) ||
+         FAILED(prefix->CompareEndpoints(TextPatternRangeEndpoint_Start, document, TextPatternRangeEndpoint_Start, &order)) ||
+         order != 0 ||
+         FAILED(prefix->CompareEndpoints(TextPatternRangeEndpoint_End, selected, endpoint, &order)) ||
+         order != 0)) return false;
+    BSTR value = nullptr;
+    const HRESULT hr = prefix->GetText(limit + 1, &value);
+    const UINT length = SysStringLen(value);
+    const auto release = std::unique_ptr<OLECHAR, decltype(&SysFreeString)>(value, SysFreeString);
+    if (FAILED(hr) || !length || length > limit) return false;
+    if (!atStart) return location.FinishEditorRange({value, length}, beyondEnd, text);
+    position = length;
+    return true;
+}
+
+bool IsWin32Edit(HWND window) {
+    wchar_t name[32] = {};
+    return window && GetClassNameW(window, name, ARRAYSIZE(name)) && _wcsicmp(name, L"Edit") == 0;
+}
+
 std::shared_ptr<const NativeSelectionRange> CaptureNativeRange(
     IUIAutomationElement* element, IUIAutomationTextPattern* pattern,
-    IUIAutomationTextRange* selected) {
-    // Count UIA character units from the document start, without fetching the
-    // unselected prefix. Reject providers that cannot reach the exact boundary.
+    IUIAutomationTextRange* selected, std::wstring& text, bool& exactEditorText) {
     ComPtr<IUIAutomationTextRange> document;
     ComPtr<IUIAutomationTextRange> cursor;
-    if (FAILED(pattern->get_DocumentRange(&document)) || !document ||
-        FAILED(selected->Clone(&cursor)) || !cursor) return {};
+    if (FAILED(pattern->get_DocumentRange(&document)) || !document) return {};
+    CONTROLTYPEID type = 0;
+    UIA_HWND native = nullptr;
+    const bool editType = SUCCEEDED(element->get_CurrentControlType(&type)) && type == UIA_EditControlTypeId;
+    const bool hasHandleProperty = SUCCEEDED(element->get_CurrentNativeWindowHandle(&native));
+    const bool virtualEdit = editType && hasHandleProperty && !native;
+    // The UIA proxy can expose a native multiline Edit as another control type.
+    const bool nativeEdit = hasHandleProperty && IsWin32Edit(static_cast<HWND>(native));
+    if (!virtualEdit && (FAILED(selected->Clone(&cursor)) || !cursor)) return {};
+    auto identity = std::make_shared<NativeSelectionRange>();
     const auto offset = [&](TextPatternRangeEndpoint endpoint, unsigned int& position) {
+        if (virtualEdit) return EditorOffset(document.Get(), selected, endpoint, text, *identity);
         constexpr int limit = static_cast<int>(kMaxSelectionTextUnits * 2);
         int moved = 0;
         int comparison = 0;
@@ -213,10 +265,22 @@ std::shared_ptr<const NativeSelectionRange> CaptureNativeRange(
         position = static_cast<unsigned int>(-moved);
         return true;
     };
-    auto identity = std::make_shared<NativeSelectionRange>();
     if (!offset(TextPatternRangeEndpoint_Start, identity->start) ||
         !offset(TextPatternRangeEndpoint_End, identity->end) ||
         identity->start >= identity->end) return {};
+
+    if (virtualEdit) {
+        BOOL enabled = TRUE;
+        if (SUCCEEDED(element->get_CurrentIsEnabled(&enabled)) && !enabled) return {};
+        VARIANT readOnly = {};
+        const HRESULT attribute = selected->GetAttributeValue(UIA_IsReadOnlyAttributeId, &readOnly);
+        const bool blocked = SUCCEEDED(attribute) && readOnly.vt == VT_BOOL && readOnly.boolVal != VARIANT_FALSE;
+        VariantClear(&readOnly);
+        if (blocked) return {};
+    } else if (nativeEdit || (editType && native)) {
+        const HWND editor = static_cast<HWND>(native);
+        if (!IsWindowEnabled(editor) || (GetWindowLongPtrW(editor, GWL_STYLE) & ES_READONLY)) return {};
+    }
 
     SAFEARRAY* id = nullptr;
     if (FAILED(element->GetRuntimeId(&id)) || !id) return {};
@@ -228,6 +292,7 @@ std::shared_ptr<const NativeSelectionRange> CaptureNativeRange(
     if (FAILED(SafeArrayAccessData(id, &data))) return {};
     std::copy_n(static_cast<const int*>(data), identity->runtimeId.size(), identity->runtimeId.begin());
     SafeArrayUnaccessData(id);
+    exactEditorText = editType || nativeEdit;
     return identity;
 }
 
@@ -277,17 +342,21 @@ CandidateResult ReadPatternSelection(IUIAutomationElement* element, IUIAutomatio
         const int requestLength = static_cast<int>((std::min)(
             remaining + 1,
             static_cast<size_t>((std::numeric_limits<int>::max)())));
-        if (FAILED(range->GetText(requestLength, &value)) || !value) {
+        const HRESULT textResult = range->GetText(requestLength, &value);
+        std::wstring segment;
+        if (SUCCEEDED(textResult) && value) segment.assign(value, SysStringLen(value));
+        SysFreeString(value);
+        while (!segment.empty() && segment.back() == L'\0') segment.pop_back();
+        if (count == 1 && SUCCEEDED(textResult) && (endpointComparison < 0 || !segment.empty()) &&
+            segment.size() <= remaining) {
+            result.nativeRange = CaptureNativeRange(element, pattern, range.Get(), segment, result.exactEditorText);
+        }
+        if (FAILED(textResult) && segment.empty()) {
             result.status = CandidateStatus::Unavailable;
             result.text.clear();
             result.rectangles.clear();
             result.diagnosticCode = L"UIA_SELECTION_TEXT_UNAVAILABLE";
             return result;
-        }
-        std::wstring segment(value, SysStringLen(value));
-        SysFreeString(value);
-        while (!segment.empty() && segment.back() == L'\0') {
-            segment.pop_back();
         }
         if (segment.find(L'\0') != std::wstring::npos ||
             !IsValidSelectionUtf16(segment)) {
@@ -309,9 +378,6 @@ CandidateResult ReadPatternSelection(IUIAutomationElement* element, IUIAutomatio
         result.text += segment;
         appended = true;
         AppendBoundingRectangles(range.Get(), result.rectangles);
-        if (count == 1) {
-            result.nativeRange = CaptureNativeRange(element, pattern, range.Get());
-        }
     }
     if (!appended) {
         result.status = CandidateStatus::NoSelection;
@@ -505,13 +571,31 @@ CandidateResult AcquireByUiAutomation(
         snapshot.topLevelWindow, &trustedTargetRoot);
 
     ComPtr<IUIAutomationElement> focused;
+    // A focused Win32 Edit already has an unambiguous child HWND. Avoid a
+    // subtree search (and its provider startup cost) for this common case.
+    GUITHREADINFO gui{sizeof(gui)};
+    if (snapshot.focusWindow && GetGUIThreadInfo(snapshot.foregroundThreadId, &gui) &&
+        gui.hwndFocus == snapshot.focusWindow && TopLevelWindow(gui.hwndFocus) == snapshot.topLevelWindow &&
+        IsWin32Edit(gui.hwndFocus)) {
+        automation->ElementFromHandle(gui.hwndFocus, &focused);
+    }
     VARIANT hasFocus = {};
     hasFocus.vt = VT_BOOL;
     hasFocus.boolVal = VARIANT_TRUE;
     ComPtr<IUIAutomationCondition> focusedCondition;
-    if (trustedTargetRoot && SUCCEEDED(automation->CreatePropertyCondition(
+    if (!focused && trustedTargetRoot && SUCCEEDED(automation->CreatePropertyCondition(
             UIA_HasKeyboardFocusPropertyId, hasFocus, &focusedCondition))) {
-        trustedTargetRoot->FindFirst(TreeScope_Subtree, focusedCondition.Get(), &focused);
+        // Some hosts report focus on both the native wrapper and its virtual
+        // editor. Use the same editor-first lookup for capture and both checks.
+        VARIANT edit = {};
+        edit.vt = VT_I4;
+        edit.lVal = UIA_EditControlTypeId;
+        ComPtr<IUIAutomationCondition> editType, focusedEdit;
+        if (SUCCEEDED(automation->CreatePropertyCondition(UIA_ControlTypePropertyId, edit, &editType)) &&
+            SUCCEEDED(automation->CreateAndCondition(focusedCondition.Get(), editType.Get(), &focusedEdit))) {
+            trustedTargetRoot->FindFirst(TreeScope_Subtree, focusedEdit.Get(), &focused);
+        }
+        if (!focused) trustedTargetRoot->FindFirst(TreeScope_Subtree, focusedCondition.Get(), &focused);
     }
     if (!focused && snapshot.focusWindow && IsWindow(snapshot.focusWindow) &&
         TopLevelWindow(snapshot.focusWindow) == snapshot.topLevelWindow) {
@@ -794,6 +878,7 @@ bool VerifyReplacementSelection(const SelectionReplacementTarget& target, std::s
     }
 
     if (!target.nativeRange) return false;
+    if (target.nativeRange->scintillaDocument) return VerifyScintillaSelection(target, stop);
     // Only one replacement runs at a time. Never strand a second worker behind a hung provider.
     static std::weak_ptr<UiaWorkerState> previousWorker;
     if (!previousWorker.expired()) return false;
@@ -1077,6 +1162,15 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                 continue;
             }
 
+            if (IsScintillaEditor(snapshot.focusWindow)) {
+                auto result = AcquireScintillaSelection(snapshot, *state->clipboard, acquisitionStopToken);
+                if (state->latestGeneration.load(std::memory_order_acquire) == snapshot.generation) {
+                    PostResult(state->deliveryWindow, std::move(result),
+                               state->deliveryMutex, state->deliveryClosed);
+                }
+                continue;
+            }
+
             if (quarantinedUia &&
                 JoinExitedUiaWorker(quarantinedUia, 0)) {
                 healthyUia = CreateUiaWorker();
@@ -1267,7 +1361,7 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
             } else if (uia.status == CandidateStatus::TooLong) {
                 result.error = SelectionAcquisitionError::TextTooLong;
                 result.diagnosticCode = uia.diagnosticCode;
-            } else if (snapshot.preferPlainText && uia.status == CandidateStatus::Success) {
+            } else if (uia.status == CandidateStatus::Success && (snapshot.preferPlainText || uia.exactEditorText)) {
                 result.error = SelectionAcquisitionError::None;
                 result.source = SelectionAcquisitionSource::UiAutomation;
                 result.content.plainText = uia.text;

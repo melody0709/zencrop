@@ -41,6 +41,9 @@ enum class ReplacementOutcome {
     PasteFailed,
 };
 
+// A non-activating overlay must never bring an old selection's application forward.
+enum class ReplacementFocus { Restore, RequireCurrent };
+
 // Pure validation helper: confirms the target window still exists, belongs to
 // the captured process, and the user has not edited the source text.
 bool CanApplySelectionReplacement(
@@ -54,7 +57,8 @@ bool CanApplySelectionReplacement(
 void ApplySelectionReplacementAsync(
     SelectionReplacementTarget target,
     std::wstring replacementText,
-    std::function<void(ReplacementOutcome)> onComplete);
+    std::function<void(ReplacementOutcome)> onComplete,
+    ReplacementFocus focus = ReplacementFocus::Restore);
 
 // Joins any in-flight replacement worker cleanly before process exit.
 void ShutdownSelectionReplacement();

@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "selection/SelectionReplacementController.h"
+#include "selection/ScintillaSelection.h"
 #include "selection/SelectionTypes.h"
 #include "translation/AsyncHttpTransport.h"
 #include "translation/LocalGatewayDiscovery.h"
@@ -509,7 +510,81 @@ int TestNamingFormatterContract() {
     return 0;
 }
 
+int TestNativeSelectionIdentity() {
+    selection::NativeSelectionRange edit;
+    std::wstring text = L"测试 测试";
+    if (!edit.FinishEditorRange(text, true, text) || edit.start != 0 || edit.end != 5) return 751;
+    edit.start = 3;
+    text = L"测试";
+    if (!edit.FinishEditorRange(L"测试 测试", true, text) || edit.end != 5) return 752;
+    if (edit.FinishEditorRange(L"测试 不同", false, text) ||
+        edit.FinishEditorRange(L"测试 不同", true, text) ||
+        edit.FinishEditorRange(L"测试 测试!", true, text)) return 753;
+    text.clear();
+    if (edit.FinishEditorRange(L"测试 测试", true, text) ||
+        !edit.FinishEditorRange(L"测试 测试", false, text) || text != L"测试") return 754;
+
+    // Exercise the scalar-only Scintilla contract without opening a user's file.
+    struct Editor {
+        std::string bytes = "\xe6\xb5\x8b\xe8\xaf\x95 \xe6\xb5\x8b\xe8\xaf\x95";
+        int doc = 17, start = 7, length = 6, count = 1, readOnly = 0, mode = 0;
+    } state;
+    WNDCLASSW wc{};
+    wc.hInstance = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"Scintilla";
+    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+        auto* e = reinterpret_cast<Editor*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (e) {
+            switch (msg) {
+            case 2357: return e->doc;
+            case 2143: return e->start;
+            case 2145: return e->start + e->length;
+            case 2570: return e->count;
+            case 2140: return e->readOnly;
+            case 2423: return e->mode;
+            case 2581: case 2583: return 0;
+            case 2137: return CP_UTF8;
+            case 2007: return wp < e->bytes.size() ? static_cast<unsigned char>(e->bytes[wp]) : 0;
+            }
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    };
+    if (!RegisterClassW(&wc)) return 755;
+    const HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"", WS_POPUP, 0, 0, 1, 1,
+                                      nullptr, nullptr, wc.hInstance, nullptr);
+    if (!hwnd) return 756;
+    SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&state));
+    selection::SelectionReplacementTarget target{hwnd, hwnd, GetCurrentProcessId(), text, text, {},
+        std::make_shared<selection::NativeSelectionRange>(selection::NativeSelectionRange{{}, 7, 13, 17})};
+    const auto matches = [&] { return selection::VerifyScintillaSelection(target, {}); };
+    bool ok = matches();
+    for (int* field : {&state.doc, &state.start, &state.count, &state.readOnly, &state.mode}) {
+        const int before = *field;
+        *field = field == &state.start ? 0 : before + 1;
+        ok = ok && !matches();
+        *field = before;
+    }
+    state.bytes.back() = static_cast<char>(0x96);
+    ok = ok && !matches();
+    state.length = 8193;
+    state.bytes.assign(state.start + state.length, 'a');
+    target.originalSelectionText.assign(state.length, L'a');
+    target.nativeRange = std::make_shared<selection::NativeSelectionRange>(
+        selection::NativeSelectionRange{{}, 7, 8200, 17});
+    ok = ok && matches();
+    state.length = 40000;
+    state.bytes.assign(state.start + state.length, 'a');
+    target.originalSelectionText.assign(state.length, L'a');
+    target.nativeRange = std::make_shared<selection::NativeSelectionRange>(
+        selection::NativeSelectionRange{{}, 7, 40007, 17});
+    ok = ok && !matches();
+    DestroyWindow(hwnd);
+    UnregisterClassW(wc.lpszClassName, wc.hInstance);
+    return ok ? 0 : 757;
+}
+
 int TestMinimalOverlayAndReplacementContract() {
+    if (const int status = TestNativeSelectionIdentity()) return status;
     // 1. Placement below anchor, flipping above near bottom edge, and clamping on negative-coordinate monitor.
     {
         const RECT negMonitor{-1920, 0, 0, 1080};
@@ -603,8 +678,9 @@ int TestMinimalOverlayAndReplacementContract() {
         settings.enabled = true;
         settings.streamingEnabled = false;
         auto fake = std::make_shared<InstantFakeEngine>();
+        const TranslationLaunchContext context{TranslationSourceMode::SelectedText, {100, 100, 150, 120}};
         for (size_t i = 0; i < MinimalTranslationOverlayManager::kMaxCoexistingOverlays + 2; ++i) {
-            HWND h = mgr.ShowTranslation(L"Line " + std::to_wstring(i), RECT{100, 100, 150, 120}, settings, {}, fake);
+            HWND h = mgr.ShowTranslation(L"Line " + std::to_wstring(i), context, settings, {}, fake);
             if (!h || !IsWindow(h)) return 720;
         }
         if (mgr.ActiveCount() != MinimalTranslationOverlayManager::kMaxCoexistingOverlays) return 721;
@@ -615,18 +691,32 @@ int TestMinimalOverlayAndReplacementContract() {
         MinimalOverlayHandover receivedHandover;
         bool expanded = false;
         HWND h1 = mgr.ShowTranslation(
-            L"Hello", RECT{100, 100, 150, 120}, settings,
+            L"Hello", context, settings,
             [&](const MinimalOverlayHandover& ho) {
                 expanded = true;
                 receivedHandover = ho;
             },
             fake);
         if (!h1 || !IsWindow(h1)) return 723;
+        const auto ctrlClick = [](HWND h) {
+            SendMessageW(h, WM_LBUTTONDOWN, MK_LBUTTON | MK_CONTROL, MAKELPARAM(12, 12));
+            SendMessageW(h, WM_LBUTTONUP, MK_CONTROL, MAKELPARAM(12, 12));
+        };
+        const DWORD clipboardBefore = GetClipboardSequenceNumber();
+        ctrlClick(h1); // Still pending. Never queue a replacement for a future result.
         MSG msg = {};
         while (PeekMessageW(&msg, h1, 0, 0, PM_REMOVE)) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
+        // An ordinary page selection has no editable identity. Ctrl+click must
+        // cancel even an already queued copy timer without expanding or closing.
+        SendMessageW(h1, WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(12, 12));
+        SendMessageW(h1, WM_LBUTTONUP, 0, MAKELPARAM(12, 12));
+        ctrlClick(h1);
+        SendMessageW(h1, WM_TIMER, 1, 0);
+        SendMessageW(h1, WM_LBUTTONDBLCLK, MK_LBUTTON | MK_CONTROL, MAKELPARAM(12, 12));
+        if (expanded || !IsWindow(h1) || GetClipboardSequenceNumber() != clipboardBefore) return 737;
         SendMessageW(h1, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(12, 12));
         if (!expanded || !receivedHandover.hasCompletedTranslation ||
             receivedHandover.translatedText != L"Translated: Hello" ||
@@ -638,7 +728,7 @@ int TestMinimalOverlayAndReplacementContract() {
             fake->sent.clear();
             fake->calls = fake->streamed = 0;
             receivedHandover = {};
-            HWND overlay = mgr.ShowTranslation(source, RECT{100, 100, 150, 120}, settings,
+            HWND overlay = mgr.ShowTranslation(source, context, settings,
                 [&](const MinimalOverlayHandover& ho) { receivedHandover = ho; }, fake);
             if (!overlay) return false;
             while (PeekMessageW(&msg, overlay, 0, 0, PM_REMOVE)) {
@@ -695,7 +785,7 @@ int TestMinimalOverlayAndReplacementContract() {
         fake->wrongId = true;
         if (expandResult(L"Hello", L"") || receivedHandover.hasCompletedTranslation || fake->calls != 1) return 736;
         fake->wrongId = fake->duplicate = false;
-        HWND h2 = mgr.ShowTranslation(L"Bye", RECT{100, 100, 150, 120}, settings, {}, fake);
+        HWND h2 = mgr.ShowTranslation(L"Bye", context, settings, {}, fake);
         if (!h2 || !IsWindow(h2)) return 725;
         SendMessageW(h2, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(12, 12));
         SendMessageW(h2, WM_RBUTTONUP, 0, MAKELPARAM(12, 12));
@@ -1087,7 +1177,8 @@ int TestAuditRegressionContract() {
         TranslationSettings s;
         s.enabled = true;
         s.streamingEnabled = false;
-        HWND h = mgr.ShowTranslation(L"Test", RECT{100, 100, 150, 120}, s, {}, std::make_shared<FakeDoneEngine>());
+        const TranslationLaunchContext context{TranslationSourceMode::SelectedText, {100, 100, 150, 120}};
+        HWND h = mgr.ShowTranslation(L"Test", context, s, {}, std::make_shared<FakeDoneEngine>());
         if (!h || !IsWindow(h)) return 940;
         const LONG_PTR ex = GetWindowLongPtrW(h, GWL_EXSTYLE);
         if ((ex & WS_EX_NOACTIVATE) == 0) return 941;
@@ -1305,7 +1396,8 @@ int TestAuditRegressionContract() {
             TranslationSettings s;
             s.enabled = true;
             s.streamingEnabled = false;
-            HWND overlay = mgr.ShowTranslation(L"Hello", RECT{100, 100, 160, 120}, s, {}, std::make_shared<FakeDoneEngine2>());
+            const TranslationLaunchContext context{TranslationSourceMode::SelectedText, {100, 100, 160, 120}};
+            HWND overlay = mgr.ShowTranslation(L"Hello", context, s, {}, std::make_shared<FakeDoneEngine2>());
             if (!overlay || !IsWindow(overlay)) return 977;
             // Create a newer topmost window simulating ZenCrop Screenshot OverlayWindow.
             HWND screenshotSim = CreateWindowExW(
