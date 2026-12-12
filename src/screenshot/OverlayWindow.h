@@ -263,6 +263,7 @@ private:
     // will not auto-show the magnifier even if the cursor is inside the crop.
     // Reset to true on ESC / Adjust-state exit so the next session starts fresh.
     HoverMagnifierWidget m_hoverMagnifier;
+    bool m_magnifierFramePending = false;
     ScreenshotCursorNudgeState m_cursorNudgeState;
     ScreenshotShiftTapState m_shiftTapState;
     bool m_hasPendingNudgePoint = false;

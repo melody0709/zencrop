@@ -6,8 +6,11 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
+
+namespace browser_companion { struct ExpectedDocumentTarget; }
 
 namespace selection {
 
@@ -107,6 +110,14 @@ struct SelectionContent {
     SelectionFidelity fidelity = SelectionFidelity::Plain;
 };
 
+// Compare a single native range across UIA clients without retaining COM objects.
+struct NativeSelectionRange {
+    std::vector<int> runtimeId;
+    unsigned int start = 0;
+    unsigned int end = 0;
+    bool operator==(const NativeSelectionRange&) const = default;
+};
+
 struct SelectionAcquisitionResult {
     uint64_t generation = 0;
     SelectionAcquisitionError error = SelectionAcquisitionError::PlatformError;
@@ -116,6 +127,8 @@ struct SelectionAcquisitionResult {
     RECT anchorRect = {};
     POINT cursor = {};
     std::wstring diagnosticCode;
+    std::shared_ptr<const browser_companion::ExpectedDocumentTarget> browserDocument;
+    std::shared_ptr<const NativeSelectionRange> nativeRange;
 };
 
 HWND TopLevelWindow(HWND window);

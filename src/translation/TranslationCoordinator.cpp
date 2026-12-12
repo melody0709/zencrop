@@ -7,6 +7,7 @@
 #include "TranslationProviderCatalog.h"
 #include "TranslationCredentialStore.h"
 #include "OfflineDictionaryStore.h"
+#include "MinimalTranslationOverlayWindow.h"
 #include "TranslationPreflight.h"
 #include "TranslationSourcePreprocessor.h"
 #include "TranslationTextUtils.h"
@@ -326,8 +327,21 @@ void AppendSourceChunks(SourceSplitPlan& plan, const std::wstring& text) {
 SourceSplitPlan SplitSourceText(const std::wstring& source, bool preserveParagraphs) {
     SourceSplitPlan plan;
     if (!preserveParagraphs) {
-        AppendSourceChunks(plan, source);
-        return plan;
+        // Even with paragraph preservation disabled, a local address must not
+        // get merged into a provider request on expansion or retranslation.
+        bool hasAddress = false;
+        for (size_t start = 0; start < source.size();) {
+            const size_t end = (std::min)(source.find_first_of(L"\r\n", start), source.size());
+            if (IsStandaloneTranslationAddress(std::wstring_view(source).substr(start, end - start))) {
+                hasAddress = true;
+                break;
+            }
+            start = end + 1;
+        }
+        if (!hasAddress) {
+            AppendSourceChunks(plan, source);
+            return plan;
+        }
     }
 
     std::wstring pendingBreaks;
@@ -345,7 +359,12 @@ SourceSplitPlan SplitSourceText(const std::wstring& source, bool preserveParagra
                 plan.breaksAfter.back() += pendingBreaks;
             }
             pendingBreaks.clear();
-            AppendSourceChunks(plan, line);
+            if (IsStandaloneTranslationAddress(line)) {
+                plan.chunks.push_back(line);
+                plan.breaksAfter.emplace_back();
+            } else {
+                AppendSourceChunks(plan, line);
+            }
         }
 
         if (end >= source.size()) break;
@@ -618,7 +637,7 @@ bool TranslationCoordinator::Start(HWND owner, RECT sourceRect, HBITMAP hBitmap)
     // Configure the dark, final initial state before exposing the HWND.
     resultWindow_->Show(GetAppMainHwnd(),
         retainedWindowPositionValid ? &retainedWindowPosition : nullptr);
-    resultWindow_->SetReplacementTarget(nullptr, nullptr, 0, L"");
+    resultWindow_->SetReplacementTarget({}, L"");
     translationEngine_ = dependencies_.translationEngine;
     active_ = true;
     StartOcrRecognition(generation_);
@@ -634,27 +653,25 @@ TranslationStartResult TranslationCoordinator::StartText(
     return StartSelection(owner, context, std::move(content));
 }
 
-TranslationStartResult TranslationCoordinator::OpenCompletedText(
-    HWND owner,
-    const TranslationLaunchContext& context,
-    std::wstring sourceText,
-    std::wstring translatedText,
-    const std::wstring& detectedSourceLanguage,
-    const std::wstring& resolvedTargetLanguage) {
-    if (shuttingDown_) {
-        return {false, TranslationStartError::ShuttingDown};
+TranslationStartResult TranslationCoordinator::OpenOverlayResult(
+    HWND owner, const TranslationLaunchContext& context, const MinimalOverlayHandover& handover) {
+    if (shuttingDown_) return {false, TranslationStartError::ShuttingDown};
+    TranslationLaunchContext selectedContext = context;
+    selectedContext.mode = TranslationSourceMode::SelectedText;
+    selectedContext.anchorRect = handover.anchorRect;
+    const bool completed = handover.hasCompletedTranslation && !handover.translatedText.empty() &&
+        handover.error.empty();
+    if (!completed && handover.error.empty()) {
+        return StartText(owner, selectedContext, handover.sourceText);
     }
-    sourceText = NormalizeEditText(sourceText);
-    translatedText = NormalizeEditText(translatedText);
-    if (sourceText.empty() || translatedText.empty()) {
-        return StartText(owner, context, std::move(sourceText));
-    }
+    const auto sourceText = NormalizeEditText(handover.sourceText);
+    const auto translatedText = NormalizeEditText(handover.translatedText);
+    const auto& detectedSourceLanguage = handover.detectedSourceLanguage;
+    const auto& resolvedTargetLanguage = handover.resolvedTargetLanguage;
     TranslationSettings latest = LoadTranslationSettings();
     CleanupInvalid();
     const bool reuseWindow = sourceMode_ == TranslationSourceMode::SelectedText &&
         resultWindow_ && resultWindow_->CanReuse();
-    TranslationLaunchContext selectedContext = context;
-    selectedContext.mode = TranslationSourceMode::SelectedText;
     TranslationRequest windowRequest;
     windowRequest.sourceLanguage = NormalizeLanguageCode(latest.sourceLanguage, true);
     windowRequest.targetLanguage = NormalizeLanguageCode(latest.targetLanguage, false);
@@ -724,12 +741,10 @@ TranslationStartResult TranslationCoordinator::OpenCompletedText(
     resultWindow_->SetShowNamingChips(settings_.showNamingChips);
     resultWindow_->SetBusy(false);
     resultWindow_->SetSourceText(sourceText);
-    resultWindow_->SetTranslationText(translatedText);
-    resultWindow_->SetStage(StageText(L"就绪", L"Ready"));
+    resultWindow_->SetTranslationText(translatedText, completed);
+    resultWindow_->SetStage(completed ? StageText(L"就绪", L"Ready") : handover.error);
     resultWindow_->Show(GetAppMainHwnd());
-    resultWindow_->SetReplacementTarget(
-        context.replacementTopLevel, context.replacementFocus,
-        context.replacementProcessId, sourceText);
+    resultWindow_->SetReplacementTarget(context, sourceText);
     return {true, TranslationStartError::None};
 }
 
@@ -802,7 +817,7 @@ TranslationStartResult TranslationCoordinator::OpenTextEntry(
         resultWindow_->Show(GetAppMainHwnd());
     } else {
         settings_ = latest;
-        resultWindow_->SetReplacementTarget(nullptr, nullptr, 0, L"");
+        resultWindow_->SetReplacementTarget({}, L"");
         resultWindow_->BeginTextEntry(reason);
         resultWindow_->Activate();
     }
@@ -922,12 +937,10 @@ TranslationStartResult TranslationCoordinator::StartSelection(
     translationEngine_ = dependencies_.translationEngine;
     const bool preferStreamingSelection =
         settings_.streamingEnabled && ActiveEngineSupportsStreaming();
-    const std::wstring initialDisplayedSource =
-        (!hasStructuredPayload || !preferStreamingSelection || content.markdown.empty())
-            ? content.plainText : content.markdown;
-    resultWindow_->SetReplacementTarget(
-        context.replacementTopLevel, context.replacementFocus,
-        context.replacementProcessId, NormalizeEditText(initialDisplayedSource));
+    resultWindow_->SetReplacementTarget(context, content.plainText);
+    if (preferStreamingSelection && !content.markdown.empty()) {
+        resultWindow_->UpdateReplacementOriginalSource(content.markdown);
+    }
     if (!hasStructuredPayload) {
         StartTranslationForSource(content.plainText,
             settings_.sourceLanguage, settings_.targetLanguage);
@@ -1866,7 +1879,7 @@ void TranslationCoordinator::FinalizePlainTranslation(uint64_t generation) {
             (std::min)(elapsed, static_cast<ULONGLONG>(MAXDWORD))));
         resultWindow_->SetDetectedSourceLanguage(detectedSourceLanguage_);
         resultWindow_->SetStage(StageText(L"就绪", L"Ready"));
-        resultWindow_->SetTranslationText(translatedBuffer_);
+        resultWindow_->SetTranslationText(translatedBuffer_, /*completed=*/true);
     }
     if (embeddedMode_ && embeddedSink_) {
         const ULONGLONG elapsed = translationStartedTick_ == 0 ? 0 :
@@ -2340,8 +2353,16 @@ bool TranslationCoordinator::StartTranslationForSource(
         return false;
     }
 
+    std::wstring detectionText;
+    if (selectedTarget == L"auto" && normalizedSource == L"auto") {
+        for (const auto& chunk : sourcePlan.chunks) {
+            if (IsUntranslatableSegment(chunk)) continue;
+            if (!detectionText.empty()) detectionText += L'\n';
+            detectionText += chunk;
+        }
+    }
     const std::wstring resolvedTarget = ResolveTargetLanguageForText(
-        selectedTarget, normalizedSource, textForTranslation);
+        selectedTarget, normalizedSource, detectionText);
     if (normalizedSource != L"auto" && normalizedSource == resolvedTarget) {
         if (resultWindow_ && resultWindow_->IsValid()) {
             if (sourceMode_ != TranslationSourceMode::OcrReview) resultWindow_->SetSourceText(normalizedText);

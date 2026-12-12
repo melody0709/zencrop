@@ -37,6 +37,7 @@ struct MinimalOverlayHandover {
     std::wstring resolvedTargetLanguage;
     RECT anchorRect = {};
     bool hasCompletedTranslation = false;
+    std::wstring error;
 };
 
 class MinimalTranslationOverlayManager {

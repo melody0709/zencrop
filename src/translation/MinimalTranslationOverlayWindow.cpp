@@ -5,6 +5,7 @@
 #include "TranslationProviderCatalog.h"
 #include "TranslationSourcePreprocessor.h"
 #include "TranslationTextUtils.h"
+#include "TranslationUntranslatable.h"
 #include "core/ClipboardUtils.h"
 
 #include <dwmapi.h>
@@ -39,6 +40,9 @@ constexpr int kMaxFontDip = kMinimalOverlayFontDipMax;
 constexpr int kDefaultFontDip = 14;
 constexpr BYTE kOverlayAlpha = 236;
 constexpr DWORD kStreamThrottleMs = 40;
+// Limit both the size of multi-segment responses and the cost of one selection.
+constexpr size_t kMaxOverlayBatchSegments = 50;
+constexpr size_t kMaxOverlayBatches = 8;
 
 UINT GetWindowDpiSafe(HWND hwnd) noexcept {
     if (hwnd) {
@@ -366,6 +370,14 @@ struct MinimalTranslationOverlayManager::OverlayInstance
     HWND hwnd = nullptr;
     std::wstring sourceText;
     std::wstring preparedText;
+    // Consecutive prose lines share a request. Gaps between runs stay local.
+    struct TextRun { size_t begin, end; };
+    std::vector<TextRun> runs;
+    size_t currentRun = 0;
+    size_t batchSize = 1;
+    size_t batchEnd = 1; // A cold dictionary hit also completes one segment.
+    WPARAM batchGeneration = 0;
+    std::wstring translatedPrefix;
     std::wstring displayText;
     std::wstring errorBanner;
     std::wstring detectedSourceLanguage;
@@ -525,13 +537,54 @@ struct MinimalTranslationOverlayManager::OverlayInstance
         handover.detectedSourceLanguage = detectedSourceLanguage;
         handover.resolvedTargetLanguage = resolvedTargetLanguage;
         handover.hasCompletedTranslation = completedSuccess && !displayText.empty();
+        handover.error = errorBanner;
         GetWindowRect(hwnd, &handover.anchorRect);
         CloseWindow(/*flushPendingCopy=*/false);
         if (expand) expand(handover);
     }
 
+    std::wstring PrepareRuns() {
+        bool inProse = false;
+        for (size_t begin = 0; begin < preparedText.size();) {
+            const size_t next = preparedText.find_first_of(L"\r\n\u0085\u2028\u2029", begin);
+            const size_t end = next == std::wstring::npos ? preparedText.size() : next;
+            if (end > begin) {
+                if (IsUntranslatableSegment(preparedText.substr(begin, end - begin))) {
+                    inProse = false;
+                } else if (inProse) {
+                    runs.back().end = end;
+                } else {
+                    runs.push_back({begin, end});
+                    inProse = true;
+                }
+            }
+            if (next == std::wstring::npos) break;
+            begin = next + 1;
+        }
+        std::wstring sample;
+        for (const auto& run : runs) {
+            if (!sample.empty()) sample += L'\n';
+            sample.append(preparedText, run.begin, run.end - run.begin);
+        }
+        if (!runs.empty()) translatedPrefix = preparedText.substr(0, runs.front().begin);
+        return sample;
+    }
+
     void StartEngineTranslation() {
         if (closed.load() || !hwnd || !IsWindow(hwnd)) return;
+        batchSize = kMaxOverlayBatchSegments;
+        if (const auto* profile = FindActiveTranslationProvider(launchSettings)) {
+            const auto caps = GetCapabilities(*profile);
+            if (!caps.supportsBatch) batchSize = 1;
+            else if (caps.maxSegmentsPerRequest) batchSize = (std::min)(batchSize, caps.maxSegmentsPerRequest);
+        }
+        if (runs.size() > batchSize * kMaxOverlayBatches) {
+            pending = false;
+            errorBanner = IsChineseUi() ? L"分段过多，请缩短选区或切换支持批量翻译的服务商。"
+                                        : L"Too many segments. Select less text or use a batch provider.";
+            MeasureAndResize();
+            return;
+        }
         std::wstring factoryErr;
         engine = engineOverride
             ? std::move(engineOverride)
@@ -545,15 +598,24 @@ struct MinimalTranslationOverlayManager::OverlayInstance
             return;
         }
 
+        TranslateNextBatch();
+    }
+
+    void TranslateNextBatch() {
         TranslationRequest req = pendingRequest;
-        req.preferStreaming = launchSettings.streamingEnabled && engine->SupportsStreaming();
+        const WPARAM generation = ++batchGeneration;
+        batchEnd = (std::min)(currentRun + batchSize, runs.size());
+        req.preferStreaming = batchEnd == currentRun + 1 &&
+            launchSettings.streamingEnabled && engine->SupportsStreaming();
         req.plainTextStreamAllowed = req.preferStreaming;
-        req.segments.clear();
-        req.segments.push_back({L"s1", preparedText});
+        for (size_t i = currentRun; i < batchEnd; ++i) {
+            const auto [begin, end] = runs[i];
+            req.segments.push_back({L"s" + std::to_wstring(i + 1), preparedText.substr(begin, end - begin)});
+        }
 
         std::weak_ptr<OverlayInstance> weakInst = shared_from_this();
         HWND targetHwnd = hwnd;
-        auto onProgress = [weakInst, targetHwnd](const std::wstring&, const std::wstring& cumulative) {
+        auto onProgress = [weakInst, targetHwnd, generation](const std::wstring&, const std::wstring& cumulative) {
             auto self = weakInst.lock();
             if (!self || self->closed.load() || cumulative.empty()) return;
             {
@@ -566,15 +628,15 @@ struct MinimalTranslationOverlayManager::OverlayInstance
                 self->lastPartialPostTick = now;
             }
             auto* heap = new std::wstring(cumulative);
-            if (!PostMessageW(targetHwnd, kMsgStreamPartial, 0, reinterpret_cast<LPARAM>(heap))) {
+            if (!PostMessageW(targetHwnd, kMsgStreamPartial, generation, reinterpret_cast<LPARAM>(heap))) {
                 delete heap;
             }
         };
-        auto onDone = [weakInst, targetHwnd](TranslationResult result) {
+        auto onDone = [weakInst, targetHwnd, generation](TranslationResult result) {
             auto self = weakInst.lock();
             if (!self || self->closed.load()) return;
             auto* heap = new TranslationResult(std::move(result));
-            if (!PostMessageW(targetHwnd, kMsgStreamDone, 0, reinterpret_cast<LPARAM>(heap))) {
+            if (!PostMessageW(targetHwnd, kMsgStreamDone, generation, reinterpret_cast<LPARAM>(heap))) {
                 delete heap;
             }
         };
@@ -929,7 +991,7 @@ struct MinimalTranslationOverlayManager::OverlayInstance
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
         case kMsgDictMissFallback:
-            if (!closed.load() && !closing && pending) {
+            if (!closed.load() && !closing && pending && !batchGeneration) {
                 operation.reset();
                 StartEngineTranslation();
             }
@@ -978,28 +1040,46 @@ struct MinimalTranslationOverlayManager::OverlayInstance
             break;
         case kMsgStreamPartial: {
             std::unique_ptr<std::wstring> text(reinterpret_cast<std::wstring*>(lParam));
-            if (text && !closed.load() && !closing && pending) {
-                displayText = *text;
+            if (text && !closed.load() && !closing && pending && wParam == batchGeneration) {
+                displayText = translatedPrefix + *text;
                 MeasureAndResize();
             }
             return 0;
         }
         case kMsgStreamDone: {
             std::unique_ptr<TranslationResult> res(reinterpret_cast<TranslationResult*>(lParam));
-            if (res && !closed.load() && !closing) {
+            if (res && !closed.load() && !closing && pending && wParam == batchGeneration &&
+                currentRun < batchEnd && batchEnd <= runs.size()) {
                 pending = false;
                 operation.reset();
-                if (res->success && !res->translations.empty()) {
-                    displayText = res->translations[0].text;
+                bool valid = res->success && res->translations.size() == batchEnd - currentRun;
+                for (size_t i = currentRun; valid && i < batchEnd; ++i) {
+                    const auto& item = res->translations[i - currentRun];
+                    valid = item.id == L"s" + std::to_wstring(i + 1) && !IsBlankSegment(item.text);
+                }
+                if (valid) {
+                    for (const auto& item : res->translations) {
+                        translatedPrefix += item.text;
+                        const size_t end = runs[currentRun++].end;
+                        const size_t next = currentRun < runs.size() ? runs[currentRun].begin : preparedText.size();
+                        translatedPrefix.append(preparedText, end, next - end);
+                    }
+                    displayText = translatedPrefix;
                     if (!res->detectedSourceLanguage.empty() && res->detectedSourceLanguage != L"und") {
                         detectedSourceLanguage = res->detectedSourceLanguage;
+                    }
+                    if (currentRun < runs.size()) {
+                        pending = true;
+                        MeasureAndResize();
+                        TranslateNextBatch();
+                        return 0;
                     }
                     completedSuccess = true;
                     errorBanner.clear();
                 } else {
                     completedSuccess = false;
                     if (!res->partialText.empty()) {
-                        displayText = res->partialText;
+                        displayText = translatedPrefix + res->partialText;
                     }
                     errorBanner = res->error.empty()
                         ? (IsChineseUi() ? L"翻译失败，请重试。" : L"Translation failed. Try again.")
@@ -1191,9 +1271,17 @@ HWND MinimalTranslationOverlayManager::ShowTranslation(
         return hwnd;
     }
 
+    const std::wstring prose = inst->PrepareRuns();
+    if (inst->runs.empty()) {
+        inst->pending = false;
+        inst->completedSuccess = true;
+        inst->displayText = inst->preparedText;
+        inst->MeasureAndResize();
+        return hwnd;
+    }
     TranslationRequest req;
     req.sourceLanguage = NormalizeLanguageCode(settings.sourceLanguage, true);
-    req.targetLanguage = ResolveTargetLanguageForText(settings.targetLanguage, req.sourceLanguage, inst->preparedText);
+    req.targetLanguage = ResolveTargetLanguageForText(settings.targetLanguage, req.sourceLanguage, prose);
     inst->resolvedTargetLanguage = req.targetLanguage;
     req.preserveParagraphs = settings.preserveParagraphs;
     inst->pendingRequest = req;
@@ -1211,7 +1299,8 @@ HWND MinimalTranslationOverlayManager::ShowTranslation(
                 inst->pending = false;
                 inst->completedSuccess = true;
                 inst->detectedSourceLanguage = L"en";
-                inst->displayText = FormatOfflineDictionaryPlain(*entry);
+                inst->displayText = inst->translatedPrefix + FormatOfflineDictionaryPlain(*entry) +
+                    inst->preparedText.substr(inst->runs.front().end);
                 inst->MeasureAndResize();
                 return hwnd;
             }

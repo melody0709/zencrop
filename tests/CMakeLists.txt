@@ -168,6 +168,9 @@ function(zencrop_add_simple_hermetic name)
 endfunction()
 
 # Header-only / single-TU hermetics
+zencrop_add_simple_hermetic(test_paddle_doc_engine_policy
+    LIBS zencrop_build_flags zencrop_ocr
+)
 zencrop_add_simple_hermetic(test_ppocrv6_ctc_decode_contract
     INCLUDES ${CMAKE_SOURCE_DIR}/src/ocr ${CMAKE_SOURCE_DIR}/src/ocr/engine
 )
@@ -804,9 +807,6 @@ zencrop_add_inventory_skip(test_ocr_multiengine_runtime_contract
 zencrop_add_inventory_skip(test_paddle_doc_crop_encoding_ab
     LABELS fixture;integration;manual_bat;inventory
     REASON "crop encoding A/B samples")
-zencrop_add_inventory_skip(test_paddle_doc_engine_policy
-    LABELS fixture;manual_bat;inventory
-    REASON "engine policy fixtures")
 zencrop_add_inventory_skip(test_paddle_doc_full_integration
     LABELS integration;fixture;manual_bat;inventory
     REASON "full doc pipeline")

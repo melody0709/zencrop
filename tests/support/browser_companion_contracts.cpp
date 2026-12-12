@@ -1879,6 +1879,27 @@ int RunBrowserCompanionContracts() {
                parsedResult->geometry.has_value() && parsedResult->geometry->rectangles.size() == 1,
                "SelectionResult fields mapped accurately");
 
+        req.includeSelectionKey = true;
+        expect(Json::parse(BuildReadSelection(req)).at("includeSelectionKey") == true,
+               "New desktop opts in to position-aware results");
+        Json keyed = resultJson;
+        keyed["selectionKey"] = "7:2:9";
+        const auto original = ParseSelectionResult(keyed.dump());
+        keyed["selectionKey"] = "7:10:17";
+        const auto moved = ParseSelectionResult(keyed.dump());
+        expect(original && moved && original->document && moved->document &&
+               original->document->selectionKey == "7:2:9" && original->document != moved->document &&
+               parsedResult && original->document != parsedResult->document,
+               "Same document and text cannot validate a moved or missing range");
+        keyed["selectionKey"] = "4:9:12:10:5";
+        expect(ParseSelectionResult(keyed.dump()).has_value(), "Editable DOM range key accepted");
+        keyed["selectionKey"] = "1::5";
+        expect(!ParseSelectionResult(keyed.dump()), "Partial range key rejected");
+        keyed["selectionKey"] = "bad-key";
+        expect(!ParseSelectionResult(keyed.dump()), "Malformed range key rejected");
+        keyed["selectionKey"] = std::string(129, '1');
+        expect(!ParseSelectionResult(keyed.dump()), "Oversized range key rejected");
+
         // Geometry mapping
         if (parsedResult && parsedResult->geometry) {
             const auto rects = MapSelectionRectangles(

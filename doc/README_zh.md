@@ -1,4 +1,4 @@
-# ZenCrop v3.7.8
+# ZenCrop v3.7.9
 
 浏览器网页元素自动选框使用可选的 [Chrome/Edge 配套扩展](../extensions/browser-companion/README.md)（可在“设置 ➔ 常规 ➔ 打开扩展目录”一键直达）；未安装时默认选择浏览器整窗或手动框选，待机 0% 性能负担。
 

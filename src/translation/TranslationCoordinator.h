@@ -23,6 +23,7 @@ class IOcrEngine;
 
 namespace translation {
 
+struct MinimalOverlayHandover;
 struct OcrDeliveryGate;
 struct StreamProgressThrottler;
 
@@ -107,16 +108,9 @@ public:
         HWND owner,
         const TranslationLaunchContext& context,
         std::wstring sourceText);
-    // Opens the full result window with an already-completed translation (e.g.
-    // handed over from the minimal floating overlay) without re-issuing an API
-    // request.
-    TranslationStartResult OpenCompletedText(
-        HWND owner,
-        const TranslationLaunchContext& context,
-        std::wstring sourceText,
-        std::wstring translatedText,
-        const std::wstring& detectedSourceLanguage,
-        const std::wstring& resolvedTargetLanguage);
+    // Expanding a terminal overlay (including an error) must not reissue the request.
+    TranslationStartResult OpenOverlayResult(
+        HWND owner, const TranslationLaunchContext& context, const MinimalOverlayHandover& handover);
     TranslationStartResult StartSelection(
         HWND owner,
         const TranslationLaunchContext& context,

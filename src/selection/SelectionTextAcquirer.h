@@ -7,6 +7,11 @@
 
 namespace selection {
 
+struct SelectionReplacementTarget;
+
+// Worker only. Re-read the focused selection without touching the clipboard.
+bool VerifyReplacementSelection(const SelectionReplacementTarget& target, std::stop_token stop);
+
 // UIA client owner. The worker is a windowless MTA; clipboard fallback is
 // delegated to its own STA transaction owner.
 class SelectionTextAcquirer {

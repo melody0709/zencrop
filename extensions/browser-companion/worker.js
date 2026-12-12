@@ -871,6 +871,8 @@ async function handleReadSelection(context, message) {
     frameId: currentFrameId,
     documentId: currentDocumentId,
     text: readReply.text,
+    // Old desktops enforce a closed response schema.
+    selectionKey: message.includeSelectionKey === true ? readReply.selectionKey : undefined,
     geometry
   });
 }

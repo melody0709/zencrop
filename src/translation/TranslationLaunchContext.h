@@ -2,9 +2,14 @@
 
 #include <windows.h>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 #include "ocr/OcrResultDisplayPolicy.h"
+
+namespace browser_companion { struct ExpectedDocumentTarget; }
+
+namespace selection { struct NativeSelectionRange; }
 
 namespace translation {
 
@@ -53,6 +58,8 @@ struct TranslationLaunchContext {
     HWND replacementTopLevel = nullptr;
     HWND replacementFocus = nullptr;
     DWORD replacementProcessId = 0;
+    std::shared_ptr<const browser_companion::ExpectedDocumentTarget> replacementDocument;
+    std::shared_ptr<const selection::NativeSelectionRange> replacementNativeRange;
 };
 
 enum class TranslationStartError {

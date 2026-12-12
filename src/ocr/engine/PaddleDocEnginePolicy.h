@@ -34,17 +34,6 @@ inline bool PaddleDocShouldSkipVlmForRegion(
     return false;
 }
 
-inline bool PaddleDocLayoutCacheNeedsReload(
-    bool engineAvailable,
-    const std::wstring& cachedPath,
-    const std::wstring& cachedFamilySetting,
-    const std::wstring& requestedPath,
-    const std::wstring& requestedFamilySetting)
-{
-    return !engineAvailable || cachedPath != requestedPath ||
-        cachedFamilySetting != requestedFamilySetting;
-}
-
 inline bool PaddleDocRecognitionPageSucceeded(size_t failedGroups) {
     return failedGroups == 0;
 }

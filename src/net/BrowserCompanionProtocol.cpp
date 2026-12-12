@@ -727,6 +727,7 @@ std::string BuildReadSelection(const ReadSelectionRequest &request) {
     for (const auto &v : request.viewports) {
         json["viewports"].push_back({v.left, v.top, v.right, v.bottom});
     }
+    if (request.includeSelectionKey) json["includeSelectionKey"] = true;
     if (request.expected) {
         json["expected"] = {
             {"tabId", request.expected->tabId},
@@ -799,8 +800,8 @@ std::expected<SelectionResultPayload, std::string> ParseSelectionResult(std::str
     payload.status = status;
 
     if (status == SelectionWireStatus::Success) {
-        // Success branch requires exactly 13 closed keys
-        if (json.size() != 13) return std::unexpected("unexpected_field");
+        const bool hasKey = json.contains("selectionKey");
+        if (json.size() != (hasKey ? 14 : 13)) return std::unexpected("unexpected_field");
         const auto tabId = idField("tabId");
         const auto topDocId = stringField("topDocumentId", 128);
         const auto frameId = idField("frameId");
@@ -810,6 +811,15 @@ std::expected<SelectionResultPayload, std::string> ParseSelectionResult(std::str
         }
         payload.document = ExpectedDocumentTarget{*tabId, *topDocId, *frameId, *docId};
 
+        if (hasKey) {
+            const auto key = stringField("selectionKey", 128);
+            if (!key || key->front() == ':' || key->back() == ':' || key->contains("::") ||
+                key->find_first_not_of("0123456789:") != std::string::npos)
+                return std::unexpected("invalid_selection_key");
+            const auto separators = std::count(key->begin(), key->end(), ':');
+            if (separators != 2 && separators != 4) return std::unexpected("invalid_selection_key");
+            payload.document->selectionKey = *key;
+        }
         if (!json.contains("text") || !json["text"].is_string()) {
             return std::unexpected("missing_text");
         }

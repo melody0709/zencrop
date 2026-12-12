@@ -204,30 +204,26 @@ void SelectionTranslationController::StartAcquiredSelection(
     const TranslationSettings latestSettings = LoadTranslationSettings();
     const POINT cursor = result.cursor;
     const ClipboardDisposition disposition = result.clipboardDisposition;
+    translation::TranslationLaunchContext context;
+    context.mode = translation::TranslationSourceMode::SelectedText;
+    context.anchorRect = result.anchorRect;
+    if (lastCapturedGeneration_ == result.generation) {
+        context.replacementTopLevel = lastCapturedTopLevel_;
+        context.replacementFocus = lastCapturedFocus_;
+        context.replacementProcessId = lastCapturedProcessId_;
+        context.replacementDocument = result.browserDocument;
+        context.replacementNativeRange = result.nativeRange;
+    }
     if (latestSettings.minimalOverlayMode && !result.content.plainText.empty() &&
         result.content.plainText.size() <= 12000) {
         const RECT anchor = result.anchorRect;
-        const HWND repTop = (lastCapturedGeneration_ == result.generation) ? lastCapturedTopLevel_ : nullptr;
-        const HWND repFocus = (lastCapturedGeneration_ == result.generation) ? lastCapturedFocus_ : nullptr;
-        const DWORD repPid = (lastCapturedGeneration_ == result.generation) ? lastCapturedProcessId_ : 0;
         const HWND overlayHwnd = minimalOverlays_.ShowTranslation(
             result.content.plainText,
             anchor,
             latestSettings,
-            [this, repTop, repFocus, repPid](const translation::MinimalOverlayHandover& handover) {
+            [this, context](const translation::MinimalOverlayHandover& handover) {
                 if (shuttingDown_) return;
-                translation::TranslationLaunchContext ctx;
-                ctx.mode = translation::TranslationSourceMode::SelectedText;
-                ctx.anchorRect = handover.anchorRect;
-                ctx.replacementTopLevel = repTop;
-                ctx.replacementFocus = repFocus;
-                ctx.replacementProcessId = repPid;
-                const auto start = (handover.hasCompletedTranslation && !handover.translatedText.empty())
-                    ? translation_.OpenCompletedText(
-                        deliveryWindow_, ctx,
-                        handover.sourceText, handover.translatedText,
-                        handover.detectedSourceLanguage, handover.resolvedTargetLanguage)
-                    : translation_.StartText(deliveryWindow_, ctx, handover.sourceText);
+                const auto start = translation_.OpenOverlayResult(deliveryWindow_, context, handover);
                 if (!start.started) {
                     ShowPreflightError(start.error, CurrentCursor());
                 }
@@ -239,14 +235,6 @@ void SelectionTranslationController::StartAcquiredSelection(
         return;
     }
 
-    translation::TranslationLaunchContext context;
-    context.mode = translation::TranslationSourceMode::SelectedText;
-    context.anchorRect = result.anchorRect;
-    if (lastCapturedGeneration_ == result.generation) {
-        context.replacementTopLevel = lastCapturedTopLevel_;
-        context.replacementFocus = lastCapturedFocus_;
-        context.replacementProcessId = lastCapturedProcessId_;
-    }
     result.content.requestGeneration = result.generation;
     const auto start = translation_.StartSelection(
         deliveryWindow_, context, std::move(result.content));

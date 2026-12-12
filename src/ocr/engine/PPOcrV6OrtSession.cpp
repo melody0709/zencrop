@@ -99,13 +99,12 @@ bool PPOcrV6OrtSession::Initialize(
     }
 
     OrtSessionOptions* opts = nullptr;
-    g_ort->CreateSessionOptions(&opts);
-    g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
-    g_ort->SetInterOpNumThreads(opts, 1);
-    g_ort->SetIntraOpNumThreads(opts, cpuThreads);
-
-    status = g_ort->CreateSession(m_state->env, modelPath.c_str(), opts, &m_state->session);
-    g_ort->ReleaseSessionOptions(opts);
+    status = g_ort->CreateSessionOptions(&opts);
+    if (!status) status = g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
+    if (!status) status = g_ort->SetInterOpNumThreads(opts, 1);
+    if (!status) status = g_ort->SetIntraOpNumThreads(opts, cpuThreads);
+    if (!status) status = g_ort->CreateSession(m_state->env, modelPath.c_str(), opts, &m_state->session);
+    if (opts) g_ort->ReleaseSessionOptions(opts);
     if (status) {
         const char* msg = g_ort->GetErrorMessage(status);
         error = L"Failed to load ONNX model: " + Utf8ToWide(msg ? msg : "");

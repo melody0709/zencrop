@@ -42,9 +42,7 @@ public:
     // Rebuild the 15x9 zoomed pixel grid when dirty.
     void UpdatePreview(const DWORD* pixels, int width, int height, RECT screenRect);
 
-    // Convenience: update both center sample and 15x9 preview grid.
-    void OnMouseMove(POINT screenPt, const DWORD* pixels, int width, int height,
-                     RECT screenRect, RECT cropRect);
+    POINT SamplePoint() const noexcept { return m_currentPoint; }
 
     // ---- Rendering ----
     // Draws the panel into an owned layered tool window, positioned within

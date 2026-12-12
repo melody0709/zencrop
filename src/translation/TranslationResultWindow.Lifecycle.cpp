@@ -32,10 +32,8 @@ void TranslationResultWindow::ResumeRetainedWindow() {
     sourceDisplayMode_ = SourceDisplayMode::Preview;
     detectedSourceLanguage_.clear();
     resolvedTargetLanguage_.clear();
-    replacementTopLevel_ = nullptr;
-    replacementFocus_ = nullptr;
-    replacementProcessId_ = 0;
-    replacementOriginalSource_.clear();
+    replacementTarget_.Clear();
+    translationCompleted_ = false;
     namingChipsAvailable_ = false;
     namingChipValues_.fill({});
     namingChipToolTips_.fill({});
@@ -107,10 +105,8 @@ void TranslationResultWindow::CloseFromUser() {
     translationPreviewStreamSeeded_ = false;
     detectedSourceLanguage_.clear();
     resolvedTargetLanguage_.clear();
-    replacementTopLevel_ = nullptr;
-    replacementFocus_ = nullptr;
-    replacementProcessId_ = 0;
-    replacementOriginalSource_.clear();
+    replacementTarget_.Clear();
+    translationCompleted_ = false;
     namingChipsAvailable_ = false;
     namingChipValues_.fill({});
     namingChipToolTips_.fill({});

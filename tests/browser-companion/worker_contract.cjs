@@ -907,6 +907,21 @@ async function checkSelectionTextContracts() {
     assert.deepEqual(reply.geometry.rectangles, [[50, 50, 200, 70]], "geometry rectangles match CSS");
   }
 
+  {
+    const harness = await create({selectionReplies: {
+      readSelection: () => ({status: "success", text: "Hello", selectionKey: "1:0:5"})
+    }});
+    for (const includeSelectionKey of [false, true]) {
+      const requestId = "identity-" + includeSelectionKey;
+      harness.deliver({version: 1, type: "read_selection", connectionId: harness.contextId(),
+        sessionId: "identity", requestId, windowId: 1, budgetMs: 150, includeSelectionKey});
+      assert(await harness.waitFor(() => harness.lastPost("selection_result")?.requestId === requestId));
+      const reply = harness.lastPost("selection_result");
+      assert.equal(reply.selectionKey, includeSelectionKey ? "1:0:5" : undefined);
+      assert.equal("selectionKey" in reply, includeSelectionKey, "Legacy response schema is unchanged");
+    }
+  }
+
   // 3. Restricted page URL
   {
     const harness = await create();
@@ -1080,6 +1095,21 @@ async function checkSelectionTextContracts() {
     assert.equal(replies.length, 0, "Cancelled request must never deliver selection_result");
   }
 
+  {
+    let finishRead;
+    const harness = await create({selectionReplies: {
+      readSelection: () => new Promise(resolve => { finishRead = resolve; })
+    }});
+    harness.deliver({version: 1, type: "read_selection", connectionId: harness.contextId(),
+      sessionId: "replace_1", requestId: "verify_1", windowId: 1, budgetMs: 200});
+    assert(await harness.waitFor(() => finishRead));
+    harness.deliver({version: 1, type: "cancel_selection", connectionId: harness.contextId(),
+      sessionId: "sel_1", requestId: "req_1"});
+    finishRead({status: "success", text: "Hello", rectangles: null});
+    assert(await harness.waitFor(() => harness.lastPost("selection_result")?.requestId === "verify_1"),
+      "Cancelling acquisition cannot cancel a replacement verification");
+  }
+
   // 8b. Inflight cancellation during getFocusedFrame halts before read_selection
   {
     let finishGetFocused;
@@ -1210,6 +1240,20 @@ async function checkSelectionTextContracts() {
     assert.equal(textRes.text, "ZenCrop", "Selected text sliced correctly");
     assert.equal(textRes.rectangles, null, "Input geometry is null");
 
+    assert(textRes.selectionKey);
+    const key = async () => (await callContent({type: "read_selection"})).selectionKey;
+    assert.equal(await key(), textRes.selectionKey, "Same range is stable");
+    textInput.value = "Hello ZenCrop ZenCrop";
+    textInput.selectionStart = 14;
+    textInput.selectionEnd = 21;
+    assert.notEqual(await key(), textRes.selectionKey, "Duplicate word at a different offset");
+    const secondInput = vm.runInContext("new HTMLInputElement()", contentContext);
+    Object.assign(secondInput, textInput, {selectionStart: 6, selectionEnd: 13});
+    document.activeElement = secondInput;
+    assert.notEqual(await key(), textRes.selectionKey, "Same word and offsets in another input");
+    secondInput.readOnly = true;
+    assert.equal(await key(), undefined, "Read-only controls cannot be replaced");
+
     // Email input with selection
     const emailInput = vm.runInContext("new HTMLInputElement()", contentContext);
     emailInput.type = "email";
@@ -1260,6 +1304,19 @@ async function checkSelectionTextContracts() {
     const buttonRes = await callContent({type: "read_selection"});
     assert.equal(buttonRes.status, "success", "Button focus falls through to window.getSelection");
     assert.equal(buttonRes.text, "Hello from document selection", "Text from window.getSelection retained");
+
+    assert.equal(buttonRes.selectionKey, undefined, "Plain page text has no replacement key");
+    document.activeElement = {isContentEditable: true, contains: () => true};
+    const editableKey = await key();
+    assert(editableKey);
+    assert.equal(await key(), editableKey);
+    const otherText = {...documentText};
+    setRangeSelection({collapsed: false, commonAncestorContainer: otherText,
+      startContainer: otherText, startOffset: 0, endContainer: otherText,
+      endOffset: otherText.nodeValue.length}, otherText.nodeValue);
+    assert.notEqual(await key(), editableKey, "Editable ranges include boundary node identity");
+    document.activeElement.contains = () => false;
+    assert.equal(await key(), undefined, "An editor cannot claim a range outside its subtree");
 
     // Selection slice inside a large text node (> 100000 chars)
     const largeTextNode = {
@@ -1381,6 +1438,13 @@ async function main() {
     "Selection UIA never queries a global focus or screen point that can switch to a browser mid-call");
   assert(/trustedTargetRoot->FindFirst\(TreeScope_Subtree/.test(acquirer) &&
     acquirer.includes("UIA_HasKeyboardFocusPropertyId"), "Native virtual focus is found inside the captured target subtree");
+  const bridge = fs.readFileSync(path.join(__dirname, "../../src/net/BrowserCompanionBridge.cpp"), "utf8");
+  const query = bridge.slice(bridge.indexOf("Bridge::QuerySelection("), bridge.indexOf("void Bridge::CancelSelection("));
+  assert(query.includes("target->textQueryMutex") &&
+    query.indexOf("queryLock.try_lock_for") >= 0 &&
+    query.indexOf("queryLock.try_lock_for") < query.indexOf("target->textSlot.active = true") &&
+    !acquirer.includes(".CancelSelection()") && query.includes("CancelSelection(connection, session, request)"),
+    "Acquisition and replacement serialize per peer and cancel only their own request");
   // The desktop-side browser guard must still short-circuit before accessibility.
   const detector = fs.readFileSync(DETECTOR, "utf8");
   assert(!/WarmBrowserMsaa|TouchUiaPointThroughOverlay|WM_GETOBJECT|uiautomation\.h/.test(detector),

@@ -349,6 +349,9 @@ struct Bridge::State {
             bool active = false;
             std::optional<SelectionResultPayload> reply;
         };
+        // The extension also has one text request per peer. Keep the slot until
+        // the owner has consumed its reply or sent its directed cancellation.
+        std::timed_mutex textQueryMutex;
         TextSelectionSlot textSlot;
         std::condition_variable_any textCv;
         bool supportsSelectionText = false;
@@ -1104,6 +1107,12 @@ std::expected<SelectionQueryResult, std::string> Bridge::QuerySelection(
             return std::unexpected("unsupported_capability");
     }
 
+    std::unique_lock queryLock(target->textQueryMutex, std::defer_lock);
+    while (!queryLock.try_lock_for(std::chrono::milliseconds(10))) {
+        if (stop.stop_requested()) return std::unexpected("cancelled");
+        if (GetTickCount64() >= deadlineTick) return std::unexpected("timeout");
+    }
+    if (stop.stop_requested()) return std::unexpected("cancelled");
     const auto now = GetTickCount64();
     if (now >= deadlineTick)
         return std::unexpected("timeout");
@@ -1119,11 +1128,13 @@ std::expected<SelectionQueryResult, std::string> Bridge::QuerySelection(
     for (const auto &rect : viewports)
         req.viewports.push_back(rect);
     req.expected = expected;
+    req.includeSelectionKey = true;
 
     const std::string serialized = BuildReadSelection(req);
 
     {
         std::lock_guard lock(target->mutex);
+        if (!target->alive) return std::unexpected("disconnected");
         target->textSlot.active = true;
         target->textSlot.sessionId = session;
         target->textSlot.requestId = request;
@@ -1182,6 +1193,11 @@ std::expected<SelectionQueryResult, std::string> Bridge::QuerySelection(
         return std::unexpected("disconnected");
 
     SelectionQueryResult result;
+    if (expected && replyPayload.status == SelectionWireStatus::Success &&
+        replyPayload.document != expected) {
+        result.status = SelectionWireStatus::TargetChanged;
+        return result;
+    }
     result.status = replyPayload.status;
     result.text = std::move(replyPayload.text);
     result.document = std::move(replyPayload.document);
@@ -1192,34 +1208,6 @@ std::expected<SelectionQueryResult, std::string> Bridge::QuerySelection(
             replyPayload.geometry->scale);
     }
     return result;
-}
-
-void Bridge::CancelSelection() {
-    std::vector<std::tuple<std::shared_ptr<State::Peer>, std::string, std::string, std::string>> toCancel;
-    {
-        std::lock_guard lock(m_state->mutex);
-        for (auto &peer : m_state->peers) {
-            std::lock_guard peerLock(peer->mutex);
-            if (peer->textSlot.active) {
-                const std::string conn = peer->hello.value("connectionId", "");
-                const std::string sess = peer->textSlot.sessionId;
-                const std::string req = peer->textSlot.requestId;
-                peer->textSlot.active = false;
-                peer->textSlot.reply.reset();
-                peer->textCv.notify_all();
-                toCancel.emplace_back(peer, conn, sess, req);
-            }
-        }
-    }
-    for (const auto &[peer, conn, sess, req] : toCancel) {
-        const std::string frame = BuildCancelSelection(conn, sess, req);
-        std::lock_guard writeLock(peer->writeMutex);
-        if (peer->channel) {
-            peer->channel->Send(frame);
-        } else if (peer->pipe != INVALID_HANDLE_VALUE) {
-            WriteFrameBytes(peer->pipe, frame, kPeerWriteMs, {}, PipeIo::Overlapped);
-        }
-    }
 }
 
 void Bridge::CancelSelection(std::string_view connectionId, std::string_view sessionId, std::string_view requestId) {

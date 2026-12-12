@@ -1,5 +1,6 @@
 #include "TranslationUntranslatable.h"
 
+#include <windows.h>
 #include <algorithm>
 #include <cwctype>
 
@@ -288,6 +289,17 @@ bool IsBlankSegment(const std::wstring& text) {
     return !HasNonWhitespace(text);
 }
 
+bool IsStandaloneTranslationAddress(std::wstring_view line) {
+    if (line.find_first_of(L"./\\@") == std::wstring_view::npos) return false;
+    while (!line.empty() && IsWhitespace(line.front())) line.remove_prefix(1);
+    while (!line.empty() && IsWhitespace(line.back())) line.remove_suffix(1);
+    std::wstring core(line);
+    if (core.size() <= kMaxUntranslatableChars) StripWrappersAndTrailingPunctuation(core);
+    if (core.empty() || HasWhitespace(core)) return false;
+    return IsUrlLike(core) || IsWindowsDrivePath(core) || IsUncPath(core) ||
+        IsPosixPath(core) || IsRelativePath(core) || IsBareHostOrEmail(core);
+}
+
 bool IsUntranslatableSegment(const std::wstring& text) {
     // Checked before the size gate: a long whitespace-only line is still blank,
     // and "long text is almost always prose" says nothing about it. Measured
@@ -295,10 +307,16 @@ bool IsUntranslatableSegment(const std::wstring& text) {
     // both the DeepSeek and the Google path failed on exactly the blank
     // segments, each answering with an empty string, while every text segment
     // of the same batch was fine.
-    if (IsBlankSegment(text)) return true;
+    if (IsBlankSegment(text) || IsStandaloneTranslationAddress(text)) return true;
     if (text.size() > kMaxUntranslatableChars) return false;
     for (const wchar_t value : text) {
         if (value == L'\r' || value == L'\n' || IsCjkText(value)) return false;
+        // The decorative rule counts ASCII letters. Do not treat other scripts as symbols.
+        if (value > 127) {
+            WORD type = 0;
+            if ((value >= 0xd800 && value <= 0xdfff) ||
+                !GetStringTypeW(CT_CTYPE1, &value, 1, &type) || (type & C1_ALPHA)) return false;
+        }
     }
     std::wstring core = text;
     StripWrappersAndTrailingPunctuation(core);
@@ -314,10 +332,7 @@ bool IsUntranslatableSegment(const std::wstring& text) {
     // phrase or a sentence, so a path that contains spaces deliberately stays
     // translatable.
     if (HasWhitespace(core)) return false;
-    return IsUrlLike(core) || IsWindowsDrivePath(core) || IsUncPath(core) ||
-        IsPosixPath(core) || IsRelativePath(core) || IsBareHostOrEmail(core) ||
-        IsHashOrUuid(core) || IsVersionLiteral(core) ||
-        IsCodeIdentifierToken(core);
+    return IsHashOrUuid(core) || IsVersionLiteral(core) || IsCodeIdentifierToken(core);
 }
 
 } // namespace translation

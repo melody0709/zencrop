@@ -47,6 +47,8 @@ struct ExpectedDocumentTarget {
     std::string topDocumentId;
     int frameId = -1;
     std::string documentId;
+    std::string selectionKey;
+    bool operator==(const ExpectedDocumentTarget&) const = default;
 };
 
 struct ReadSelectionRequest {
@@ -57,6 +59,7 @@ struct ReadSelectionRequest {
     std::vector<RECT> viewports;
     int budgetMs = 200;
     std::optional<ExpectedDocumentTarget> expected;
+    bool includeSelectionKey = false;
 };
 
 struct SelectionGeometryRect {

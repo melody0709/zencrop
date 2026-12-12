@@ -1,6 +1,7 @@
 #include "SelectionReplacementController.h"
 
 #include "ClipboardDataSnapshot.h"
+#include "SelectionTextAcquirer.h"
 #include "translation/TranslationTextUtils.h"
 
 #include <objbase.h>
@@ -75,18 +76,13 @@ void SleepWithStaPump(DWORD totalMs, const std::atomic<bool>& stopFlag) noexcept
     PumpStaMessages();
 }
 
-HWND RootTopLevelWindow(HWND hwnd) noexcept {
-    if (!hwnd) return nullptr;
-    HWND root = GetAncestor(hwnd, GA_ROOT);
-    return root ? root : hwnd;
-}
-
-bool IsTargetForeground(HWND targetTopLevel, DWORD expectedPid) noexcept {
-    const HWND fg = GetForegroundWindow();
-    if (!fg || RootTopLevelWindow(fg) != targetTopLevel) return false;
+bool IsTargetFocused(const SelectionReplacementTarget& target) noexcept {
+    if (TopLevelWindow(GetForegroundWindow()) != target.topLevelWindow) return false;
     DWORD pid = 0;
-    GetWindowThreadProcessId(fg, &pid);
-    return pid == expectedPid;
+    const DWORD threadId = GetWindowThreadProcessId(target.topLevelWindow, &pid);
+    GUITHREADINFO info{sizeof(info)};
+    return threadId && pid == target.processId && GetGUIThreadInfo(threadId, &info) &&
+        info.hwndFocus == target.focusWindow && TopLevelWindow(info.hwndFocus) == target.topLevelWindow;
 }
 
 bool OpenClipboardWithRetry(HWND owner) noexcept {
@@ -98,27 +94,35 @@ bool OpenClipboardWithRetry(HWND owner) noexcept {
     return false;
 }
 
-bool WriteClipboardUnicodeText(HWND owner, const std::wstring& text) {
-    if (!OpenClipboardWithRetry(owner)) return false;
-    bool ok = false;
-    if (EmptyClipboard()) {
-        const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
-        HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
-        if (mem) {
-            void* dst = GlobalLock(mem);
-            if (dst) {
-                std::memcpy(dst, text.c_str(), bytes);
-                GlobalUnlock(mem);
-                if (SetClipboardData(CF_UNICODETEXT, mem) != nullptr) {
-                    ok = true;
-                    mem = nullptr; // Ownership transferred to OS.
-                }
-            }
-            if (mem) GlobalFree(mem);
-        }
+bool WriteClipboardUnicodeText(HWND owner, const std::wstring& text, DWORD originalSeq,
+                               bool wasEmpty, const SelectionReplacementTarget& target,
+                               DWORD& writtenSeq) {
+    const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = GlobalAlloc(GMEM_MOVEABLE, bytes);
+    if (!mem) return false;
+    void* dst = GlobalLock(mem);
+    if (!dst) {
+        GlobalFree(mem);
+        return false;
     }
-    CloseClipboard();
-    return ok;
+    std::memcpy(dst, text.c_str(), bytes);
+    GlobalUnlock(mem);
+    bool changed = false;
+    if (OpenClipboardWithRetry(owner)) {
+        if (GetClipboardSequenceNumber() == originalSeq &&
+            (CountClipboardFormats() == 0) == wasEmpty &&
+            !RunnerState().shuttingDown.load() && IsTargetFocused(target) && EmptyClipboard()) {
+            changed = true;
+            if (SetClipboardData(CF_UNICODETEXT, mem)) mem = nullptr;
+        }
+        CloseClipboard();
+    }
+    if (mem) GlobalFree(mem);
+    if (changed) {
+        const DWORD seq = GetClipboardSequenceNumber();
+        if (GetClipboardOwner() == owner) writtenSeq = seq;
+    }
+    return !mem && writtenSeq != 0;
 }
 
 void RestoreClipboardBestEffort(
@@ -145,7 +149,7 @@ void RestoreClipboardBestEffort(
             }
             // Flush did not complete before OleUninitialize(); detach delayed
             // rendering ownership cleanly so teardown does not dangle.
-            OleSetClipboard(nullptr);
+            if (OleIsCurrentClipboard(dataObject) == S_OK) OleSetClipboard(nullptr);
             PumpStaMessages();
             return;
         }
@@ -193,16 +197,17 @@ bool SendCtrlVInput() {
 }
 
 bool WaitForTargetForeground(
-    HWND targetTopLevel, DWORD expectedPid, DWORD timeoutMs, const std::atomic<bool>& stopFlag) {
+    const SelectionReplacementTarget& target, DWORD timeoutMs, const std::atomic<bool>& stopFlag) {
+    const HWND targetTopLevel = target.topLevelWindow;
     if (!IsWindow(targetTopLevel) || IsIconic(targetTopLevel)) return false;
     const ULONGLONG deadline = GetTickCount64() + timeoutMs;
     SetForegroundWindow(targetTopLevel);
     while (GetTickCount64() <= deadline && !stopFlag.load(std::memory_order_acquire)) {
-        if (IsTargetForeground(targetTopLevel, expectedPid)) return true;
+        if (IsTargetFocused(target)) return true;
         PumpStaMessages();
         Sleep(15);
     }
-    return IsTargetForeground(targetTopLevel, expectedPid);
+    return IsTargetFocused(target);
 }
 
 } // namespace
@@ -212,7 +217,10 @@ bool CanApplySelectionReplacement(
     const std::wstring& currentSourceText,
     bool pinned) noexcept {
     if (pinned || !target.IsPopulated()) return false;
-    if (!IsWindow(target.topLevelWindow) || IsIconic(target.topLevelWindow)) return false;
+    if (!IsWindow(target.topLevelWindow) || IsIconic(target.topLevelWindow) ||
+        !IsWindow(target.focusWindow) || TopLevelWindow(target.focusWindow) != target.topLevelWindow) {
+        return false;
+    }
     DWORD pid = 0;
     GetWindowThreadProcessId(target.topLevelWindow, &pid);
     if (pid != target.processId) return false;
@@ -223,8 +231,7 @@ void ApplySelectionReplacementAsync(
     SelectionReplacementTarget target,
     std::wstring replacementText,
     std::function<void(ReplacementOutcome)> onComplete) {
-    if (!target.IsPopulated() || !IsWindow(target.topLevelWindow) ||
-        IsIconic(target.topLevelWindow)) {
+    if (replacementText.empty() || !CanApplySelectionReplacement(target, target.originalSourceText, false)) {
         if (onComplete) onComplete(ReplacementOutcome::InvalidTarget);
         return;
     }
@@ -249,7 +256,7 @@ void ApplySelectionReplacementAsync(
         prevWorker = std::move(runner.worker);
         runner.worker = std::jthread([target = std::move(target),
                                       replacementText = std::move(replacementText),
-                                      onComplete = std::move(onComplete)](std::stop_token) mutable {
+                                      onComplete = std::move(onComplete)](std::stop_token stop) mutable {
             struct InFlightGuard {
                 std::atomic<bool>& flag;
                 ~InFlightGuard() noexcept { flag.store(false, std::memory_order_release); }
@@ -262,10 +269,12 @@ void ApplySelectionReplacementAsync(
                 // COM DataObject releases strictly before OleUninitialize().
                 OleInitGuard oleGuard;
                 MessageOwnerGuard ownerGuard;
-                if (!WaitForTargetForeground(
-                        target.topLevelWindow, target.processId, kFocusWaitMs, shuttingDown)) {
+                if (FAILED(oleGuard.hr) || !ownerGuard.hwnd) {
+                    outcome = ReplacementOutcome::ClipboardBusy;
+                } else if (!WaitForTargetForeground(target, kFocusWaitMs, shuttingDown)) {
                     outcome = ReplacementOutcome::FocusRestoreFailed;
                 } else {
+                    const DWORD originalSeq = GetClipboardSequenceNumber();
                     const bool wasEmpty = (CountClipboardFormats() == 0);
                     ClipboardDataSnapshot snapshot;
                     bool hasBackup = false;
@@ -290,30 +299,35 @@ void ApplySelectionReplacementAsync(
                         }
                     }
 
-                    if (!wasEmpty && !hasBackup && CountClipboardFormats() > 0) {
-                        // Never overwrite the user's clipboard if backup could not be captured.
+                    if (originalSeq == 0 || GetClipboardSequenceNumber() != originalSeq ||
+                        (!wasEmpty && (!hasBackup || snapshot.Gap() == ClipboardSnapshotGap::ContentDropped))) {
                         outcome = ReplacementOutcome::ClipboardBusy;
-                    } else if (!IsTargetForeground(target.topLevelWindow, target.processId)) {
+                    } else if (stop.stop_requested() || !IsTargetFocused(target)) {
                         outcome = ReplacementOutcome::FocusRestoreFailed;
-                    } else if (!WriteClipboardUnicodeText(ownerGuard.hwnd, replacementText)) {
-                        outcome = ReplacementOutcome::ClipboardBusy;
+                    } else if (!VerifyReplacementSelection(target, stop)) {
+                        outcome = ReplacementOutcome::SourceModified;
                     } else {
-                        const DWORD seqAfterWrite = GetClipboardSequenceNumber();
-                        // Re-verify foreground immediately before injecting Ctrl+V to close
-                        // the focus TOCTOU window across clipboard backup & write.
-                        if (!IsTargetForeground(target.topLevelWindow, target.processId)) {
-                            RestoreClipboardBestEffort(
-                                ownerGuard.hwnd, wasEmpty, hasBackup, snapshot.DataObject(), seqAfterWrite);
+                        DWORD seqAfterWrite = 0;
+                        if (!WriteClipboardUnicodeText(ownerGuard.hwnd, replacementText, originalSeq,
+                                                       wasEmpty, target, seqAfterWrite)) {
+                            outcome = ReplacementOutcome::ClipboardBusy;
+                        } else if (!VerifyReplacementSelection(target, stop)) {
+                            // Opening the clipboard may have retried, and EmptyClipboard
+                            // synchronously notifies the old owner. Either can move the selection.
+                            outcome = ReplacementOutcome::SourceModified;
+                        } else if (stop.stop_requested() || !IsTargetFocused(target)) {
                             outcome = ReplacementOutcome::FocusRestoreFailed;
+                        } else if (GetClipboardSequenceNumber() != seqAfterWrite) {
+                            outcome = ReplacementOutcome::ClipboardBusy;
                         } else if (!SendCtrlVInput()) {
-                            RestoreClipboardBestEffort(
-                                ownerGuard.hwnd, wasEmpty, hasBackup, snapshot.DataObject(), seqAfterWrite);
                             outcome = ReplacementOutcome::PasteFailed;
                         } else {
                             SleepWithStaPump(kPasteSettleMs, shuttingDown);
+                        }
+                        // EmptyClipboard may have succeeded even when SetClipboardData failed.
+                        if (seqAfterWrite != 0) {
                             RestoreClipboardBestEffort(
                                 ownerGuard.hwnd, wasEmpty, hasBackup, snapshot.DataObject(), seqAfterWrite);
-                            outcome = ReplacementOutcome::Succeeded;
                         }
                     }
                 }
@@ -332,7 +346,10 @@ void ShutdownSelectionReplacement() {
         std::lock_guard<std::mutex> lock(runner.mutex);
         toJoin = std::move(runner.worker);
     }
-    if (toJoin.joinable()) toJoin.join();
+    if (toJoin.joinable()) {
+        toJoin.request_stop();
+        toJoin.join();
+    }
 }
 
 std::wstring ReplacementOutcomeMessage(ReplacementOutcome outcome) {
@@ -341,7 +358,7 @@ std::wstring ReplacementOutcomeMessage(ReplacementOutcome outcome) {
     case ReplacementOutcome::Succeeded:
         return zh ? L"已替换为译文。" : L"Replaced selected text with translation.";
     case ReplacementOutcome::SourceModified:
-        return zh ? L"原文已修改，无法直接替换原选区。" : L"Source was edited; original selection can no longer be replaced.";
+        return zh ? L"原选区已改变或无法核实，已取消替换。" : L"The original selection changed or could not be verified. Replacement cancelled.";
     case ReplacementOutcome::FocusRestoreFailed:
         return zh ? L"未能切回原应用窗口，已取消替换。" : L"Could not return focus to the original application.";
     case ReplacementOutcome::ClipboardBusy:

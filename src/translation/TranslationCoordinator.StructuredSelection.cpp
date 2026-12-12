@@ -350,7 +350,7 @@ void TranslationCoordinator::FinalizeStructuredTranslation(bool degraded) {
             ? StageText(L"部分内容保留原文（格式已保护）",
                         L"Some text was kept in the source language; formatting is intact")
             : StageText(L"就绪", L"Ready"));
-        resultWindow_->SetTranslationText(translatedBuffer_);
+        resultWindow_->SetTranslationText(translatedBuffer_, /*completed=*/!degraded);
     }
     RecordTranslationDiagnostic(degraded ? L"degraded" : L"ready", false,
         ErrorCode::None, {}, lastIssuedBatch_.request.requestId);

@@ -1,5 +1,6 @@
 #include "screenshot/overlay/OverlayWindowScreenshot.ArrowGeometry.h"
 #include "screenshot/ScreenshotAnnotationLegacy.h"
+#include "screenshot/HoverMagnifierWidget.h"
 #include <windows.h>
 #include <cstdio>
 #include <vector>
@@ -124,7 +125,25 @@ TEST(test_magnifier_draw_samples_source_rect_pixels) {
     ReleaseDC(nullptr, screenDc);
 }
 
+TEST(test_color_sample_moves_before_next_preview) {
+    HoverMagnifierWidget picker;
+    const DWORD pixels[] = {0xFF102030u, 0xFF405060u};
+    const RECT screen{-2, 0, 0, 1};
+    picker.UpdateColorSample({-2, 0}, pixels, 2, 1, screen, screen);
+    picker.UpdatePreview(pixels, 2, 1, screen);
+    const auto first = picker.CurrentColorText();
+    picker.UpdateColorSample({-1, 0}, pixels, 2, 1, screen, screen);
+    ASSERT_EQ_INT(-1, picker.SamplePoint().x);
+    ASSERT_EQ_INT(RGB(0x40, 0x50, 0x60), picker.CurrentColor());
+    ASSERT_TRUE(picker.CurrentColorText() != first);
+    picker.UpdateColorSample({-2, 0}, pixels, 2, 1, screen, screen);
+    ASSERT_TRUE(picker.CurrentColorText() == first);
+    picker.ClearSample();
+    ASSERT_TRUE(picker.CurrentColorText().empty());
+}
+
 int main() {
+    test_color_sample_moves_before_next_preview();
     test_magnifier_connector_link_type_visibility();
     test_magnifier_connector_hidden_when_source_inside_result();
     test_magnifier_connector_hidden_for_shape_overlap();

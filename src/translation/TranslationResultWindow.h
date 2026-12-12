@@ -2,6 +2,7 @@
 
 #include "TranslationLaunchContext.h"
 #include "TranslationTypes.h"
+#include "selection/SelectionReplacementController.h"
 
 #include <windows.h>
 #include "core/GdiHandles.h"
@@ -78,13 +79,13 @@ public:
     void SetStage(const std::wstring& stage);
     void SetOcrEngineRoute(const std::wstring& route);
     void SetSourceText(const std::wstring& text);
-    void SetTranslationText(const std::wstring& text);
+    void SetTranslationText(const std::wstring& text, bool completed = false);
     void FinalizeStreamingPreview();
     void SetDetectedSourceLanguage(const std::wstring& sourceLanguage);
     void SetResolvedTargetLanguage(const std::wstring& targetLanguage);
     void SetShowNamingChips(bool show);
-    void SetReplacementTarget(HWND topLevel, HWND focus, DWORD processId,
-                              const std::wstring& originalSource);
+    void SetReplacementTarget(const TranslationLaunchContext& context,
+                              const std::wstring& originalSelection);
     void UpdateReplacementOriginalSource(const std::wstring& originalSource);
     void SetTranslationElapsed(DWORD elapsedMs);
     void ClearTranslationElapsed();
@@ -201,10 +202,8 @@ private:
     HWND retranslateButton_ = nullptr;
     HWND cancelButton_ = nullptr;
     HWND replaceOriginalButton_ = nullptr;
-    HWND replacementTopLevel_ = nullptr;
-    HWND replacementFocus_ = nullptr;
-    DWORD replacementProcessId_ = 0;
-    std::wstring replacementOriginalSource_;
+    selection::SelectionReplacementTarget replacementTarget_;
+    bool translationCompleted_ = false;
     std::array<HWND, 5> namingChipButtons_{};
     std::array<std::wstring, 5> namingChipValues_{};
     std::array<std::wstring, 5> namingChipToolTips_{};

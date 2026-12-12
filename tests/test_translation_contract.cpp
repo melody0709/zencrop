@@ -8,6 +8,7 @@
 #include "core/Strings.h"
 #include "translation/TranslationResultWindow.h"
 #include "translation/TranslationCoordinator.h"
+#include "translation/MinimalTranslationOverlayWindow.h"
 #include "translation/AsyncHttpTransport.h"
 #include "translation/TranslationProviderCatalog.h"
 #include "translation/TranslationPromptComposer.h"
@@ -40,6 +41,7 @@
 #include "selection/ClipboardCopyTransaction.h"
 #include "selection/ClipboardStructuredContentReader.h"
 #include "selection/SelectionTextAcquirer.h"
+#include "selection/SelectionReplacementController.h"
 #include "selection/SelectionTypes.h"
 #include <nlohmann/json.hpp>
 
@@ -3281,6 +3283,41 @@ int TestResultWindowLayoutContract() {
     selectedWindow.SetShowWindowBorder(false);
     selectedWindow.SetStage(L"Ready");
     if (!VerifyCompactTitlebarHitTargets(selectedNative, false)) return 576;
+    {
+        HWND origin = CreateWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1,
+                                     nullptr, nullptr, nullptr, nullptr);
+        if (!origin) return 5791;
+        auto context = selectedLaunchContext;
+        context.replacementTopLevel = context.replacementFocus = origin;
+        context.replacementProcessId = GetCurrentProcessId();
+        context.replacementNativeRange = std::make_shared<selection::NativeSelectionRange>(
+            selection::NativeSelectionRange{{1}, 0, 12});
+        selectedWindow.SetAlwaysOnTop(false);
+        selectedWindow.SetReplacementTarget(context, L"first\nsecond");
+        selectedWindow.SetSourceText(L"first\r\nsecond");
+        const HWND replace = GetDlgItem(selectedNative, 3135);
+        selectedWindow.SetBusy(true);
+        selectedWindow.SetTranslationText(L"partial");
+        selectedWindow.SetBusy(false);
+        selectedWindow.FinalizeStreamingPreview();
+        if (!replace || IsWindowVisible(replace)) return 5792;
+        selectedWindow.SetTranslationText(L"preserved partial");
+        if (IsWindowVisible(replace)) return 5793;
+        selectedWindow.SetTranslationText(L"preserved partial", /*completed=*/true);
+        if (!IsWindowVisible(replace)) return 5794;
+        selectedWindow.SetBusy(true);
+        selectedWindow.SetBusy(false);
+        if (IsWindowVisible(replace)) return 5795;
+        selectedWindow.SetSourceText(L"Beta");
+        selectedWindow.SetTranslationText(L"translation of Beta", true);
+        selectedWindow.SetSourceText(L"first\r\nsecond");
+        selectedWindow.SetShowWindowBorder(true);
+        selectedWindow.SetShowWindowBorder(false);
+        if (IsWindowVisible(replace)) return 5796;
+        selectedWindow.SetTranslationText(L"translation of first and second", true);
+        if (!IsWindowVisible(replace)) return 5797;
+        DestroyWindow(origin);
+    }
     HWND selectedTranslationControl = GetDlgItem(selectedNative, 3102);
     if (!selectedTranslationControl || !sendCtrlKey(selectedTranslationControl, L'W')) {
         return 578;
@@ -7620,6 +7657,10 @@ LRESULT CALLBACK SelectionProbeDeliveryProc(
 
 LRESULT CALLBACK SelectionProbeTargetProc(
     HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (message == WM_DESTROYCLIPBOARD && RemovePropW(window, L"MoveProbeSelection")) {
+        SendDlgItemMessageW(window, 1, EM_SETSEL, 6, 11);
+        return 0;
+    }
     if (message == WM_KEYDOWN && wParam == 'C' &&
         (GetKeyState(VK_CONTROL) & 0x8000) != 0) {
         SetTestClipboardTextOnly(window, g_selectionCopyProbeText);
@@ -7807,6 +7848,59 @@ int TestSelectionIntegrationProbe() {
         return 524;
     }
 
+    if (interactiveForeground) {
+        const UINT html = RegisterClipboardFormatW(L"HTML Format");
+        const UINT rtf = RegisterClipboardFormatW(L"Rich Text Format");
+        if (!SetTestClipboardPayload(windows.target, L"before-replace", html, rtf)) return 5241;
+        if (!uiaResult->nativeRange || uiaResult->nativeRange->start != 0) return 5245;
+        selection::SelectionReplacementTarget origin{
+            windows.target, windows.edit, GetCurrentProcessId(), L"**Alpha**", L"Alpha", {}, uiaResult->nativeRange};
+        const auto replace = [&] {
+            auto signal = std::make_shared<std::promise<selection::ReplacementOutcome>>();
+            auto done = signal->get_future();
+            selection::ApplySelectionReplacementAsync(origin, L"Translated",
+                [signal](auto outcome) { signal->set_value(outcome); });
+            const auto deadline = GetTickCount64() + 4000;
+            while (done.wait_for(std::chrono::milliseconds(0)) != std::future_status::ready) {
+                if (GetTickCount64() >= deadline) return selection::ReplacementOutcome::InvalidTarget;
+                PumpMessagesFor(10);
+            }
+            return done.get();
+        };
+        const DWORD seq = GetClipboardSequenceNumber();
+        SendMessageW(windows.edit, EM_SETSEL, 6, 15);
+        if (replace() != selection::ReplacementOutcome::SourceModified ||
+            GetClipboardSequenceNumber() != seq) return 5242;
+        SetWindowTextW(windows.edit, L"Alpha Alpha");
+        SendMessageW(windows.edit, EM_SETSEL, 6, 11);
+        if (replace() != selection::ReplacementOutcome::SourceModified ||
+            GetClipboardSequenceNumber() != seq) return 5246;
+        SendMessageW(windows.edit, EM_SETSEL, 0, 5);
+        if (!SetPropW(windows.target, L"MoveProbeSelection", windows.edit) ||
+            replace() != selection::ReplacementOutcome::SourceModified ||
+            GetPropW(windows.target, L"MoveProbeSelection") ||
+            ControlText(windows.target, 1) != L"Alpha Alpha" ||
+            ReadTestClipboardText(windows.target) != L"before-replace") return 5247;
+        SetWindowTextW(windows.edit, L"Alpha selection\r\nSecond line");
+        SendMessageW(windows.edit, EM_SETSEL, 0, 5);
+        if (replace() != selection::ReplacementOutcome::Succeeded ||
+            ControlText(windows.target, 1) != L"Translated selection\r\nSecond line") return 5243;
+        if (ReadTestClipboardText(windows.target) != L"before-replace" ||
+            !IsClipboardFormatAvailable(html) || !IsClipboardFormatAvailable(rtf)) return 5244;
+        SetWindowTextW(windows.edit, L"Alpha Alpha");
+        SendMessageW(windows.edit, EM_SETSEL, 6, 11);
+        snapshot = SelectionProbeSnapshot(windows.target, windows.edit, 2, false);
+        if (!acquirer.Start(snapshot) || !WaitForSelectionProbeResult(4000)) return 5248;
+        std::unique_ptr<selection::SelectionAcquisitionResult> second(g_selectionProbeResult);
+        g_selectionProbeResult = nullptr;
+        if (!second->nativeRange || second->nativeRange->start != 6 || second->nativeRange->end != 11) return 5249;
+        origin.nativeRange = second->nativeRange;
+        if (replace() != selection::ReplacementOutcome::Succeeded ||
+            ControlText(windows.target, 1) != L"Alpha Translated" ||
+            ReadTestClipboardText(windows.target) != L"before-replace") return 5250;
+        std::cout << "replacement probe: stale, duplicate and mid-write changes rejected, first and second occurrences and clipboard restore passed\n";
+    }
+
     SendMessageW(windows.password, EM_SETSEL, 0, -1);
     const SelectionProbeFocusStatus passwordFocus =
         FocusSelectionProbe(windows.target, windows.password);
@@ -7818,7 +7912,7 @@ int TestSelectionIntegrationProbe() {
         passwordFocus == SelectionProbeFocusStatus::Focused;
     const DWORD passwordClipboardSequence = GetClipboardSequenceNumber();
     snapshot = SelectionProbeSnapshot(
-        windows.target, windows.password, 2, true);
+        windows.target, windows.password, 3, true);
     if (!acquirer.Start(snapshot) || !WaitForSelectionProbeResult(4000)) {
         acquirer.Shutdown();
         return 526;
@@ -7859,7 +7953,7 @@ int TestSelectionIntegrationProbe() {
     g_selectionCopyProbeText = L"copy fallback text";
     selection::ClipboardCopyTransaction transaction;
     snapshot = SelectionProbeSnapshot(
-        windows.target, windows.target, 3, true);
+        windows.target, windows.target, 4, true);
     auto future = std::async(std::launch::async, [&] {
         return transaction.Acquire(snapshot);
     });
@@ -9568,6 +9662,38 @@ int TestUntranslatableSegmentContract() {
             body.find(L"[fake] Goodbye world") == std::wstring::npos) {
             finish();
             return 815;
+        }
+    }
+
+    {
+        translator->ResetRequestHistory();
+        MinimalOverlayHandover failed;
+        failed.sourceText = L"Original";
+        failed.translatedText = L"partial";
+        failed.error = L"Stopped before completion";
+        failed.anchorRect = context.anchorRect;
+        if (!coordinator.OpenOverlayResult(nullptr, context, failed).started ||
+            !translator->RequestHistory().empty() || ControlText(resultWindow(), 3102) != L"partial" ||
+            ControlText(resultWindow(), 3105) != failed.error) {
+            finish();
+            return 818;
+        }
+        auto flattened = settings;
+        flattened.targetLanguage = L"auto";
+        flattened.preprocessFlattenNewlines = true;
+        flattened.preserveParagraphs = false;
+        if (!SaveTranslationSettings(flattened) || !coordinator.StartText(nullptr, context,
+                L"请点击\n链接\n  https://example.org/report?q=private  \n谢谢").started) {
+            finish();
+            return 819;
+        }
+        PumpTranslationMessages(800);
+        const auto history = translator->RequestHistory();
+        if (history.size() != 1 || history[0].size() != 2 || history[0][0].text != L"请点击链接" ||
+            history[0][1].text != L"谢谢" || translator->LastTargetLanguage() != L"en" ||
+            !SaveTranslationSettings(settings)) {
+            finish();
+            return 820;
         }
     }
 

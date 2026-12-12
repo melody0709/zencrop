@@ -45,6 +45,7 @@ static const UINT_PTR RectAnimationTimerId = 0x5A14;
 static const UINT_PTR ScreenshotRefreshTimerId = 0x5A15;
 static const UINT_PTR ScreenshotToolbarTooltipTimerId = 0x5A16;
 static const UINT_PTR ToastHideTimerId = 0x5A17;
+static const UINT_PTR HoverMagnifierTimerId = 0x5A18;
 static const UINT_PTR QrDetectTimerId = 0x5A19;
 static const UINT_PTR AutoMosaicScanTimerId = 0x5A1A;
 static const DWORD RectAnimationFrameMs = 16;
@@ -684,6 +685,8 @@ void OverlayWindow::UpdateHoveredWindow(POINT pt) {
 }
 
 void OverlayWindow::ResetHoverMagnifierRefreshCache() {
+    if (m_magnifierFramePending && m_window) KillTimer(m_window, HoverMagnifierTimerId);
+    m_magnifierFramePending = false;
     // S-B-17: last hover-magnifier cache sole on m_editorState.
     ScreenshotEditorSyncLastHoverMagnifierCache(m_editorState, -1, -1, 0, 0, 0, 0, 0);
 }
@@ -996,26 +999,16 @@ void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRec
         return;
     }
 
+    // Copy must always use the latest pixel, even when the preview frame is throttled.
+    const RECT screen = ScreenshotEditorScreenRect(m_editorState);
+    m_hoverMagnifier.UpdateColorSample(pt, srcPixels, m_bitmapWidth, m_bitmapHeight, screen, activeRect);
     if (!vis.showPanel) {
         ResetHoverMagnifierRefreshCache();
-        if (m_hoverMagnifier.IsVisible()) {
-            m_hoverMagnifier.SetVisible(false);
-        }
-        m_hoverMagnifier.UpdateColorSample(
-            pt, srcPixels, m_bitmapWidth, m_bitmapHeight,
-            ScreenshotEditorScreenRect(m_editorState), activeRect);
+        if (m_hoverMagnifier.IsVisible()) m_hoverMagnifier.SetVisible(false);
         return;
     }
 
-    if (m_state == OverlayState::Adjust &&
-        activeRect.right > activeRect.left && activeRect.bottom > activeRect.top) {
-        SetScreenshotOverlayDpi(GetScreenRectCenterDpiLocal(activeRect));
-    } else {
-        SetScreenshotOverlayDpi(GetScreenPointDpiLocal(pt));
-    }
-    // Always scale the floating magnifier card to the DPI of the monitor under the cursor.
-    m_hoverMagnifier.SetDpi(GetScreenPointDpiLocal(pt));
-
+    const DWORD now = GetTickCount();
     if (!force && m_hoverMagnifier.IsVisible()) {
         // OWN-88: pure last-hover cache is read authority on refresh gate.
         const RECT lastHoverRc = {
@@ -1030,47 +1023,39 @@ void OverlayWindow::UpdateHoverMagnifierForPoint(POINT pt, const RECT& activeRec
             return;
         }
 
-        DWORD now = GetTickCount();
-        if (ScreenshotEditorLastHoverMagnifierUpdateTick(m_editorState) != 0 &&
-            now - ScreenshotEditorLastHoverMagnifierUpdateTick(m_editorState) < HoverMagnifierFrameMs) {
-            return;
+        const DWORD lastFrame = ScreenshotEditorLastHoverMagnifierUpdateTick(m_editorState);
+        const DWORD elapsed = now - lastFrame;
+        if (lastFrame && elapsed < HoverMagnifierFrameMs) {
+            if (!m_magnifierFramePending) {
+                m_magnifierFramePending = SetTimer(m_window, HoverMagnifierTimerId,
+                    HoverMagnifierFrameMs - elapsed, nullptr) != 0;
+            }
+            if (m_magnifierFramePending) return;
         }
-        // S-B-17: keep point/rect; update tick only on pure state.
-        ScreenshotEditorSyncLastHoverMagnifierCache(
-            m_editorState,
-            ScreenshotEditorLastHoverMagnifierPointX(m_editorState),
-            ScreenshotEditorLastHoverMagnifierPointY(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectLeft(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectTop(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectRight(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectBottom(m_editorState),
-            static_cast<unsigned int>(now));
-    } else {
-        // S-B-17: keep point/rect; update tick only on pure state.
-        ScreenshotEditorSyncLastHoverMagnifierCache(
-            m_editorState,
-            ScreenshotEditorLastHoverMagnifierPointX(m_editorState),
-            ScreenshotEditorLastHoverMagnifierPointY(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectLeft(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectTop(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectRight(m_editorState),
-            ScreenshotEditorLastHoverMagnifierRectBottom(m_editorState),
-            static_cast<unsigned int>(GetTickCount()));
+    }
+    if (m_magnifierFramePending) {
+        KillTimer(m_window, HoverMagnifierTimerId);
+        m_magnifierFramePending = false;
     }
 
-    if (!m_hoverMagnifier.IsVisible()) {
-        m_hoverMagnifier.SetVisible(true);
+    if (m_state == OverlayState::Adjust &&
+        activeRect.right > activeRect.left && activeRect.bottom > activeRect.top) {
+        SetScreenshotOverlayDpi(GetScreenRectCenterDpiLocal(activeRect));
+    } else {
+        SetScreenshotOverlayDpi(GetScreenPointDpiLocal(pt));
     }
-    m_hoverMagnifier.OnMouseMove(pt, srcPixels, m_bitmapWidth, m_bitmapHeight,
-                                 ScreenshotEditorScreenRect(m_editorState), activeRect);
+    // Always scale the floating magnifier card to the DPI of the monitor under the cursor.
+    m_hoverMagnifier.SetDpi(GetScreenPointDpiLocal(pt));
+
+    if (!m_hoverMagnifier.IsVisible()) m_hoverMagnifier.SetVisible(true);
+    m_hoverMagnifier.UpdatePreview(srcPixels, m_bitmapWidth, m_bitmapHeight, screen);
     const RECT monitorBounds = ResolveMagnifierMonitorBounds(pt);
     if (m_hoverMagnifier.RenderLayeredWindow(m_window, monitorBounds, activeRect)) {
         // S-B-17: last hover-magnifier cache sole on m_editorState.
         ScreenshotEditorSyncLastHoverMagnifierCache(
             m_editorState,
             pt.x, pt.y,
-            activeRect.left, activeRect.top, activeRect.right, activeRect.bottom,
-            ScreenshotEditorLastHoverMagnifierUpdateTick(m_editorState));
+            activeRect.left, activeRect.top, activeRect.right, activeRect.bottom, now);
     } else {
         ResetHoverMagnifierRefreshCache();
     }
@@ -2417,6 +2402,15 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
     }
 
     case WM_TIMER:
+        if (wParam == HoverMagnifierTimerId) {
+            if (!m_magnifierFramePending) return 0;
+            KillTimer(hwnd, HoverMagnifierTimerId);
+            m_magnifierFramePending = false;
+            if (m_hoverMagnifier.IsVisible() && m_hoverMagnifier.HasColor()) {
+                UpdateHoverMagnifierForPoint(m_hoverMagnifier.SamplePoint(), ResolveActiveMagnifierRect(), true, false);
+            }
+            return 0;
+        }
         if (wParam == RectAnimationTimerId) {
             PumpRectAnimationFrame(true);
             return 0;
@@ -3362,7 +3356,7 @@ LRESULT OverlayWindow::MessageHandler(HWND hwnd, UINT msg, WPARAM wParam, LPARAM
                    !ctrl && !shift && !alt && wParam == 'C') {
             const bool copyAllowed =
                 !ScreenshotEditorIsHoldingRefresh(m_editorState) &&
-                !m_inPlaceOcr.IsActive() &&
+                !m_inPlaceOcr.IsActive() && !m_inPlaceOcr.IsPending() &&
                 !ScreenshotEditorHasDrawingTool(m_editorState) &&
                 !ScreenshotEditorIsDrawingAnnotation(m_editorState) &&
                 m_hoverMagnifier.HasColor();

@@ -4,6 +4,7 @@
 #include "PaddleVlLlamaClient.h"
 
 struct OcrSettings;
+struct OcrVlVersionDescriptor;
 
 class OcrEnginePaddleDoc : public IOcrEngine {
 public:
@@ -18,24 +19,24 @@ public:
     static void GlobalCleanup();
 
 private:
-    static bool FindLayoutModel(std::wstring& layoutPath);
+    static bool FindLayoutModel(const OcrSettings& settings, std::wstring& layoutPath);
 
     static DWORD WINAPI WorkerThread(LPVOID param);
     OcrOutput DoRecognize(HBITMAP hBitmap);
     static PaddleVlLlamaResult RecognizeRegionDetailedStatic(
-        PaddleVlServerService* server, HBITMAP hRegion, const std::wstring& prompt, int port, int maxTokens,
+        PaddleVlServerService* server, const OcrVlVersionDescriptor& vlVersion,
+        HBITMAP hRegion, const std::wstring& prompt, int port, int maxTokens,
         PaddleVlImageEncoding encoding = PaddleVlImageEncoding::Png);
     OcrOutput DoRecognizeOfficial(HBITMAP hBitmap);
     std::wstring AssembleMarkdown(const std::vector<LayoutRegion>& regions,
                                    const std::vector<std::wstring>& texts,
                                    HBITMAP hOriginalBitmap,
-                                   std::vector<OcrEmbeddedAssetSpec>* embeddedAssets);
+                                   std::vector<OcrEmbeddedAssetSpec>* embeddedAssets,
+                                   const OcrSettings& ocrSettings,
+                                   const OcrVlVersionDescriptor& vlVersion);
     static std::wstring SplitParagraphs(const std::wstring& text);
 
     static LayoutEngine s_layoutEngine;
-    static std::wstring s_layoutModelPath;
-    static std::wstring s_layoutModelFamilySetting;
-    static CRITICAL_SECTION s_layoutCs;
     PaddleVlServerService* m_server = nullptr;
 };
 

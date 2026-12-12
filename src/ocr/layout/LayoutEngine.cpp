@@ -5,6 +5,7 @@
 #include "PaddleDocLayoutPreprocessor.h"
 #include "PaddleDocLayoutPostprocess.h"
 #include "Settings.h"
+#include "ocr/OcrThreadBudget.h"
 #include "core/Sha256.h"
 #include "core/WideFormatConfig.h"
 #include "core/NarrowStringUtils.h"
@@ -173,6 +174,7 @@ void LayoutEngine::Reset() {
     }
     m_allocator = nullptr;
     m_loaded = false;
+    m_intraOpThreads = 0;
     m_modelPath.clear();
     m_modelBytes = 0;
     m_modelSha256.clear();
@@ -186,7 +188,15 @@ void LayoutEngine::Reset() {
 }
 
 bool LayoutEngine::Initialize(const std::wstring& modelPath) {
-    if (m_loaded) return true;
+    return Initialize(modelPath, LoadOcrSettings());
+}
+
+bool LayoutEngine::Initialize(const std::wstring& modelPath, const OcrSettings& settings) {
+    const auto family = ResolveLayoutModelFamily(settings.layoutModelFamily, modelPath);
+    const int intraOpThreads = ResolveOcrCpuThreads(settings.ppocrv6CpuThreads);
+    if (!PaddleDocLayoutCacheNeedsReload(m_loaded, m_modelPath, m_modelFamily, m_intraOpThreads,
+                                         modelPath, family, intraOpThreads)) return true;
+    Reset();
     if (!InitOrtApi()) {
         OutputDebugStringA("[LayoutEngine] ONNX Runtime not available\n");
         return false;
@@ -199,26 +209,15 @@ bool LayoutEngine::Initialize(const std::wstring& modelPath) {
     if (status) { g_ort->ReleaseStatus(status); return false; }
     m_env = env;
 
-    // 线程预算与 PP-OCRv6 共用同一设置项与同一套夹取规则（OcrEngine.cpp）。
-    // 此前此处硬编码 4，导致设置页调整 Threads 对版面分析完全无效（假生效）。
-    // 实测 layout V4 在 8 线程（物理核数）最优：4 线程 187.7 ms → 8 线程 128.2 ms（1.46×），
-    // 16 线程因 SMT 争用回退到 156.8 ms。
-    OcrSettings settings = LoadOcrSettings();
-    SYSTEM_INFO sysInfo = {};
-    GetNativeSystemInfo(&sysInfo);
-    const int hwCap = sysInfo.dwNumberOfProcessors > 0 ? (int)sysInfo.dwNumberOfProcessors : 16;
-    const int intraOpThreads =
-        (std::max)(1, (std::min)((std::min)(settings.ppocrv6CpuThreads, 16), hwCap));
-
     OrtSessionOptions* opts = nullptr;
-    g_ort->CreateSessionOptions(&opts);
-    g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
-    g_ort->SetInterOpNumThreads(opts, 1);
-    g_ort->SetIntraOpNumThreads(opts, intraOpThreads);
+    status = g_ort->CreateSessionOptions(&opts);
+    if (!status) status = g_ort->SetSessionGraphOptimizationLevel(opts, ORT_ENABLE_ALL);
+    if (!status) status = g_ort->SetInterOpNumThreads(opts, 1);
+    if (!status) status = g_ort->SetIntraOpNumThreads(opts, intraOpThreads);
 
     OrtSession* session = nullptr;
-    status = g_ort->CreateSession(env, modelPath.c_str(), opts, &session);
-    g_ort->ReleaseSessionOptions(opts);
+    if (!status) status = g_ort->CreateSession(env, modelPath.c_str(), opts, &session);
+    if (opts) g_ort->ReleaseSessionOptions(opts);
     if (status) {
         const char* msg = g_ort->GetErrorMessage(status);
         // OWN-116: pure narrow debug (NarrowStringUtils).
@@ -238,7 +237,8 @@ bool LayoutEngine::Initialize(const std::wstring& modelPath) {
     m_modelSha256.clear();
     m_modelSha256Error.clear();
     ComputeFileSha256Hex(modelPath, m_modelSha256, m_modelSha256Error);
-    m_modelFamily = ResolveLayoutModelFamily(settings.layoutModelFamily, modelPath);
+    m_modelFamily = family;
+    m_intraOpThreads = intraOpThreads;
     m_profile = BuildPaddleDocLayoutProfile(
         m_modelFamily,
         ParseLayoutThresholdProfile(settings.layoutThresholdProfile));
@@ -1045,6 +1045,12 @@ std::vector<LayoutRegion> LayoutEngine::Detect(
     HBITMAP hBitmap,
     LayoutDetectionDiagnostics* diagnostics)
 {
+    return Detect(hBitmap, diagnostics, LoadOcrSettings());
+}
+
+std::vector<LayoutRegion> LayoutEngine::Detect(
+    HBITMAP hBitmap, LayoutDetectionDiagnostics* diagnostics, const OcrSettings& settings)
+{
     LayoutDetectionDiagnostics localDiagnostics;
     LayoutDetectionDiagnostics& detection = diagnostics
         ? *diagnostics : localDiagnostics;
@@ -1063,7 +1069,6 @@ std::vector<LayoutRegion> LayoutEngine::Detect(
         return empty;
     }
 
-    OcrSettings settings = LoadOcrSettings();
     const LayoutModelFamily currentFamily = ResolveLayoutModelFamily(
         settings.layoutModelFamily, m_modelPath);
     if (currentFamily != m_modelFamily) {

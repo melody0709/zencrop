@@ -92,6 +92,7 @@ private:
 
     DWORD idleTimeoutMs_ = kDefaultIdleTimeoutMs;
     mutable std::mutex mutex_;
+    std::mutex loadMutex_;
     std::wstring explicitPath_;
     std::string arena_;
     std::vector<IndexEntry> entries_;

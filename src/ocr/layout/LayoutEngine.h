@@ -9,6 +9,15 @@
 #include <vector>
 #include <memory>
 
+struct OcrSettings;
+
+inline bool PaddleDocLayoutCacheNeedsReload(
+    bool available,
+    const std::wstring& cachedPath, LayoutModelFamily cachedFamily, int cachedThreads,
+    const std::wstring& path, LayoutModelFamily family, int threads) {
+    return !available || cachedPath != path || cachedFamily != family || cachedThreads != threads;
+}
+
 struct LayoutRegion {
     RECT bbox = {};
     std::wstring className;
@@ -85,10 +94,13 @@ public:
     LayoutEngine& operator=(const LayoutEngine&) = delete;
 
     bool Initialize(const std::wstring& modelPath);
+    bool Initialize(const std::wstring& modelPath, const OcrSettings& settings);
     bool IsAvailable() const { return m_loaded; }
     std::vector<LayoutRegion> Detect(
         HBITMAP hBitmap,
         LayoutDetectionDiagnostics* diagnostics = nullptr);
+    std::vector<LayoutRegion> Detect(
+        HBITMAP hBitmap, LayoutDetectionDiagnostics* diagnostics, const OcrSettings& settings);
     void Reset();
 
 private:
@@ -115,6 +127,7 @@ private:
     void* m_session = nullptr;
     void* m_allocator = nullptr;
     bool m_loaded = false;
+    int m_intraOpThreads = 0;
     std::wstring m_modelPath;
     uint64_t m_modelBytes = 0;
     std::wstring m_modelSha256;

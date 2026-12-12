@@ -192,13 +192,6 @@ void HoverMagnifierWidget::UpdatePreview(const DWORD* pixels, int width, int hei
     m_previewDirty = false;
 }
 
-void HoverMagnifierWidget::OnMouseMove(POINT screenPt, const DWORD* pixels,
-                                       int width, int height,
-                                       RECT screenRect, RECT cropRect) {
-    UpdateColorSample(screenPt, pixels, width, height, screenRect, cropRect);
-    UpdatePreview(pixels, width, height, screenRect);
-}
-
 COLORREF HoverMagnifierWidget::CurrentColor() const {
     return m_currentColor;
 }

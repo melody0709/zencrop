@@ -192,6 +192,14 @@
     return {hasFocus, isIframe: false};
   }
 
+  // Per-document object identity, without retaining removed editors or reading unselected text.
+  const selectionNodes = new WeakMap();
+  let nextSelectionNode = 0;
+  function selectionNodeId(node) {
+    if (!selectionNodes.has(node)) selectionNodes.set(node, ++nextSelectionNode);
+    return selectionNodes.get(node);
+  }
+
   function readSelection() {
     if (!document.hasFocus()) return {status: "target_changed"};
     let activeEl = null;
@@ -240,7 +248,9 @@
       if (text.length > 100000) {
         return {status: "text_too_long"};
       }
-      return {status: "success", text, rectangles: null};
+      const selectionKey = activeEl.readOnly || activeEl.disabled ? undefined
+        : [selectionNodeId(activeEl), start, end].join(":");
+      return {status: "success", text, rectangles: null, selectionKey};
     }
 
     const sel = typeof window.getSelection === "function" ? window.getSelection() : null;
@@ -342,7 +352,12 @@
         }
       } catch {}
     }
-    return {status: "success", text, rectangles: rects};
+    const selectionKey = activeEl?.isContentEditable &&
+      activeEl.contains(range.startContainer) && activeEl.contains(range.endContainer)
+      ? [selectionNodeId(activeEl), selectionNodeId(range.startContainer), range.startOffset,
+          selectionNodeId(range.endContainer), range.endOffset].join(":")
+      : undefined;
+    return {status: "success", text, rectangles: rects, selectionKey};
   }
 
   chrome.runtime.onMessage.addListener((message, sender, reply) => {

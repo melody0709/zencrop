@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include "selection/SelectionReplacementController.h"
+#include "selection/SelectionTypes.h"
 #include "translation/AsyncHttpTransport.h"
 #include "translation/LocalGatewayDiscovery.h"
 #include "translation/MinimalTranslationOverlayWindow.h"
@@ -529,8 +530,20 @@ int TestMinimalOverlayAndReplacementContract() {
         if (!dummy) return 710;
         selection::SelectionReplacementTarget target;
         target.topLevelWindow = dummy;
+        target.focusWindow = dummy;
         target.processId = GetCurrentProcessId();
         target.originalSourceText = L"Hello";
+        if (selection::CanApplySelectionReplacement(target, L"Hello", false)) return 715;
+        target.originalSelectionText = L"Hello";
+        if (selection::CanApplySelectionReplacement(target, L"Hello", false)) return 718;
+        target.nativeRange = std::make_shared<selection::NativeSelectionRange>(
+            selection::NativeSelectionRange{{1}, 0, 5});
+        HWND other = CreateWindowExW(0, L"STATIC", L"other", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+        if (!other) return 716;
+        target.focusWindow = other;
+        if (selection::CanApplySelectionReplacement(target, L"Hello", false)) return 717;
+        DestroyWindow(other);
+        target.focusWindow = dummy;
 
         if (!selection::CanApplySelectionReplacement(target, L"Hello", false)) {
             DestroyWindow(dummy);
@@ -551,11 +564,31 @@ int TestMinimalOverlayAndReplacementContract() {
     // 3. Minimal overlay manager supports coexisting windows and caps at kMaxCoexistingOverlays.
     {
         struct InstantFakeEngine final : public ITranslationEngine {
+            std::vector<std::wstring> sent;
+            size_t calls = 0;
+            bool duplicate = false;
+            bool wrongId = false;
+            bool streaming = false;
+            size_t streamed = 0;
+            std::wstring target;
+            bool SupportsStreaming() const override { return streaming; }
+            std::shared_ptr<AsyncHttpRequest> TranslateStreaming(
+                const TranslationRequest& req, ProgressCallback progress, Callback cb) override {
+                ++streamed;
+                progress(req.requestId, L"partial");
+                return Translate(req, std::move(cb));
+            }
             std::shared_ptr<AsyncHttpRequest> Translate(const TranslationRequest& req, Callback cb) override {
                 TranslationResult res;
                 res.success = true;
                 res.requestId = req.requestId;
-                res.translations.push_back({req.segments.front().id, L"Translated: " + req.segments.front().text});
+                ++calls;
+                target = req.targetLanguage;
+                for (const auto& segment : req.segments) {
+                    sent.push_back(segment.text);
+                    res.translations.push_back({wrongId ? L"wrong" : segment.id, L"Translated: " + segment.text});
+                }
+                if (duplicate) InvokeTranslationCallbackSafely(cb, res);
                 InvokeTranslationCallbackSafely(cb, std::move(res));
                 return {};
             }
@@ -601,6 +634,67 @@ int TestMinimalOverlayAndReplacementContract() {
             return 724;
         }
 
+        auto expandResult = [&](const std::wstring& source, const std::wstring& expected) {
+            fake->sent.clear();
+            fake->calls = fake->streamed = 0;
+            receivedHandover = {};
+            HWND overlay = mgr.ShowTranslation(source, RECT{100, 100, 150, 120}, settings,
+                [&](const MinimalOverlayHandover& ho) { receivedHandover = ho; }, fake);
+            if (!overlay) return false;
+            while (PeekMessageW(&msg, overlay, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            SendMessageW(overlay, WM_LBUTTONDBLCLK, MK_LBUTTON, MAKELPARAM(12, 12));
+            return receivedHandover.hasCompletedTranslation &&
+                receivedHandover.sourceText == source && receivedHandover.translatedText == expected;
+        };
+        const std::wstring local = L"https://example.org/report?q=private\r\nC:\\work\\report.pdf";
+        if (!expandResult(local, local) || !fake->sent.empty()) return 727;
+        if (!expandResult(L"First line\nSecond line\r\n" + local + L"\n\nLast line",
+                          L"Translated: First line\nSecond line\r\n" + local + L"\n\nTranslated: Last line") ||
+            fake->sent != std::vector<std::wstring>{L"First line\nSecond line", L"Last line"}) return 728;
+
+        if (fake->calls != 1) return 729;
+        for (const auto& text : {std::wstring(L"Привет мир"), std::wstring(L"مرحبا بالعالم"),
+                                 std::wstring(L"Καλημέρα κόσμε"), std::wstring(L"नमस्ते दुनिया")}) {
+            if (!expandResult(text, L"Translated: " + text) || fake->sent != std::vector{text}) return 730;
+        }
+
+        settings.preprocessFlattenNewlines = true;
+        settings.preprocessStripMarkdown = true;
+        settings.preprocessStripCodeComments = true;
+        settings.preprocessSplitIdentifiers = true;
+        const std::wstring protectedLines = L"\r\n  https://example.org/private?q=hidden#part  \r\n\tC:\\work\\my_report.pdf\r\n";
+        if (!expandResult(L"请点击\n链接" + protectedLines + L"谢谢",
+                          L"Translated: 请点击链接" + protectedLines + L"Translated: 谢谢") ||
+            fake->sent != std::vector<std::wstring>{L"请点击链接", L"谢谢"} || fake->target != L"en") return 731;
+        settings = TranslationSettings{};
+        settings.enabled = true;
+        fake->streaming = true;
+        fake->duplicate = true;
+        std::wstring subtitles, translated;
+        for (int i = 0; i < 150; ++i) {
+            auto stamp = std::to_wstring(i + 10) + L"\n00:00:01,000 --> 00:00:02,000\n";
+            subtitles += stamp + L"This is the next line.\n\n";
+            translated += stamp + L"Translated: This is the next line.\n\n";
+        }
+        if (!expandResult(subtitles, translated) || fake->calls != 3 ||
+            fake->sent.size() != 150 || fake->streamed) return 732;
+        const auto* single = FindTranslationProviderPreset(L"deeplx-custom");
+        if (!single) return 733;
+        settings.providerProfiles = {CreateTranslationProviderProfile(*single, settings.activeProviderId)};
+        std::wstring input, output;
+        for (int i = 0; i < 8; ++i) {
+            input += L"Hello\n42\n";
+            output += L"Translated: Hello\n42\n";
+        }
+        if (!expandResult(input, output) || fake->calls != 8 || fake->streamed != 8) return 734;
+        if (expandResult(input + L"More", L"") || receivedHandover.hasCompletedTranslation ||
+            receivedHandover.error.empty() || fake->calls != 0) return 735;
+        fake->wrongId = true;
+        if (expandResult(L"Hello", L"") || receivedHandover.hasCompletedTranslation || fake->calls != 1) return 736;
+        fake->wrongId = fake->duplicate = false;
         HWND h2 = mgr.ShowTranslation(L"Bye", RECT{100, 100, 150, 120}, settings, {}, fake);
         if (!h2 || !IsWindow(h2)) return 725;
         SendMessageW(h2, WM_RBUTTONDOWN, MK_RBUTTON, MAKELPARAM(12, 12));
@@ -874,8 +968,16 @@ int TestOfflineDictionaryAndLocalGatewayContract() {
         }
         OfflineDictionaryStore bundledStore(0);
         bundledStore.SetDictionaryPath(bundled);
-        const auto hit = bundledStore.Lookup(L"algorithm");
-        if (!hit.has_value() || bundledStore.EntryCount() < 40000) {
+        std::atomic<int> hits = 0;
+        {
+            std::vector<std::jthread> lookups;
+            for (int i = 0; i < 4; ++i) {
+                lookups.emplace_back([&] {
+                    if (bundledStore.Lookup(L"algorithm")) ++hits;
+                });
+            }
+        }
+        if (hits != 4 || bundledStore.EntryCount() < 40000) {
             return 844;
         }
     }

@@ -1,6 +1,7 @@
 #include "TranslationSourcePreprocessor.h"
 
 #include "TranslationNamingFormatter.h"
+#include "TranslationUntranslatable.h"
 
 #include <algorithm>
 #include <cwctype>
@@ -910,14 +911,7 @@ std::wstring SplitCodeIdentifiers(std::wstring_view text) {
     return out;
 }
 
-} // namespace
-
-std::wstring PreprocessTranslationSource(
-    std::wstring_view input,
-    const SourcePreprocessOptions& options) {
-    if (!options.AnyEnabled() || input.empty()) {
-        return std::wstring(input);
-    }
+std::wstring PreprocessBlock(std::wstring_view input, const SourcePreprocessOptions& options) {
     std::wstring text = NormalizeLineEndings(input);
     if (options.stripCodeComments || options.stripMarkdown) {
         text = CleanCodeAndMarkdown(text, options);
@@ -929,6 +923,33 @@ std::wstring PreprocessTranslationSource(
         text = SplitCodeIdentifiers(text);
     }
     return TrimWide(text);
+}
+
+} // namespace
+
+std::wstring PreprocessTranslationSource(
+    std::wstring_view input, const SourcePreprocessOptions& options) {
+    if (!options.AnyEnabled() || input.empty()) return std::wstring(input);
+
+    // Preserve an address and its surrounding line breaks verbatim. Clean only
+    // contiguous blocks of prose, so PDF reflow cannot send the address too.
+    std::wstring out;
+    size_t block = 0;
+    constexpr std::wstring_view breaks = L"\r\n\u0085\u2028\u2029";
+    for (size_t begin = 0; begin < input.size();) {
+        const size_t end = (std::min)(input.find_first_of(breaks, begin), input.size());
+        const size_t next = (std::min)(input.find_first_not_of(breaks, end), input.size());
+        if (IsStandaloneTranslationAddress(input.substr(begin, end - begin))) {
+            size_t gap = begin;
+            while (gap > block && breaks.find(input[gap - 1]) != std::wstring_view::npos) --gap;
+            out += PreprocessBlock(input.substr(block, gap - block), options);
+            out.append(input.substr(gap, next - gap));
+            block = next;
+        }
+        begin = next;
+    }
+    out += PreprocessBlock(input.substr(block), options);
+    return out;
 }
 
 } // namespace translation

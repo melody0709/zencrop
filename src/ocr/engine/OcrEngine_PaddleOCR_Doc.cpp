@@ -36,13 +36,7 @@ struct PaddleDocParams {
     PaddleVlServerService* server = nullptr;
 };
 
-struct CriticalSectionScope {
-    explicit CriticalSectionScope(CRITICAL_SECTION& section) : section(section) {
-        EnterCriticalSection(&section);
-    }
-    ~CriticalSectionScope() { LeaveCriticalSection(&section); }
-    CRITICAL_SECTION& section;
-};
+std::mutex s_layoutMutex;
 
 #ifdef ZENCROP_PADDLE_DOC_CROP_ENCODING_BENCHMARK
 PaddleVlImageEncoding s_benchmarkCropEncoding = PaddleVlImageEncoding::Png;
@@ -57,16 +51,9 @@ void SetPaddleDocBenchmarkCropEncoding(PaddleVlImageEncoding encoding) {
 #endif
 
 LayoutEngine OcrEnginePaddleDoc::s_layoutEngine;
-std::wstring OcrEnginePaddleDoc::s_layoutModelPath;
-std::wstring OcrEnginePaddleDoc::s_layoutModelFamilySetting;
-CRITICAL_SECTION OcrEnginePaddleDoc::s_layoutCs;
 
 OcrEnginePaddleDoc::OcrEnginePaddleDoc(PaddleVlServerService* server)
     : m_server(server) {
-    static std::once_flag initFlag;
-    std::call_once(initFlag, []() {
-        InitializeCriticalSection(&s_layoutCs);
-    });
     if (m_server) m_server->SetShutdownHook(&OcrEnginePaddleDoc::CleanupLayoutEngine);
 }
 
@@ -74,22 +61,15 @@ OcrEnginePaddleDoc::~OcrEnginePaddleDoc() {
 }
 
 void OcrEnginePaddleDoc::CleanupLayoutEngine() {
+    std::lock_guard lock(s_layoutMutex);
     s_layoutEngine.Reset();
-    s_layoutModelPath.clear();
-    s_layoutModelFamilySetting.clear();
 }
 
 void OcrEnginePaddleDoc::GlobalCleanup() {
     CleanupLayoutEngine();
-    static bool cleaned = false;
-    if (!cleaned) {
-        DeleteCriticalSection(&s_layoutCs);
-        cleaned = true;
-    }
 }
 
-bool OcrEnginePaddleDoc::FindLayoutModel(std::wstring& layoutPath) {
-    OcrSettings settings = LoadOcrSettings();
+bool OcrEnginePaddleDoc::FindLayoutModel(const OcrSettings& settings, std::wstring& layoutPath) {
     return OcrModelRegistryFindDocLayoutModel(
         OcrModelRegistryBuildPlan(settings, OcrModelRegistryProcessDir()), layoutPath);
 }
@@ -100,11 +80,12 @@ bool OcrEnginePaddleDoc::IsAvailable() {
     std::wstring layoutPath;
     return server && server->FindServerExe(serverExe) &&
            server->FindModelFiles(modelPath, mmprojPath) &&
-           FindLayoutModel(layoutPath);
+           FindLayoutModel(LoadOcrSettings(), layoutPath);
 }
 
 PaddleVlLlamaResult OcrEnginePaddleDoc::RecognizeRegionDetailedStatic(
-    PaddleVlServerService* server, HBITMAP hRegion, const std::wstring& prompt, int port, int maxTokens,
+    PaddleVlServerService* server, const OcrVlVersionDescriptor& vlVersion,
+    HBITMAP hRegion, const std::wstring& prompt, int port, int maxTokens,
     PaddleVlImageEncoding encoding)
 {
     if (!server) {
@@ -115,9 +96,6 @@ PaddleVlLlamaResult OcrEnginePaddleDoc::RecognizeRegionDetailedStatic(
     // OWN-121: pure localhost chat URL (WideStringUtils).
     std::wstring url = WideFormatLocalhostChatCompletions(port);
     const std::wstring effectivePrompt = prompt.empty() ? L"OCR:" : prompt;
-    const OcrSettings settings = LoadOcrSettings();
-    const OcrVlVersionDescriptor& vlVersion = ResolveActivePaddleVlVersion(
-        settings.paddleVlVersion, server->GetModelName());
     return SendPaddleVlProtocolRequest(
         vlVersion,
         hRegion,
@@ -167,7 +145,9 @@ std::wstring OcrEnginePaddleDoc::AssembleMarkdown(
     const std::vector<LayoutRegion>& regions,
     const std::vector<std::wstring>& texts,
     HBITMAP hOriginalBitmap,
-    std::vector<OcrEmbeddedAssetSpec>* embeddedAssets)
+    std::vector<OcrEmbeddedAssetSpec>* embeddedAssets,
+    const OcrSettings& ocrSettings,
+    const OcrVlVersionDescriptor& vlVersion)
 {
     std::wstring result;
 
@@ -203,8 +183,7 @@ std::wstring OcrEnginePaddleDoc::AssembleMarkdown(
         embeddedAssets->push_back(std::move(asset));
     };
 
-    OcrSettings ocrSettings = LoadOcrSettings();
-    bool imageCropEnabled = ocrSettings.enableImageCrop;
+    const bool imageCropEnabled = ocrSettings.enableImageCrop;
 
     std::vector<std::wstring> formulaTags(regions.size(), L"");
     std::vector<bool> skipped(regions.size(), false);
@@ -303,8 +282,6 @@ std::wstring OcrEnginePaddleDoc::AssembleMarkdown(
         }
 
         if (region.vlmPrompt == L"Table Recognition:") {
-            const OcrVlVersionDescriptor& vlVersion = ResolveActivePaddleVlVersion(
-                ocrSettings.paddleVlVersion, m_server ? m_server->GetModelName() : std::string());
             text = PostprocessPaddleVlTableOutput(vlVersion, text);
             result += text + L"\n\n";
             continue;
@@ -393,7 +370,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
         GetTickCount64() - pipelineStart);
 
     std::wstring layoutPath;
-    if (!FindLayoutModel(layoutPath)) {
+    if (!FindLayoutModel(settings, layoutPath)) {
         result.error = L"Layout model not found. Place PP-DocLayoutV3.onnx or PP-DocLayoutV4.onnx in the model directory.";
         return result;
     }
@@ -402,19 +379,12 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
     LayoutDetectionDiagnostics layoutDiagnostics;
     std::vector<LayoutRegion> regions;
     {
-        CriticalSectionScope layoutLock(s_layoutCs);
-        if (PaddleDocLayoutCacheNeedsReload(
-                s_layoutEngine.IsAvailable(), s_layoutModelPath,
-                s_layoutModelFamilySetting, layoutPath, settings.layoutModelFamily)) {
-            s_layoutEngine.Reset();
-            if (!s_layoutEngine.Initialize(layoutPath)) {
-                result.error = L"Failed to load layout model. Check ONNX Runtime installation.";
-                return result;
-            }
-            s_layoutModelPath = layoutPath;
-            s_layoutModelFamilySetting = settings.layoutModelFamily;
+        std::lock_guard lock(s_layoutMutex);
+        if (!s_layoutEngine.Initialize(layoutPath, settings)) {
+            result.error = L"Failed to load layout model. Check ONNX Runtime installation.";
+            return result;
         }
-        regions = s_layoutEngine.Detect(hBitmap, &layoutDiagnostics);
+        regions = s_layoutEngine.Detect(hBitmap, &layoutDiagnostics, settings);
     }
     const DWORD layoutMs = static_cast<DWORD>(GetTickCount64() - layoutStart);
     const OcrVlVersionDescriptor& activeVlVersion = ResolveActivePaddleVlVersion(
@@ -431,7 +401,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
 
     if (regions.empty()) {
         auto wholePage = RecognizeRegionDetailedStatic(
-            server, hBitmap, L"OCR:", port, settings.paddleVlMaxTokens);
+            server, activeVlVersion, hBitmap, L"OCR:", port, settings.paddleVlMaxTokens);
         if (!wholePage.success || TrimString(wholePage.content).empty()) {
             result.error = wholePage.error.empty() ? L"No text recognized." : wholePage.error;
             return result;
@@ -534,6 +504,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
                 int maxTokens;
                 PaddleVlImageEncoding encoding;
                 PaddleVlServerService* server;
+                const OcrVlVersionDescriptor& vlVersion;
                 PaddleVlLlamaResult* response;
                 int* attempts;
             };
@@ -557,6 +528,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
                     settings.paddleVlMaxTokens,
                     encoding,
                     server,
+                    activeVlVersion,
                     &runtime[groupIndex].response,
                     &runtime[groupIndex].attempts,
                 });
@@ -565,7 +537,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
                 auto* task = static_cast<GroupTask*>(parameter);
                 ++*task->attempts;
                 *task->response = RecognizeRegionDetailedStatic(
-                    task->server, task->crop, task->prompt, task->port, task->maxTokens,
+                    task->server, task->vlVersion, task->crop, task->prompt, task->port, task->maxTokens,
                     task->encoding);
                 return 0;
             };
@@ -686,7 +658,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
 
     const ULONGLONG markdownStart = GetTickCount64();
     result.text = AssembleMarkdown(
-        markdownRegions, texts, hBitmap, &result.embeddedAssets);
+        markdownRegions, texts, hBitmap, &result.embeddedAssets, settings, activeVlVersion);
     std::vector<std::wstring> trimmedTexts(texts.size());
     for (size_t index = 0; index < texts.size(); ++index) {
         trimmedTexts[index] = TrimString(texts[index]);
@@ -730,7 +702,7 @@ OcrOutput OcrEnginePaddleDoc::DoRecognizeOfficial(HBITMAP hBitmap) {
         L",\"layoutDeformApplied\":" +
             (WideJsonBoolLiteral(activePageCorrection != nullptr)) +
         L",\"vlVersion\":\"" +
-            EscapeJsonString(ResolveActivePaddleVlVersion(settings.paddleVlVersion, server->GetModelName()).id) + L"\"" +
+            EscapeJsonString(activeVlVersion.id) + L"\"" +
         L",\"layoutModelPath\":\"" +
             EscapeJsonString(layoutDiagnostics.modelPath) + L"\"" +
         L"," + WideJsonFieldUllCompact(L"layoutModelBytes",

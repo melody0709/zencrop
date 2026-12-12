@@ -8,24 +8,28 @@
 #include <string>
 #include <vector>
 
+namespace browser_companion { struct ExpectedDocumentTarget; }
+
 namespace selection {
+
+struct NativeSelectionRange;
 
 struct SelectionReplacementTarget {
     HWND topLevelWindow = nullptr;
     HWND focusWindow = nullptr;
     DWORD processId = 0;
-    std::wstring originalSourceText;
+    std::wstring originalSourceText; // Displayed source, possibly Markdown.
+    std::wstring originalSelectionText; // Plain text captured from the application.
+
+    std::shared_ptr<const browser_companion::ExpectedDocumentTarget> browserDocument;
+    std::shared_ptr<const NativeSelectionRange> nativeRange;
 
     bool IsPopulated() const noexcept {
-        return topLevelWindow != nullptr && processId != 0 && !originalSourceText.empty();
+        return topLevelWindow && focusWindow && processId != 0 &&
+            !originalSourceText.empty() && !originalSelectionText.empty() && (browserDocument || nativeRange);
     }
 
-    void Clear() noexcept {
-        topLevelWindow = nullptr;
-        focusWindow = nullptr;
-        processId = 0;
-        originalSourceText.clear();
-    }
+    void Clear() noexcept { *this = {}; }
 };
 
 enum class ReplacementOutcome {

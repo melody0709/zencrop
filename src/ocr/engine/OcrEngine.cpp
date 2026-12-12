@@ -8,6 +8,7 @@
 #include "core/OcrModelRegistry.h"
 #include "PPOcrV6RecBatchPlan.h"
 #include "Settings.h"
+#include "ocr/OcrThreadBudget.h"
 #include "core/WideCaseOps.h"
 #include <algorithm>
 #include <memory>
@@ -28,12 +29,7 @@ PPOcrV6Config BuildPPOcrV6FactoryConfig(const OcrSettings& settings) {
     cfg.modelDir = paths.modelDir;
     cfg.variant = paths.variant;
     cfg.provider = L"cpu";
-    // 线程预算上限同时受硬件约束：超过逻辑处理器数只会让 ORT 线程池互相争用。
-    // 与 LayoutEngine.cpp 保持同一套夹取语义。
-    SYSTEM_INFO sysInfo = {};
-    GetNativeSystemInfo(&sysInfo);
-    const int hwCap = sysInfo.dwNumberOfProcessors > 0 ? (int)sysInfo.dwNumberOfProcessors : 16;
-    cfg.cpuThreads = (std::max)(1, (std::min)((std::min)(settings.ppocrv6CpuThreads, 16), hwCap));
+    cfg.cpuThreads = ResolveOcrCpuThreads(settings.ppocrv6CpuThreads);
     cfg.recBatchSize = PPOcrV6RecBatch::ResolveRecBatchSize(settings.ppocrv6RecBatchSize);
     cfg.detLimitSideLen = (std::max)(64, (std::min)(settings.ppocrv6DetLimitSideLen, 4096));
     cfg.detLimitType = NormalizePPOcrV6LimitType(settings.ppocrv6DetLimitType);

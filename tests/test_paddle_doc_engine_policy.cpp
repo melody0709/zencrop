@@ -1,4 +1,5 @@
 #include "ocr/engine/PaddleDocEnginePolicy.h"
+#include "ocr/OcrThreadBudget.h"
 
 #include <cstdlib>
 #include <iostream>
@@ -78,21 +79,21 @@ void TestDynamicVisualBlockRecognition() {
         "enabled visual recognition settings were ignored");
 }
 
-void TestLayoutCacheKeyIncludesFamily() {
-    Expect(!PaddleDocLayoutCacheNeedsReload(
-        true, L"model.onnx", L"pp_doclayout_v3",
-        L"model.onnx", L"pp_doclayout_v3"),
-        "identical layout cache key should be reused");
-    Expect(PaddleDocLayoutCacheNeedsReload(
-        true, L"model.onnx", L"pp_doclayout_v3",
-        L"model.onnx", L"pp_doclayout_v2"),
-        "family change with the same path must reload the session");
-    Expect(PaddleDocLayoutCacheNeedsReload(
-        true, L"a.onnx", L"auto", L"b.onnx", L"auto"),
-        "path change must reload the session");
-    Expect(PaddleDocLayoutCacheNeedsReload(
-        false, L"model.onnx", L"auto", L"model.onnx", L"auto"),
-        "unavailable engine must initialize even with an equal key");
+void TestLayoutSessionReuse() {
+    constexpr auto v3 = LayoutModelFamily::PPDocLayoutV3;
+    constexpr auto v4 = LayoutModelFamily::PPDocLayoutV4;
+    const auto reload = [&](bool available, const wchar_t* path, LayoutModelFamily family, int requested) {
+        return PaddleDocLayoutCacheNeedsReload(available, L"model.onnx", v3, 8,
+                                                path, family, ResolveOcrCpuThreads(requested, 8));
+    };
+    Expect(!reload(true, L"model.onnx", v3, 8), "identical settings must reuse the session");
+    Expect(!reload(true, L"model.onnx", v3, 16), "equal effective budgets must reuse the session");
+    Expect(reload(true, L"model.onnx", v3, 4), "thread change must reload the session");
+    Expect(reload(true, L"model.onnx", v4, 8), "family change must reload the session");
+    Expect(reload(true, L"other.onnx", v3, 8), "path change must reload the session");
+    Expect(reload(false, L"model.onnx", v3, 8), "unavailable engine must initialize");
+    Expect(ResolveOcrCpuThreads(-1, 8) == 1 && ResolveOcrCpuThreads(40, 64) == 16 &&
+           ResolveOcrCpuThreads(8, 0) == 8, "CPU thread budget bounds");
 }
 
 void TestPageCompletionPropagatesGroupFailures() {
@@ -110,7 +111,7 @@ void TestPageCompletionPropagatesGroupFailures() {
 int main() {
     TestRecognitionAndMarkdownPoliciesAreIndependent();
     TestDynamicVisualBlockRecognition();
-    TestLayoutCacheKeyIncludesFamily();
+    TestLayoutSessionReuse();
     TestPageCompletionPropagatesGroupFailures();
     std::cout << "Paddle Doc engine policy contract passed.\n";
     return 0;

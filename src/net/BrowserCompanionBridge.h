@@ -84,7 +84,6 @@ public:
         HWND window, std::span<const RECT> viewports, ULONGLONG deadlineTick,
         const std::string &session, const std::string &request, std::stop_token stop,
         const std::optional<ExpectedDocumentTarget> &expected = std::nullopt);
-    void CancelSelection();
     void CancelSelection(std::string_view connectionId, std::string_view sessionId, std::string_view requestId);
 
 private:

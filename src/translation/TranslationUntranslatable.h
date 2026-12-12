@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 namespace translation {
 
@@ -9,6 +10,9 @@ namespace translation {
 // that a screen selection picked up is layout, not prose, and every provider
 // answers it with an empty string -- which the batch contract rejects.
 bool IsBlankSegment(const std::wstring& text);
+
+// Identify standalone addresses before preprocessing can join them to prose.
+bool IsStandaloneTranslationAddress(std::wstring_view line);
 
 // Decides whether a whole source segment is "untranslatable": blank, a URL, a
 // file path, a bare host or e-mail address, a hash/UUID, a version literal, or

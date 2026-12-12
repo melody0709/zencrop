@@ -1,4 +1,5 @@
 #include "SelectionTextAcquirer.h"
+#include "SelectionReplacementController.h"
 
 #include "ClipboardCopyPolicy.h"
 #include "ClipboardCopyTransaction.h"
@@ -58,6 +59,7 @@ struct CandidateResult {
     CandidateStatus status = CandidateStatus::Unavailable;
     std::wstring text;
     std::vector<RECT> rectangles;
+    std::shared_ptr<const NativeSelectionRange> nativeRange;
     std::wstring diagnosticCode;
 };
 
@@ -191,7 +193,45 @@ void AppendBoundingRectangles(
     SafeArrayDestroy(bounds);
 }
 
-CandidateResult ReadPatternSelection(IUIAutomationTextPattern* pattern) {
+std::shared_ptr<const NativeSelectionRange> CaptureNativeRange(
+    IUIAutomationElement* element, IUIAutomationTextPattern* pattern,
+    IUIAutomationTextRange* selected) {
+    // Count UIA character units from the document start, without fetching the
+    // unselected prefix. Reject providers that cannot reach the exact boundary.
+    ComPtr<IUIAutomationTextRange> document;
+    ComPtr<IUIAutomationTextRange> cursor;
+    if (FAILED(pattern->get_DocumentRange(&document)) || !document ||
+        FAILED(selected->Clone(&cursor)) || !cursor) return {};
+    const auto offset = [&](TextPatternRangeEndpoint endpoint, unsigned int& position) {
+        constexpr int limit = static_cast<int>(kMaxSelectionTextUnits * 2);
+        int moved = 0;
+        int comparison = 0;
+        if (FAILED(cursor->MoveEndpointByUnit(endpoint, TextUnit_Character, -limit, &moved)) ||
+            moved > 0 || moved < -limit ||
+            FAILED(cursor->CompareEndpoints(endpoint, document.Get(), TextPatternRangeEndpoint_Start, &comparison)) ||
+            comparison != 0) return false;
+        position = static_cast<unsigned int>(-moved);
+        return true;
+    };
+    auto identity = std::make_shared<NativeSelectionRange>();
+    if (!offset(TextPatternRangeEndpoint_Start, identity->start) ||
+        !offset(TextPatternRangeEndpoint_End, identity->end) ||
+        identity->start >= identity->end) return {};
+
+    SAFEARRAY* id = nullptr;
+    if (FAILED(element->GetRuntimeId(&id)) || !id) return {};
+    const auto release = std::unique_ptr<SAFEARRAY, decltype(&SafeArrayDestroy)>(id, SafeArrayDestroy);
+    if (SafeArrayGetDim(id) != 1 || SafeArrayGetElemsize(id) != sizeof(int) ||
+        !id->rgsabound[0].cElements || id->rgsabound[0].cElements > 128) return {};
+    identity->runtimeId.resize(id->rgsabound[0].cElements);
+    void* data = nullptr;
+    if (FAILED(SafeArrayAccessData(id, &data))) return {};
+    std::copy_n(static_cast<const int*>(data), identity->runtimeId.size(), identity->runtimeId.begin());
+    SafeArrayUnaccessData(id);
+    return identity;
+}
+
+CandidateResult ReadPatternSelection(IUIAutomationElement* element, IUIAutomationTextPattern* pattern) {
     CandidateResult result;
     if (!pattern) return result;
     ComPtr<IUIAutomationTextRangeArray> ranges;
@@ -269,6 +309,9 @@ CandidateResult ReadPatternSelection(IUIAutomationTextPattern* pattern) {
         result.text += segment;
         appended = true;
         AppendBoundingRectangles(range.Get(), result.rectangles);
+        if (count == 1) {
+            result.nativeRange = CaptureNativeRange(element, pattern, range.Get());
+        }
     }
     if (!appended) {
         result.status = CandidateStatus::NoSelection;
@@ -386,7 +429,7 @@ CandidateResult ReadElementSelection(
                 UIA_TextPatternId, IID_PPV_ARGS(&pattern));
         }
         if (pattern) {
-            CandidateResult read = ReadPatternSelection(pattern.Get());
+            CandidateResult read = ReadPatternSelection(element.Get(), pattern.Get());
             if (read.status == CandidateStatus::Success ||
                 read.status == CandidateStatus::TooLong) {
                 return read;
@@ -432,7 +475,7 @@ ComPtr<IUIAutomationElement> FindScopedElementAtPoint(
 
 CandidateResult AcquireByUiAutomation(
     IUIAutomation* automation,
-    const SelectionTargetSnapshot& snapshot) {
+    const SelectionTargetSnapshot& snapshot, bool focusedOnly) {
     CandidateResult focusedResult;
     if (!automation) {
         focusedResult.diagnosticCode = L"UIA_AUTOMATION_UNAVAILABLE";
@@ -474,7 +517,7 @@ CandidateResult AcquireByUiAutomation(
         TopLevelWindow(snapshot.focusWindow) == snapshot.topLevelWindow) {
         automation->ElementFromHandle(snapshot.focusWindow, &focused);
     }
-    if (!focused && trustedTargetRoot) {
+    if (!focused && !focusedOnly && trustedTargetRoot) {
         focused = trustedTargetRoot;
     }
     if (focused) {
@@ -489,6 +532,7 @@ CandidateResult AcquireByUiAutomation(
         focusedResult.diagnosticCode = L"UIA_FOCUSED_ELEMENT_UNAVAILABLE";
     }
 
+    if (focusedOnly) return focusedResult;
     RECT targetRect = {};
     if (!snapshot.topLevelWindow ||
         !GetWindowRect(snapshot.topLevelWindow, &targetRect) ||
@@ -556,6 +600,7 @@ struct UiaThreadJob {
     }
 
     SelectionTargetSnapshot snapshot;
+    bool focusedOnly = false;
     CandidateResult result;
     HANDLE done = nullptr;
 };
@@ -617,7 +662,7 @@ std::unique_ptr<UiaWorkerSlot> CreateUiaWorker() {
                         L"UIA_WORKFLOW_DEADLINE_EXPIRED";
                 } else {
                     job->result = AcquireByUiAutomation(
-                        automation.Get(), job->snapshot);
+                        automation.Get(), job->snapshot, job->focusedOnly);
                 }
                 if (job->done) SetEvent(job->done);
             }
@@ -699,6 +744,17 @@ std::wstring NormalizeNewlines(std::wstring_view input) {
     return out;
 }
 
+bool RequiresBrowserPath(HWND window, DWORD pid) {
+    HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!process) return true;
+    wchar_t path[MAX_PATH] = {};
+    DWORD length = MAX_PATH;
+    const bool read = QueryFullProcessImageNameW(process, 0, path, &length) != FALSE;
+    CloseHandle(process);
+    const wchar_t* leaf = wcsrchr(path, L'\\');
+    return !read || browser_companion::IsBrowserWindow(window, leaf ? leaf + 1 : path);
+}
+
 bool PostResult(
     HWND deliveryWindow, SelectionAcquisitionResult result,
     const std::shared_ptr<std::mutex>& deliveryMutex,
@@ -721,6 +777,51 @@ bool PostResult(
 }
 
 } // namespace
+
+bool VerifyReplacementSelection(const SelectionReplacementTarget& target, std::stop_token stop) {
+    if (!target.IsPopulated() || stop.stop_requested()) return false;
+    const ULONGLONG deadline = GetTickCount64() + kUiaWorkflowBudgetMs;
+    if (target.browserDocument || RequiresBrowserPath(target.topLevelWindow, target.processId)) {
+        if (!target.browserDocument || target.browserDocument->selectionKey.empty()) return false;
+        const auto viewports = browser_companion::FindBrowserViewports(target.topLevelWindow);
+        static std::atomic_uint64_t nextVerification{0};
+        const auto id = std::to_string(++nextVerification);
+        auto result = browser_companion::Bridge::Instance().QuerySelection(
+            target.topLevelWindow, viewports, deadline, "replace_" + id, "verify_" + id,
+            stop, *target.browserDocument);
+        return result && result->status == browser_companion::SelectionWireStatus::Success &&
+            NormalizeNewlines(result->text) == NormalizeNewlines(target.originalSelectionText);
+    }
+
+    if (!target.nativeRange) return false;
+    // Only one replacement runs at a time. Never strand a second worker behind a hung provider.
+    static std::weak_ptr<UiaWorkerState> previousWorker;
+    if (!previousWorker.expired()) return false;
+    SelectionTargetSnapshot snapshot;
+    snapshot.topLevelWindow = target.topLevelWindow;
+    snapshot.foregroundThreadId = GetWindowThreadProcessId(target.topLevelWindow, nullptr);
+    snapshot.focusWindow = target.focusWindow;
+    snapshot.processId = target.processId;
+    snapshot.deadlineTick = deadline;
+    auto worker = CreateUiaWorker();
+    if (!worker) return false;
+    auto job = std::make_shared<UiaThreadJob>(snapshot);
+    job->focusedOnly = true;
+    bool matched = false;
+    if (SubmitUiaJob(*worker, job)) {
+        while (!stop.stop_requested() && GetTickCount64() < deadline) {
+            const DWORD wait = WaitForSingleObject(job->done, kUiaWaitSliceMs);
+            if (wait == WAIT_TIMEOUT) continue;
+            matched = wait == WAIT_OBJECT_0 && job->result.status == CandidateStatus::Success &&
+                job->result.nativeRange && *job->result.nativeRange == *target.nativeRange &&
+                NormalizeNewlines(job->result.text) == NormalizeNewlines(target.originalSelectionText);
+            break;
+        }
+    }
+    if (job->done && WaitForSingleObject(job->done, 0) != WAIT_OBJECT_0) previousWorker = worker->state;
+    DisposeUiaWorker(worker, 0);
+    return matched;
+}
 
 struct SelectionTextAcquirer::State {
     explicit State(HWND window)
@@ -768,25 +869,7 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                 acquisitionStopToken = state->currentAcquisitionStopSource.get_token();
             }
 
-            std::wstring processName;
-            bool openProcessFailed = false;
-            HANDLE process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, snapshot.processId);
-            if (process) {
-                wchar_t imagePath[MAX_PATH] = {};
-                DWORD pathLength = MAX_PATH;
-                if (QueryFullProcessImageNameW(process, 0, imagePath, &pathLength)) {
-                    const wchar_t* leaf = wcsrchr(imagePath, L'\\');
-                    processName = leaf ? leaf + 1 : imagePath;
-                } else {
-                    openProcessFailed = true;
-                }
-                CloseHandle(process);
-            } else {
-                openProcessFailed = true;
-            }
-
-            const bool isBrowser = openProcessFailed ||
-                browser_companion::IsBrowserWindow(snapshot.topLevelWindow, processName);
+            const bool isBrowser = RequiresBrowserPath(snapshot.topLevelWindow, snapshot.processId);
 
             if (isBrowser) {
                 SelectionAcquisitionResult result = BaseResult(snapshot);
@@ -982,6 +1065,11 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                     }
                 }
 
+                if (domResult && domResult->status == browser_companion::SelectionWireStatus::Success &&
+                    domResult->document && !domResult->document->selectionKey.empty() && IsSelectionResultSuccess(result)) {
+                    result.browserDocument = std::make_shared<browser_companion::ExpectedDocumentTarget>(
+                        std::move(*domResult->document));
+                }
                 if (state->latestGeneration.load(std::memory_order_acquire) == snapshot.generation) {
                     PostResult(state->deliveryWindow, std::move(result),
                                state->deliveryMutex, state->deliveryClosed);
@@ -1249,6 +1337,11 @@ SelectionTextAcquirer::SelectionTextAcquirer(HWND deliveryWindow)
                 }
             }
 
+            if (uia.status == CandidateStatus::Success && uia.nativeRange &&
+                IsSelectionResultSuccess(result) &&
+                NormalizeNewlines(uia.text) == NormalizeNewlines(result.content.plainText)) {
+                result.nativeRange = std::move(uia.nativeRange);
+            }
             if (state->latestGeneration.load(std::memory_order_acquire) ==
                     snapshot.generation) {
                 PostResult(state->deliveryWindow, std::move(result),
@@ -1295,7 +1388,6 @@ void SelectionTextAcquirer::Cancel() {
         state->latestGeneration.fetch_add(1, std::memory_order_acq_rel);
         state->currentAcquisitionStopSource.request_stop();
     }
-    browser_companion::Bridge::Instance().CancelSelection();
     state->clipboard->Cancel();
     state->condition.notify_one();
 }
@@ -1315,7 +1407,6 @@ void SelectionTextAcquirer::Shutdown() {
         state->latestGeneration.fetch_add(1, std::memory_order_acq_rel);
         state->currentAcquisitionStopSource.request_stop();
     }
-    browser_companion::Bridge::Instance().CancelSelection();
     state->condition.notify_all();
     state->clipboard->Shutdown();
     worker_.request_stop();

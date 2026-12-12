@@ -489,6 +489,8 @@ bool OfflineDictionaryStore::HasDictionaryFile() const {
 }
 
 bool OfflineDictionaryStore::EnsureLoaded() {
+    // Simultaneous cold lookups share one decompression without holding the UI probe lock.
+    std::lock_guard loadLock(loadMutex_);
     std::wstring path;
     uint64_t generation = 0;
     {

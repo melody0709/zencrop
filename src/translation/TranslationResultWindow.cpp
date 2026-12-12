@@ -11,7 +11,6 @@
 #include "core/Utils.h"
 #include "core/WideFormatUtils.h"
 #include "ocr/OcrMarkdownPreviewHost.h"
-#include "selection/SelectionReplacementController.h"
 #include "selection/SelectionTypes.h"
 #include "window/AlwaysOnTop.h"
 
@@ -781,7 +780,9 @@ bool TranslationResultWindow::CreateSourcePreviewHost() {
     sourcePreviewCallbacks.onPreviewEditorState = [this](
         const OcrMarkdownPreviewHost::PreviewEditorState& state) {
         if (hiddenRetained_) return;
+        const bool editingChanged = sourcePreviewEditorActive_ != state.active;
         sourcePreviewEditorActive_ = state.active;
+        if (editingChanged && replacementTarget_.IsPopulated()) LayoutControls();
         sourcePreviewEditorContentUnits_ = state.contentUtf16Units;
         sourcePreviewEditorHasText_ = state.hasNonWhitespace;
         UpdateSourceModeButton();
@@ -1184,13 +1185,10 @@ void TranslationResultWindow::RebuildLocalizedMenuModels() {
         // PaddleOCR entry is the active PaddleOCR-VL document-parsing route;
         // there is no separate image entry, so the window cannot silently drop
         // the user into plain image OCR.
-        const std::wstring activeVlLocalLabel =
-            OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
-            (zh ? L" \u672c\u5730" : L" Local");
         AddOcrRoute(zh ? L"\u5f53\u524d\u8bbe\u7f6e" : L"Current settings", L"current");
         AddOcrRoute(zh ? L"\u672c\u5730\uff08Windows OCR\uff09" : L"Local (Windows OCR)", L"local");
         AddOcrRoute(zh ? L"PaddleOCR \u4e91\u7aef" : L"PaddleOCR Cloud", L"paddle_cloud");
-        AddOcrRoute(activeVlLocalLabel.c_str(), L"paddle_local_doc");
+        AddOcrRoute(OcrModelRegistryActivePaddleVlDisplayNameFromSettings().c_str(), L"paddle_local_doc");
         AddOcrRoute(zh ? L"PP-OCRv6 \u672c\u5730" : L"PP-OCRv6 Local", L"ppocrv6_onnx");
     }
 }
@@ -1489,20 +1487,20 @@ void TranslationResultWindow::ShowOcrRouteMenu() {
     if (!ShowsOcrControls() ||
         !engineLabel_ || ocrRoutes_.empty() || busy_) return;
     const bool zh = S::IsChinese();
-    const std::wstring activeVlLocalLabel =
-        OcrModelRegistryActivePaddleVlDisplayNameFromSettings() +
-        (zh ? L" \u672c\u5730" : L" Local");
-    for (auto& route : ocrRoutes_) {
-        if (route.value == L"paddle_local_doc") {
-            route.label = activeVlLocalLabel;
-        }
-    }
     HMENU menu = CreatePopupMenu();
     if (!menu) return;
     ConfigureCompactPopupMenu(menu);
+    // Owner-drawn items keep the string pointer until TrackPopupMenuEx returns.
+    std::wstring vlMenuLabel;
     for (size_t index = 0; index < ocrRoutes_.size(); ++index) {
+        auto& route = ocrRoutes_[index];
+        const bool localVl = route.value == L"paddle_local_doc";
+        if (localVl) {
+            route.label = OcrModelRegistryActivePaddleVlDisplayNameFromSettings();
+            vlMenuLabel = route.label + (zh ? L" \u672c\u5730" : L" Local");
+        }
         AppendCompactPopupItem(menu, kOcrRouteMenuBase + static_cast<int>(index),
-            ocrRoutes_[index].label);
+            localVl ? vlMenuLabel : route.label);
     }
     RECT rect = {};
     GetWindowRect(engineLabel_, &rect);
@@ -1861,10 +1859,8 @@ void TranslationResultWindow::PrepareForReuse(const RECT& sourceRect) {
     translationPreviewStreamSeeded_ = false;
     detectedSourceLanguage_.clear();
     resolvedTargetLanguage_.clear();
-    replacementTopLevel_ = nullptr;
-    replacementFocus_ = nullptr;
-    replacementProcessId_ = 0;
-    replacementOriginalSource_.clear();
+    replacementTarget_.Clear();
+    translationCompleted_ = false;
     namingChipsAvailable_ = false;
     namingChipValues_.fill({});
     namingChipToolTips_.fill({});
@@ -2424,13 +2420,19 @@ void TranslationResultWindow::SetSourceText(const std::wstring& text) {
     }
 }
 
-void TranslationResultWindow::SetTranslationText(const std::wstring& text) {
+void TranslationResultWindow::SetTranslationText(const std::wstring& text, bool completed) {
+    // A failed or cancelled stream may still have readable text in the preview.
+    const bool wasCompleted = translationCompleted_;
+    translationCompleted_ = completed && !busy_ && !text.empty() &&
+        (!replacementTarget_.IsPopulated() || SourceText() == replacementTarget_.originalSourceText);
     const std::wstring displayText = NormalizeCardTextForWrap(text);
     // When streaming transitions to completed (!busy_), force one final full
     // RenderMarkdown pass even if the final text matches the last transient chunk
     // so KaTeX, tables, and code-copy badges render cleanly.
     const bool needsFinalUpgrade = !busy_ && translationPreviewStreamSeeded_;
+    const bool refreshReplace = wasCompleted != translationCompleted_ && replacementTarget_.IsPopulated();
     if (displayText == translationMarkdownText_ && !translationPreviewFailed_ && !needsFinalUpgrade) {
+        if (refreshReplace) LayoutControls(true);
         ResizeToAutomaticWindowSize();
         return;
     }
@@ -2439,6 +2441,7 @@ void TranslationResultWindow::SetTranslationText(const std::wstring& text) {
     const bool reuseLiveTransient = busy_ && waitForPreview &&
         translationPreviewStreamSeeded_ && !displayText.empty();
     translationMarkdownText_ = displayText;
+    if (refreshReplace) LayoutControls(true);
     // A previous render can fail while the WebView remains alive. A new
     // translation is a fresh render attempt; keep the native edit as a
     // fallback only if this attempt reports another error.
@@ -2514,58 +2517,33 @@ void TranslationResultWindow::SetShowNamingChips(bool show) {
 }
 
 void TranslationResultWindow::SetReplacementTarget(
-    HWND topLevel, HWND focus, DWORD processId, const std::wstring& originalSource) {
-    replacementTopLevel_ = topLevel;
-    replacementFocus_ = focus;
-    replacementProcessId_ = processId;
-    // Normalize line endings identically to SetSourceText() so multi-line
-    // structured/plain selections match SourceText() without LF vs CRLF drift.
-    replacementOriginalSource_ = NormalizeCardTextForWrap(originalSource);
-    if (window_ && IsWindow(window_)) {
-        LayoutControls(true);
-    }
+    const TranslationLaunchContext& context, const std::wstring& originalSelection) {
+    replacementTarget_ = {context.replacementTopLevel, context.replacementFocus,
+                          context.replacementProcessId, NormalizeCardTextForWrap(originalSelection),
+                          originalSelection, context.replacementDocument, context.replacementNativeRange};
+    if (window_ && IsWindow(window_)) LayoutControls(true);
 }
 
 void TranslationResultWindow::UpdateReplacementOriginalSource(const std::wstring& originalSource) {
-    if (!replacementTopLevel_) return;
-    replacementOriginalSource_ = NormalizeCardTextForWrap(originalSource);
-    if (window_ && IsWindow(window_)) {
-        LayoutControls(true);
-    }
+    if (!replacementTarget_.topLevelWindow) return;
+    replacementTarget_.originalSourceText = NormalizeCardTextForWrap(originalSource);
+    if (window_ && IsWindow(window_)) LayoutControls(true);
 }
 
 bool TranslationResultWindow::CanReplaceOriginalNow() const {
-    if (busy_ || IsOcrReviewSingleCard() || sourceMode_ != TranslationSourceMode::SelectedText ||
-        translationMarkdownText_.empty() || replacementTopLevel_ == window_) {
+    if (busy_ || sourcePreviewEditorActive_ || !translationCompleted_ || IsOcrReviewSingleCard() ||
+        sourceMode_ != TranslationSourceMode::SelectedText || translationMarkdownText_.empty() ||
+        !replacementTarget_.IsPopulated() || replacementTarget_.topLevelWindow == window_) {
         return false;
     }
-    selection::SelectionReplacementTarget target;
-    target.topLevelWindow = replacementTopLevel_;
-    target.focusWindow = replacementFocus_;
-    target.processId = replacementProcessId_;
-    target.originalSourceText = replacementOriginalSource_;
-    return selection::CanApplySelectionReplacement(target, SourceText(), alwaysOnTop_);
+    return selection::CanApplySelectionReplacement(replacementTarget_, SourceText(), alwaysOnTop_);
 }
 
 void TranslationResultWindow::TriggerReplaceOriginal() {
-    if (!CanReplaceOriginalNow()) {
-        replacementTopLevel_ = nullptr;
-        replacementFocus_ = nullptr;
-        replacementProcessId_ = 0;
-        replacementOriginalSource_.clear();
-        LayoutControls(true);
-        return;
-    }
-    selection::SelectionReplacementTarget target;
-    target.topLevelWindow = replacementTopLevel_;
-    target.focusWindow = replacementFocus_;
-    target.processId = replacementProcessId_;
-    target.originalSourceText = replacementOriginalSource_;
+    if (!CanReplaceOriginalNow()) return;
+    auto target = std::move(replacementTarget_);
+    replacementTarget_.Clear();
     const std::wstring textToPaste = translationMarkdownText_;
-    replacementTopLevel_ = nullptr;
-    replacementFocus_ = nullptr;
-    replacementProcessId_ = 0;
-    replacementOriginalSource_.clear();
     // Grant foreground rights to the original window BEFORE hiding ours so
     // Windows' foreground lock does not reject SetForegroundWindow on the worker.
     if (IsWindow(target.topLevelWindow)) {
@@ -2636,6 +2614,10 @@ void TranslationResultWindow::ClearTranslationElapsed() {
 }
 
 void TranslationResultWindow::SetBusy(bool busy) {
+    if (busy) {
+        translationCompleted_ = false;
+        if (replaceOriginalButton_) ShowWindow(replaceOriginalButton_, SW_HIDE);
+    }
     if (!busy) {
         // Stop both counters before the state-equality early return. A busy flag
         // that is already clear must not leave a timer running: it would keep
@@ -2811,6 +2793,7 @@ void TranslationResultWindow::SetAlwaysOnTop(bool alwaysOnTop) {
         manager.UnpinWindow(window_);
     }
     alwaysOnTop_ = manager.IsPinned(window_);
+    if (replacementTarget_.IsPopulated()) LayoutControls();
     UpdatePinAccessibleState();
     if (pinButton_) InvalidateRect(pinButton_, nullptr, TRUE);
 }
@@ -3380,14 +3363,11 @@ void TranslationResultWindow::LayoutControls(bool redraw) {
             modelTextWidth = measureLabel(
                 ModelDisplayText(static_cast<size_t>(modelIndex_)));
         }
-        if (ocrRouteIndex_ >= 0 &&
+        if (compactOcrHeader && ocrRouteIndex_ >= 0 &&
             ocrRouteIndex_ < static_cast<int>(ocrRoutes_.size())) {
-            // Same rule as the provider button: a compact header paints the
-            // route label without the "OCR：" prefix.
-            const std::wstring& value =
-                ocrRoutes_[static_cast<size_t>(ocrRouteIndex_)].value;
-            engineTextWidth = measureLabel(compactOcrHeader
-                ? CompactOcrRouteLabel(value) : OcrRouteButtonLabel(value));
+            // The menu model already holds the compact label. Resizing must not
+            // reload settings and probe model directories on every layout pass.
+            engineTextWidth = measureLabel(ocrRoutes_[static_cast<size_t>(ocrRouteIndex_)].label);
         }
         // The route button also shows the resolved engine badge, which the
         // coordinator sets independently of the menu selection ("Current
@@ -4722,6 +4702,10 @@ LRESULT TranslationResultWindow::HandleMessage(HWND hwnd, UINT msg, WPARAM wPara
         }
         if (LOWORD(wParam) == kSourceEdit && HIWORD(wParam) == EN_CHANGE) {
             const std::wstring source = SourceText();
+            // Editing back to the original text must not re-enable an unrelated translation.
+            if (replacementTarget_.IsPopulated() && source != replacementTarget_.originalSourceText) {
+                translationCompleted_ = false;
+            }
             if (sourceMode_ == TranslationSourceMode::OcrReview) {
                 // A late first render must not replace text edited in the fallback control.
                 sourceMarkdownText_ = source;
